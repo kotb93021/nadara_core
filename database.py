@@ -1,23 +1,43 @@
+import os
 from typing import Generator
 
 from sqlmodel import Session, SQLModel, create_engine
 
 from models import MenstrualCycle, Product, ScanHistory, SkinProfile, User
 
-DATABASE_URL = "sqlite:///nadara.db"
+DEFAULT_SQLITE_URL = "sqlite:///nadara.db"
 
-engine = create_engine(
-    DATABASE_URL,
-    connect_args={"check_same_thread": False},
-)
+
+def _resolve_database_url() -> str:
+    """
+    Production (Render): reads DATABASE_URL from environment.
+    Local development: falls back to SQLite when DATABASE_URL is not set.
+    """
+    database_url = os.getenv("DATABASE_URL", DEFAULT_SQLITE_URL)
+
+    # Render provides postgres:// — SQLAlchemy expects postgresql://
+    if database_url.startswith("postgres://"):
+        database_url = database_url.replace("postgres://", "postgresql://", 1)
+
+    return database_url
+
+
+DATABASE_URL = _resolve_database_url()
+IS_SQLITE = DATABASE_URL.startswith("sqlite")
+
+engine_kwargs: dict = {"pool_pre_ping": True}
+if IS_SQLITE:
+    engine_kwargs["connect_args"] = {"check_same_thread": False}
+
+engine = create_engine(DATABASE_URL, **engine_kwargs)
 
 
 def create_db_and_tables() -> None:
-    """تنشئ ملف nadara.db وجميع الجداول المعرّفة في models.py."""
+    """Create all tables defined in models.py."""
     SQLModel.metadata.create_all(engine)
 
 
 def get_session() -> Generator[Session, None, None]:
-    """Dependency لـ FastAPI — تولّد جلسة DB وتغلقها بعد انتهاء الطلب."""
+    """FastAPI dependency — yields a DB session and closes it after the request."""
     with Session(engine) as session:
         yield session
