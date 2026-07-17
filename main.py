@@ -1,0 +1,493 @@
+from contextlib import asynccontextmanager
+from datetime import date, datetime
+from typing import Optional
+
+from fastapi import Depends, FastAPI, HTTPException, Query, status
+from pydantic import BaseModel, EmailStr
+from sqlmodel import Session, or_, select
+
+from ai_service import HarmfulIngredient, analyze_ingredients, generate_daily_tip, generate_skin_routine
+from database import create_db_and_tables, get_session
+from models import MenstrualCycle, Product, ScanHistory, SkinProfile, User
+from scan_cache import build_ingredients_hash, normalize_ingredients
+from security import create_access_token, get_current_user_id, hash_password, verify_password
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    create_db_and_tables()
+    yield
+
+
+app = FastAPI(title="Nadara Core | صيدلي البشرة الذكي", lifespan=lifespan)
+
+# 1. طلب التسجيل (إضافة حقل الباسورد الحقيقي)
+class RegisterRequest(BaseModel):
+    full_name: str
+    email: EmailStr
+    password: str # 👈 البنت هتكتب الباسورد بتاعها هنا (مثال: "Yasmin@2026")
+    birth_date: date
+    city: str
+    skin_type: str
+    sensitivity_level: str
+
+
+# 2. رد التسجيل (أمنيًا: ممنوع نرجع الباسورد أو الـ Hash في الـ Response!)
+class RegisterResponse(BaseModel):
+    user_id: int
+    full_name: str
+    email: str
+    birth_date: date
+    city: str
+    skin_type: str
+    sensitivity_level: str
+
+
+@app.post("/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
+def register(payload: RegisterRequest, session: Session = Depends(get_session)):
+    # التأكد من عدم تكرار الإيميل
+    existing_user = session.exec(select(User).where(User.email == payload.email)).first()
+    if existing_user:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="البريد الإلكتروني مسجّل مسبقًا",
+        )
+
+    # 3. السحر الأمني: تشفير الباسورد القادم من البنت قبل الحفظ
+    encrypted_pass = hash_password(payload.password)
+
+    # حفظ المستخدم بـ الـ hashed_password
+    user = User(
+        full_name=payload.full_name,
+        email=payload.email,
+        hashed_password=encrypted_pass, # 👈 تخزين الطلاسم المشفرة فقط!
+        city=payload.city,
+        birth_date=payload.birth_date,
+    )
+    session.add(user)
+    session.flush()
+
+    # حفظ ملف البشرة
+    skin_profile = SkinProfile(
+        user_id=user.user_id,
+        skin_type=payload.skin_type,
+        sensitivity_level=payload.sensitivity_level,
+    )
+    session.add(skin_profile)
+    session.commit()
+    
+    session.refresh(user)
+    session.refresh(skin_profile)
+
+    return RegisterResponse(
+        user_id=user.user_id,
+        full_name=user.full_name,
+        email=user.email,
+        birth_date=user.birth_date,
+        city=user.city,
+        skin_type=skin_profile.skin_type,
+        sensitivity_level=skin_profile.sensitivity_level,
+    )
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+
+@app.post("/login", response_model=LoginResponse)
+def login(payload: LoginRequest, session: Session = Depends(get_session)):
+    user = session.exec(select(User).where(User.email == payload.email)).first()
+    if not user or not verify_password(payload.password, user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="البريد الإلكتروني أو كلمة المرور غير صحيحة",
+        )
+
+    access_token = create_access_token(user.user_id)
+    return LoginResponse(access_token=access_token)
+
+
+class PeriodLogRequest(BaseModel):
+    cycle_start_date: date
+    cycle_length: int
+
+
+class PeriodLogResponse(BaseModel):
+    cycle_id: int
+    user_id: int
+    cycle_start_date: date
+    cycle_length: int
+    current_phase: str
+
+
+@app.post("/period/log", response_model=PeriodLogResponse, status_code=status.HTTP_201_CREATED)
+def log_period(
+    payload: PeriodLogRequest,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    user = session.get(User, user_id)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="المستخدمة غير موجودة",
+        )
+
+    cycle = MenstrualCycle(
+        user_id=user_id,
+        cycle_start_date=payload.cycle_start_date,
+        cycle_length=payload.cycle_length,
+    )
+    session.add(cycle)
+    session.commit()
+    session.refresh(cycle)
+
+    return PeriodLogResponse(
+        cycle_id=cycle.cycle_id,
+        user_id=cycle.user_id,
+        cycle_start_date=cycle.cycle_start_date,
+        cycle_length=cycle.cycle_length,
+        current_phase=cycle.current_phase,
+    )
+
+
+class ProductCreateRequest(BaseModel):
+    product_name: str
+    brand: str
+    category: str
+    barcode: Optional[str] = None
+
+
+class ProductResponse(BaseModel):
+    product_id: int
+    product_name: str
+    brand: str
+    category: str
+    barcode: Optional[str] = None
+
+
+@app.post("/products", response_model=ProductResponse, status_code=status.HTTP_201_CREATED)
+def create_product(payload: ProductCreateRequest, session: Session = Depends(get_session)):
+    if payload.barcode:
+        existing_product = session.exec(
+            select(Product).where(Product.barcode == payload.barcode)
+        ).first()
+        if existing_product:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="الباركود مسجّل مسبقًا",
+            )
+
+    product = Product(
+        product_name=payload.product_name,
+        brand=payload.brand,
+        category=payload.category,
+        barcode=payload.barcode,
+    )
+    session.add(product)
+    session.commit()
+    session.refresh(product)
+
+    return ProductResponse(
+        product_id=product.product_id,
+        product_name=product.product_name,
+        brand=product.brand,
+        category=product.category,
+        barcode=product.barcode,
+    )
+
+
+@app.get("/products/search", response_model=list[ProductResponse])
+def search_products(
+    barcode: Optional[str] = Query(default=None),
+    query: Optional[str] = Query(default=None),
+    session: Session = Depends(get_session),
+):
+    if not barcode and not query:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="يجب توفير barcode أو query للبحث",
+        )
+
+    statement = select(Product)
+
+    if barcode:
+        statement = statement.where(Product.barcode == barcode)
+
+    if query:
+        statement = statement.where(
+            or_(
+                Product.product_name.contains(query),
+                Product.brand.contains(query),
+            )
+        )
+
+    products = session.exec(statement).all()
+
+    return [
+        ProductResponse(
+            product_id=product.product_id,
+            product_name=product.product_name,
+            brand=product.brand,
+            category=product.category,
+            barcode=product.barcode,
+        )
+        for product in products
+    ]
+
+
+class ScanAnalyzeRequest(BaseModel):
+    ingredients_text: str
+
+
+class ScanAnalyzeResponse(BaseModel):
+    scan_id: int
+    compatibility_score: float
+    safety_score: int
+    skin_type_compatibility: bool
+    harmful_ingredients: list[HarmfulIngredient]
+    medical_verdict: str
+    from_cache: bool = False
+
+
+def _require_skin_profile(session: Session, user_id: int) -> SkinProfile:
+    """تتحقق من وجود ملف بشرة للمستخدمة قبل استخدام الميزات الذكية."""
+    skin_profile = session.exec(
+        select(SkinProfile).where(SkinProfile.user_id == user_id)
+    ).first()
+    if skin_profile is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "يرجى إنشاء ملف بشرتك أولاً عبر مسار تعديل الملف الشخصي "
+                "قبل استخدام هذه الميزة الذكية."
+            ),
+        )
+    return skin_profile
+
+
+def _find_cached_scan(
+    session: Session,
+    ingredients_hash: str,
+    skin_type: str,
+) -> ScanHistory | None:
+    return session.exec(
+        select(ScanHistory)
+        .where(ScanHistory.ingredients_hash == ingredients_hash)
+        .where(ScanHistory.skin_type == skin_type)
+        .where(ScanHistory.medical_verdict != "")
+        .order_by(ScanHistory.scan_date.desc())
+    ).first()
+
+
+def _save_scan_result(
+    session: Session,
+    *,
+    user_id: int,
+    ingredients_text: str,
+    skin_type: str,
+    ingredients_hash: str,
+    analysis: dict,
+) -> ScanHistory:
+    compatibility_score = analysis["safety_score"] / 10.0
+    scan = ScanHistory(
+        user_id=user_id,
+        ingredients_text=normalize_ingredients(ingredients_text),
+        skin_type=skin_type.strip().lower(),
+        ingredients_hash=ingredients_hash,
+        compatibility_score=compatibility_score,
+        safety_score=analysis["safety_score"],
+        skin_type_compatibility=analysis["skin_type_compatibility"],
+        harmful_ingredients=analysis["harmful_ingredients"],
+        medical_verdict=analysis["medical_verdict"],
+    )
+    session.add(scan)
+    session.commit()
+    session.refresh(scan)
+    return scan
+
+
+def _build_scan_response(scan: ScanHistory, from_cache: bool) -> ScanAnalyzeResponse:
+    return ScanAnalyzeResponse(
+        scan_id=scan.scan_id,
+        compatibility_score=scan.compatibility_score,
+        safety_score=scan.safety_score,
+        skin_type_compatibility=scan.skin_type_compatibility,
+        harmful_ingredients=scan.harmful_ingredients,
+        medical_verdict=scan.medical_verdict,
+        from_cache=from_cache,
+    )
+
+
+@app.post("/scan/analyze", response_model=ScanAnalyzeResponse, status_code=status.HTTP_201_CREATED)
+def analyze_scan(
+    payload: ScanAnalyzeRequest,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    skin_profile = _require_skin_profile(session, user_id)
+
+    skin_type = skin_profile.skin_type.strip().lower()
+    ingredients_hash = build_ingredients_hash(payload.ingredients_text, skin_type)
+
+    cached_scan = _find_cached_scan(session, ingredients_hash, skin_type)
+    if cached_scan:
+        scan = _save_scan_result(
+            session,
+            user_id=user_id,
+            ingredients_text=payload.ingredients_text,
+            skin_type=skin_type,
+            ingredients_hash=ingredients_hash,
+            analysis={
+                "safety_score": cached_scan.safety_score,
+                "skin_type_compatibility": cached_scan.skin_type_compatibility,
+                "harmful_ingredients": cached_scan.harmful_ingredients,
+                "medical_verdict": cached_scan.medical_verdict,
+            },
+        )
+        return _build_scan_response(scan, from_cache=True)
+
+    try:
+        analysis = analyze_ingredients(payload.ingredients_text, skin_profile.skin_type)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"فشل تحليل المكونات: {exc}",
+        )
+
+    scan = _save_scan_result(
+        session,
+        user_id=user_id,
+        ingredients_text=payload.ingredients_text,
+        skin_type=skin_type,
+        ingredients_hash=ingredients_hash,
+        analysis=analysis,
+    )
+    return _build_scan_response(scan, from_cache=False)
+
+
+class ScanHistoryItemResponse(BaseModel):
+    scan_id: int
+    ingredients_text: str
+    skin_type: str
+    compatibility_score: float
+    safety_score: int
+    skin_type_compatibility: bool
+    harmful_ingredients: list[HarmfulIngredient]
+    medical_verdict: str
+    scan_date: datetime
+
+
+@app.get("/scan/history", response_model=list[ScanHistoryItemResponse])
+def get_scan_history(
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    scans = session.exec(
+        select(ScanHistory)
+        .where(ScanHistory.user_id == user_id)
+        .order_by(ScanHistory.scan_date.desc())
+    ).all()
+
+    return [
+        ScanHistoryItemResponse(
+            scan_id=scan.scan_id,
+            ingredients_text=scan.ingredients_text,
+            skin_type=scan.skin_type,
+            compatibility_score=scan.compatibility_score,
+            safety_score=scan.safety_score,
+            skin_type_compatibility=scan.skin_type_compatibility,
+            harmful_ingredients=scan.harmful_ingredients,
+            medical_verdict=scan.medical_verdict,
+            scan_date=scan.scan_date,
+        )
+        for scan in scans
+    ]
+
+
+class TodayInsightResponse(BaseModel):
+    skin_type: str
+    current_phase: str
+    tip: str
+
+
+@app.get("/insights/today", response_model=TodayInsightResponse)
+def get_today_insight(
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    skin_profile = _require_skin_profile(session, user_id)
+
+    latest_cycle = session.exec(
+        select(MenstrualCycle)
+        .where(MenstrualCycle.user_id == user_id)
+        .order_by(MenstrualCycle.cycle_start_date.desc())
+    ).first()
+
+    current_phase = latest_cycle.current_phase if latest_cycle else "normal"
+
+    try:
+        tip = generate_daily_tip(skin_profile.skin_type, current_phase)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"فشل توليد النصيحة اليومية: {exc}",
+        )
+
+    return TodayInsightResponse(
+        skin_type=skin_profile.skin_type,
+        current_phase=current_phase,
+        tip=tip,
+    )
+
+
+class RoutineGenerateRequest(BaseModel):
+    skin_concern: str
+
+
+class RoutineGenerateResponse(BaseModel):
+    skin_type: str
+    skin_concern: str
+    morning_steps: list[str]
+    night_steps: list[str]
+    expert_advice: str
+
+
+@app.post("/routine/generate", response_model=RoutineGenerateResponse)
+def generate_routine(
+    payload: RoutineGenerateRequest,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    skin_profile = _require_skin_profile(session, user_id)
+
+    try:
+        routine = generate_skin_routine(skin_profile.skin_type, payload.skin_concern)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"فشل توليد روتين العناية: {exc}",
+        )
+
+    return RoutineGenerateResponse(
+        skin_type=skin_profile.skin_type,
+        skin_concern=payload.skin_concern,
+        morning_steps=routine["morning_steps"],
+        night_steps=routine["night_steps"],
+        expert_advice=routine["expert_advice"],
+    )
+
+
+if __name__ == "__main__":
+    import os
+
+    import uvicorn
+
+    port = int(os.environ.get("PORT", "8000"))
+    uvicorn.run("main:app", host="0.0.0.0", port=port)

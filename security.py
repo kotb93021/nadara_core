@@ -1,0 +1,72 @@
+from datetime import datetime, timedelta, timezone
+
+import jwt
+from fastapi import Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from passlib.context import CryptContext
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    secret_key: str
+    algorithm: str = "HS256"
+    access_token_expire_days: int = 30
+
+
+settings = Settings()
+
+SECRET_KEY = settings.secret_key
+ALGORITHM = settings.algorithm
+ACCESS_TOKEN_EXPIRE_DAYS = settings.access_token_expire_days
+
+security_scheme = HTTPBearer()
+
+def hash_password(password: str) -> str:
+    """تشفير كلمة المرور قبل تخزينها في قاعدة البيانات."""
+    return pwd_context.hash(password)
+
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    """التحقق من تطابق كلمة المرور المدخلة مع النسخة المشفرة."""
+    return pwd_context.verify(plain_password, hashed_password)
+
+
+def create_access_token(user_id: int) -> str:
+    """توليد JWT يحتوي على user_id وينتهي بعد 30 يوماً."""
+    expire = datetime.now(timezone.utc) + timedelta(days=ACCESS_TOKEN_EXPIRE_DAYS)
+    payload = {"user_id": user_id, "exp": expire}
+    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
+
+
+def get_current_user_id(
+    credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
+) -> int:
+    """استخراج وفك التوكن من الـ Header والتحقق من صلاحيته."""
+    token = credentials.credentials
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        user_id = payload.get("user_id")
+        if user_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="توكن غير صالح",
+            )
+        return user_id
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="انتهت صلاحية التوكن",
+        )
+    except jwt.InvalidTokenError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="توكن غير صالح",
+        )

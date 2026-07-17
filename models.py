@@ -1,0 +1,106 @@
+from datetime import date, datetime
+from typing import Optional, List
+from sqlalchemy import Column, JSON
+from sqlmodel import SQLModel, Field, Relationship
+
+
+# ==========================================
+# 1. جدول المستخدمة الأساسي (USERS)
+# ==========================================
+class User(SQLModel, table=True):
+    user_id: Optional[int] = Field(default=None, primary_key=True)
+    full_name: str
+    email: str = Field(unique=True, index=True)  # الفهرسة لسرعة البحث في تسجيل الدخول
+    hashed_password: str
+    birth_date: date
+    city: str
+
+    # العلاقات (الخيوط السحرية المترابطة)
+    skin_profile: Optional["SkinProfile"] = Relationship(back_populates="user")
+    menstrual_cycles: List["MenstrualCycle"] = Relationship(back_populates="user")
+    scans: List["ScanHistory"] = Relationship(back_populates="user")
+
+
+# ==========================================
+# 2. جدول ملف البشرة (SKIN_PROFILES) - علاقة 1 لـ 1
+# ==========================================
+class SkinProfile(SQLModel, table=True):
+    skin_profile_id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.user_id", unique=True)  # ربط حتمي بالمستخدمة
+    skin_type: str  # دهنية، جافة، مختلطة
+    sensitivity_level: str  # حساسة، عادية
+
+    # الربط العكسي
+    user: User = Relationship(back_populates="skin_profile")
+
+
+# ==========================================
+# 3. جدول كتالوج المنتجات العام (PRODUCTS)
+# ==========================================
+class Product(SQLModel, table=True):
+    product_id: Optional[int] = Field(default=None, primary_key=True)
+    product_name: str = Field(index=True)
+    brand: str = Field(index=True)
+    category: str  # بشرة، شعر، جسم
+    barcode: Optional[str] = Field(default=None, unique=True)
+
+    # الربط العكسي مع نتائج المسح
+    scans: List["ScanHistory"] = Relationship(back_populates="product")
+
+
+# ==========================================
+# 4. جدول الدورة الشهرية (MENSTRUAL_CYCLES) - علاقة 1 لـ كتير
+# ==========================================
+class MenstrualCycle(SQLModel, table=True):
+    cycle_id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.user_id", index=True)  # مش unique، لأن عندها دورات كتير عبر الزمن
+    cycle_start_date: date
+    cycle_length: int = Field(default=28)   # متوسط طول الدورة بالأيام
+    period_length: int = Field(default=5)   # متوسط أيام نزول الدورة نفسها
+
+    # الربط العكسي
+    user: User = Relationship(back_populates="menstrual_cycles")
+
+    @property
+    def current_phase(self) -> str:
+        """
+        بتحسب المرحلة الهرمونية الحالية (live) بناءً على تاريخ النهاردة.
+        دي مقصود إنها Property على مستوى بايثون مش عمود مخزن في قاعدة
+        البيانات - لو خزناها كعمود هتحتاج Job يومي يحدثها، وهتبقى عرضة
+        للقدم (Staleness) لو الـ Job اتأخر أو فشل يوم.
+        هي مش نفس الحقل اللي بيتجمد Snapshot جوه Routine وقت التوليد -
+        ده حقل تاني، وده اتفقتوا عليه إنت والـ CTO مسبقًا وهو صح.
+        """
+        days_since_start = (date.today() - self.cycle_start_date).days % self.cycle_length
+        if days_since_start < self.period_length:
+            return "menstrual"
+        elif days_since_start < 13:
+            return "follicular"
+        elif days_since_start < 16:
+            return "ovulation"
+        else:
+            return "luteal"
+
+
+# ==========================================
+# 5. جدول سجل الفحص بالـ AI (SCAN_HISTORY) - علاقة 1 لـ كتير
+# ==========================================
+class ScanHistory(SQLModel, table=True):
+    scan_id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.user_id", index=True)
+    # product_id اتسابت Optional عن قصد: لو الـ AI صور منتج مش موجود في
+    # الكتالوج، السيستم يقدر يسجل نتيجة المسح برضه من غير ما يرفضها كلها
+    product_id: Optional[int] = Field(default=None, foreign_key="product.product_id", index=True)
+    ingredients_text: str = Field(default="")
+    skin_type: str = Field(default="", index=True)
+    ingredients_hash: str = Field(default="", index=True)
+    compatibility_score: float          # نسبة توافق المنتج مع بشرة المستخدمة (مثلاً 0.0 - 1.0)
+    safety_score: int = Field(default=0)
+    skin_type_compatibility: bool = Field(default=False)
+    harmful_ingredients: list = Field(default_factory=list, sa_column=Column(JSON))
+    medical_verdict: str = Field(default="")
+    scan_date: datetime = Field(default_factory=datetime.utcnow)
+
+    # الربط العكسي
+    user: User = Relationship(back_populates="scans")
+    product: Optional[Product] = Relationship(back_populates="scans")

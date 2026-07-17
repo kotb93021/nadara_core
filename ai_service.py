@@ -1,0 +1,174 @@
+import json
+import os
+
+from dotenv import load_dotenv
+from google import genai
+from google.genai import types
+from google.genai.types import HttpOptions
+from pydantic import BaseModel, Field
+
+load_dotenv()
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+if not GEMINI_API_KEY:
+    raise ValueError("GEMINI_API_KEY is missing from .env")
+
+client = genai.Client(
+    api_key=GEMINI_API_KEY,
+    http_options=HttpOptions(timeout=30_000),
+)
+
+MODEL_NAME = "gemini-3.1-flash-lite"
+ROUTINE_MODEL_NAME = "gemini-3.5-flash"
+
+
+class HarmfulIngredient(BaseModel):
+    name: str = Field(description="Name of the harmful ingredient")
+    reason: str = Field(description="Why this ingredient is harmful for the skin")
+
+
+class IngredientAnalysisResult(BaseModel):
+    safety_score: int = Field(description="Overall safety score from 1 (unsafe) to 10 (very safe)")
+    skin_type_compatibility: bool = Field(description="Whether the formula suits the user's skin type")
+    harmful_ingredients: list[HarmfulIngredient] = Field(
+        description="Harmful or concerning ingredients detected in the formula"
+    )
+    medical_verdict: str = Field(
+        description="Final medical verdict in Arabic, written in a friendly pharmacy tone"
+    )
+
+
+def analyze_ingredients(ingredients_text: str, skin_type: str) -> dict:
+    """
+    تحليل كيميائي وطبي لمكونات منتج تجميلي باستخدام Gemini.
+
+    Args:
+        ingredients_text: نص قائمة المكونات (INCI) كما تظهر على المنتج.
+        skin_type: نوع بشرة المستخدمة (مثل: دهنية، جافة، مختلطة، حساسة).
+
+    Returns:
+        dict يحتوي على: safety_score, skin_type_compatibility,
+        harmful_ingredients, medical_verdict
+    """
+    prompt = f"""You are an expert dermatology pharmacist analyzing cosmetic product ingredients.
+
+Analyze the following INCI ingredient list for a user with skin type: "{skin_type}".
+
+Ingredients:
+{ingredients_text}
+
+Instructions:
+- Perform a precise chemical and medical evaluation of each ingredient.
+- Consider comedogenicity, irritants, allergens, alcohols, fragrances, and actives unsuitable for this skin type.
+- safety_score must be an integer from 1 (very unsafe) to 10 (very safe).
+- skin_type_compatibility must be true only if the overall formula is suitable for this skin type.
+- harmful_ingredients must list each concerning ingredient with its name and a clear reason in English.
+- If no harmful ingredients are found, return an empty list.
+- medical_verdict must be written in Arabic using a warm, friendly pharmacy tone (2-4 sentences).
+- Return ONLY valid JSON matching the required schema. All field names must be in English."""
+
+    response = client.models.generate_content(
+        model=MODEL_NAME,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=IngredientAnalysisResult,
+        ),
+    )
+
+    if response.parsed is not None:
+        return response.parsed.model_dump()
+
+    return IngredientAnalysisResult.model_validate(json.loads(response.text)).model_dump()
+
+
+class DailyTipResult(BaseModel):
+    tip: str = Field(
+        description="Friendly Arabic pharmacy tip about skin and hormones, maximum two lines"
+    )
+
+
+def generate_daily_tip(skin_type: str, current_phase: str) -> str:
+    """
+    توليد نصيحة يومية مخصصة بناءً على نوع البشرة والمرحلة الهرمونية.
+
+    Args:
+        skin_type: نوع بشرة المستخدمة (مثل: دهنية، جافة، مختلطة).
+        current_phase: المرحلة الهرمونية الحالية (menstrual, follicular, ovulation, luteal, normal).
+
+    Returns:
+        نصيحة بالعربية لا تتجاوز سطرين.
+    """
+    prompt = f"""You are a friendly dermatology pharmacist giving a personalized daily skin tip.
+
+User profile:
+- Skin type: {skin_type}
+- Current hormonal phase: {current_phase}
+
+Instructions:
+- Write ONE tip in Arabic with a warm, friendly pharmacy tone.
+- The tip must combine hormonal phase effects on skin with practical skincare advice for this skin type.
+- Maximum two lines. No bullet points. No emojis.
+- If the phase is "normal", give general balanced skincare advice for the skin type.
+- Return ONLY valid JSON matching the required schema."""
+
+    response = client.models.generate_content(
+        model=MODEL_NAME,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=DailyTipResult,
+        ),
+    )
+
+    if response.parsed is not None:
+        return response.parsed.tip
+
+    return DailyTipResult.model_validate(json.loads(response.text)).tip
+
+
+class SkinRoutineResult(BaseModel):
+    morning_steps: list[str] = Field(description="Ordered morning skincare steps in Arabic")
+    night_steps: list[str] = Field(description="Ordered night skincare steps in Arabic")
+    expert_advice: str = Field(description="General expert pharmacy advice in Arabic")
+
+
+def generate_skin_routine(skin_type: str, skin_concern: str) -> dict:
+    """
+    توليد روتين عناية كامل مخصص بناءً على نوع البشرة والمشكلة الحالية.
+
+    Args:
+        skin_type: نوع بشرة المستخدمة (مثل: دهنية، جافة، مختلطة).
+        skin_concern: المشكلة البشرية الحالية (مثل: حب شباب، تصبغات، جفاف).
+
+    Returns:
+        dict يحتوي على: morning_steps, night_steps, expert_advice
+    """
+    prompt = f"""You are an expert dermatology pharmacist creating a personalized skincare routine.
+
+User profile:
+- Skin type: {skin_type}
+- Current skin concern: {skin_concern}
+
+Instructions:
+- Create a complete AM and PM skincare routine tailored to this skin type and concern.
+- morning_steps must be an ordered list of clear, practical steps in Arabic for the morning routine.
+- night_steps must be an ordered list of clear, practical steps in Arabic for the evening routine.
+- Each step should be one concise sentence describing the product type and how to use it.
+- expert_advice must be a warm, friendly general tip in Arabic from a pharmacy expert (2-3 sentences).
+- Do not recommend specific brand names. Focus on product categories and active ingredients when helpful.
+- Return ONLY valid JSON matching the required schema. Field names must stay in English."""
+
+    response = client.models.generate_content(
+        model=ROUTINE_MODEL_NAME,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=SkinRoutineResult,
+        ),
+    )
+
+    if response.parsed is not None:
+        return response.parsed.model_dump()
+
+    return SkinRoutineResult.model_validate(json.loads(response.text)).model_dump()
