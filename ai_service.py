@@ -20,6 +20,47 @@ client = genai.Client(
 
 MODEL_NAME = "gemini-3.1-flash-lite"
 ROUTINE_MODEL_NAME = "gemini-3.5-flash"
+MODEL_FALLBACK_CHAIN = [ROUTINE_MODEL_NAME, MODEL_NAME]
+
+
+def _should_retry_with_fallback(exc: Exception) -> bool:
+    message = str(exc)
+    return any(
+        marker in message
+        for marker in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "high demand")
+    )
+
+
+def _generate_text_with_fallback(
+    contents: str,
+    *,
+    system_instruction: str | None = None,
+    models: list[str] | None = None,
+) -> str:
+    models_to_try = models or MODEL_FALLBACK_CHAIN
+    last_error: Exception | None = None
+
+    for index, model in enumerate(models_to_try):
+        try:
+            config_kwargs: dict = {}
+            if system_instruction:
+                config_kwargs["system_instruction"] = system_instruction
+
+            response = client.models.generate_content(
+                model=model,
+                contents=contents,
+                config=types.GenerateContentConfig(**config_kwargs),
+            )
+            return response.text.strip()
+        except Exception as exc:
+            last_error = exc
+            if _should_retry_with_fallback(exc) and index < len(models_to_try) - 1:
+                continue
+            raise
+
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("No models available for text generation.")
 
 
 class HarmfulIngredient(BaseModel):
@@ -199,19 +240,34 @@ Instructions:
 - Do not recommend specific brand names. Focus on product categories and active ingredients when helpful.
 - Return ONLY valid JSON matching the required schema. Field names must stay in English."""
 
-    response = client.models.generate_content(
-        model=ROUTINE_MODEL_NAME,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=SkinRoutineResult,
-        ),
-    )
+    return _generate_skin_routine_with_fallback(prompt)
 
-    if response.parsed is not None:
-        return response.parsed.model_dump()
 
-    return SkinRoutineResult.model_validate(json.loads(response.text)).model_dump()
+def _generate_skin_routine_with_fallback(prompt: str) -> dict:
+    last_error: Exception | None = None
+
+    for index, model in enumerate(MODEL_FALLBACK_CHAIN):
+        try:
+            response = client.models.generate_content(
+                model=model,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=SkinRoutineResult,
+                ),
+            )
+            if response.parsed is not None:
+                return response.parsed.model_dump()
+            return SkinRoutineResult.model_validate(json.loads(response.text)).model_dump()
+        except Exception as exc:
+            last_error = exc
+            if _should_retry_with_fallback(exc) and index < len(MODEL_FALLBACK_CHAIN) - 1:
+                continue
+            raise
+
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("No models available for routine generation.")
 
 
 def _build_chat_system_instruction(skin_type: str) -> str:
@@ -238,12 +294,7 @@ def chat_with_assistant(user_message: str, skin_type: str) -> str:
     Returns:
         رد نصي بالعربية.
     """
-    response = client.models.generate_content(
-        model=ROUTINE_MODEL_NAME,
-        contents=user_message,
-        config=types.GenerateContentConfig(
-            system_instruction=_build_chat_system_instruction(skin_type),
-        ),
+    return _generate_text_with_fallback(
+        user_message,
+        system_instruction=_build_chat_system_instruction(skin_type),
     )
-
-    return response.text.strip()
