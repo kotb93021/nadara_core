@@ -212,3 +212,38 @@ Instructions:
         return response.parsed.model_dump()
 
     return SkinRoutineResult.model_validate(json.loads(response.text)).model_dump()
+
+
+def _build_chat_system_instruction(skin_type: str) -> str:
+    return (
+        "أنتِ خبيرة بشرة وصيدلانية ودودة جداً اسمكِ (نضارة AI). "
+        "تجيبين على أسئلة المستخدمات باللغة العربية بأسلوب لطيف "
+        "(مثل استخدام كلمات: يا حبيبتي، عزيزتي). "
+        "يجب أن تأخذي نوع بشرة المستخدمة المرسل معكِ في الاعتبار دائماً "
+        "عند تقديم أي نصيحة أو الإجابة على أي سؤال حول المنتجات. "
+        f"نوع بشرة المستخدمة الحالية: {skin_type}. "
+        "اجعلي إجاباتك واضحة ومفيدة وموجزة. "
+        "لا تذكري أنكِ نموذج ذكاء اصطناعي."
+    )
+
+
+def chat_with_assistant(user_message: str, skin_type: str) -> str:
+    """
+    محادثة مع الشات بوت الصيدلاني المخصص (نضارة AI).
+
+    Args:
+        user_message: رسالة المستخدمة.
+        skin_type: نوع بشرة المستخدمة.
+
+    Returns:
+        رد نصي بالعربية.
+    """
+    response = client.models.generate_content(
+        model=ROUTINE_MODEL_NAME,
+        contents=user_message,
+        config=types.GenerateContentConfig(
+            system_instruction=_build_chat_system_instruction(skin_type),
+        ),
+    )
+
+    return response.text.strip()

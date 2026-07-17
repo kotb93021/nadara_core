@@ -6,7 +6,13 @@ from fastapi import Depends, FastAPI, HTTPException, Query, status
 from pydantic import BaseModel, EmailStr
 from sqlmodel import Session, or_, select
 
-from ai_service import HarmfulIngredient, analyze_ingredients, generate_daily_tip, generate_skin_routine
+from ai_service import (
+    HarmfulIngredient,
+    analyze_ingredients,
+    chat_with_assistant,
+    generate_daily_tip,
+    generate_skin_routine,
+)
 from database import create_db_and_tables, get_session
 from models import MenstrualCycle, Product, ScanHistory, SkinProfile, User
 from scan_cache import build_ingredients_hash, normalize_ingredients
@@ -491,6 +497,39 @@ def generate_routine(
         night_steps=routine["night_steps"],
         expert_advice=routine["expert_advice"],
     )
+
+
+class ChatRequest(BaseModel):
+    user_message: str
+
+
+class ChatResponse(BaseModel):
+    reply: str
+
+
+@app.post("/chat", response_model=ChatResponse)
+def chat(
+    payload: ChatRequest,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    skin_profile = _require_skin_profile(session, user_id)
+
+    if not payload.user_message.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="يرجى كتابة رسالة قبل إرسالها.",
+        )
+
+    try:
+        reply = chat_with_assistant(payload.user_message, skin_profile.skin_type)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"فشل الرد على الرسالة: {exc}",
+        )
+
+    return ChatResponse(reply=reply)
 
 
 if __name__ == "__main__":
