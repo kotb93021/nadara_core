@@ -421,6 +421,9 @@ class TodayInsightResponse(BaseModel):
 def get_today_insight(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
+    temperature: Optional[float] = Query(default=None, description="درجة الحرارة بالمئوية"),
+    humidity: Optional[float] = Query(default=None, description="نسبة الرطوبة"),
+    uv_index: Optional[float] = Query(default=None, description="مؤشر الأشعة فوق البنفسجية"),
 ):
     skin_profile = _require_skin_profile(session, user_id)
 
@@ -433,7 +436,13 @@ def get_today_insight(
     current_phase = latest_cycle.current_phase if latest_cycle else "normal"
 
     try:
-        tip = generate_daily_tip(skin_profile.skin_type, current_phase)
+        tip = generate_daily_tip(
+            skin_profile.skin_type,
+            current_phase,
+            temperature=temperature,
+            humidity=humidity,
+            uv_index=uv_index,
+        )
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,

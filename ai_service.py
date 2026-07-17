@@ -84,32 +84,72 @@ Instructions:
 
 class DailyTipResult(BaseModel):
     tip: str = Field(
-        description="Friendly Arabic pharmacy tip about skin and hormones, maximum two lines"
+        description="Friendly Arabic pharmacy tip about skin, hormones, and weather, maximum two lines"
     )
 
 
-def generate_daily_tip(skin_type: str, current_phase: str) -> str:
+def _build_weather_context(
+    temperature: float | None = None,
+    humidity: float | None = None,
+    uv_index: float | None = None,
+) -> str:
+    details: list[str] = []
+    if temperature is not None:
+        details.append(f"- Temperature: {temperature}°C")
+    if humidity is not None:
+        details.append(f"- Humidity: {humidity}%")
+    if uv_index is not None:
+        details.append(f"- UV index: {uv_index}")
+
+    if not details:
+        return ""
+
+    return "Weather conditions today:\n" + "\n".join(details) + "\n"
+
+
+def generate_daily_tip(
+    skin_type: str,
+    current_phase: str,
+    *,
+    temperature: float | None = None,
+    humidity: float | None = None,
+    uv_index: float | None = None,
+) -> str:
     """
-    توليد نصيحة يومية مخصصة بناءً على نوع البشرة والمرحلة الهرمونية.
+    توليد نصيحة يومية مخصصة بناءً على نوع البشرة والمرحلة الهرمونية والطقس.
 
     Args:
         skin_type: نوع بشرة المستخدمة (مثل: دهنية، جافة، مختلطة).
         current_phase: المرحلة الهرمونية الحالية (menstrual, follicular, ovulation, luteal, normal).
+        temperature: درجة الحرارة بالمئوية (اختياري).
+        humidity: نسبة الرطوبة (اختياري).
+        uv_index: مؤشر الأشعة فوق البنفسجية (اختياري).
 
     Returns:
         نصيحة بالعربية لا تتجاوز سطرين.
     """
+    weather_context = _build_weather_context(temperature, humidity, uv_index)
+    weather_instructions = ""
+    if weather_context:
+        weather_instructions = """
+- Factor in today's weather when giving the tip.
+- If UV index is high (6+), strongly emphasize sunscreen and sun protection.
+- If humidity is low or the air is dry, focus on deep hydration and barrier repair.
+- If temperature is high, mention lightweight products and avoiding heavy occlusives.
+- If temperature is low or humidity is high, mention gentle cleansing and moisture balance.
+- Weave weather advice naturally into the tip without listing every data point separately."""
+
     prompt = f"""You are a friendly dermatology pharmacist giving a personalized daily skin tip.
 
 User profile:
 - Skin type: {skin_type}
 - Current hormonal phase: {current_phase}
-
+{weather_context}
 Instructions:
 - Write ONE tip in Arabic with a warm, friendly pharmacy tone.
 - The tip must combine hormonal phase effects on skin with practical skincare advice for this skin type.
-- Maximum two lines. No bullet points. No emojis.
-- If the phase is "normal", give general balanced skincare advice for the skin type.
+- Maximum two lines. No bullet points. No emojis. Be concise.
+- If the phase is "normal", give general balanced skincare advice for the skin type.{weather_instructions}
 - Return ONLY valid JSON matching the required schema."""
 
     response = client.models.generate_content(
