@@ -7,11 +7,14 @@ from google.genai import types
 from google.genai.types import HttpOptions
 from pydantic import BaseModel, Field
 
-load_dotenv()
+load_dotenv(override=False)  # .env is optional; Railway injects env vars directly
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 if not GEMINI_API_KEY:
-    raise ValueError("GEMINI_API_KEY is missing from .env")
+    raise ValueError(
+        "GEMINI_API_KEY is missing. Set it in a local .env file for development, "
+        "or as an environment variable on your deployment platform (e.g. Railway)."
+    )
 
 client = genai.Client(
     api_key=GEMINI_API_KEY,
