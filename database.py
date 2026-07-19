@@ -10,12 +10,12 @@ DEFAULT_SQLITE_URL = "sqlite:///nadara.db"
 
 def _resolve_database_url() -> str:
     """
-    Production (Render): reads DATABASE_URL from environment.
+    Production (Railway/Render): reads DATABASE_URL from environment.
     Local development: falls back to SQLite when DATABASE_URL is not set.
     """
     database_url = os.getenv("DATABASE_URL", DEFAULT_SQLITE_URL)
 
-    # Render provides postgres:// — SQLAlchemy expects postgresql://
+    # Some hosts provide postgres:// — SQLAlchemy expects postgresql://
     if database_url.startswith("postgres://"):
         database_url = database_url.replace("postgres://", "postgresql://", 1)
 
