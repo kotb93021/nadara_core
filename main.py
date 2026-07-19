@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime
 from typing import Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, EmailStr
 from sqlmodel import Session, or_, select
 
@@ -10,6 +10,7 @@ from ai_service import (
     HarmfulIngredient,
     analyze_ingredients,
     chat_with_assistant,
+    extract_ingredients_from_image,
     generate_daily_tip,
     generate_skin_routine,
 )
@@ -450,22 +451,49 @@ def _build_scan_response(scan: ScanHistory, from_cache: bool) -> ScanAnalyzeResp
 
 
 @app.post("/scan/analyze", response_model=ScanAnalyzeResponse, status_code=status.HTTP_201_CREATED)
-def analyze_scan(
-    payload: ScanAnalyzeRequest,
+async def analyze_scan(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
+    image: UploadFile | None = File(None),
+    ingredients_text: str | None = Form(default=None),
 ):
     skin_profile = _require_skin_profile(session, user_id)
 
+    resolved_ingredients = (ingredients_text or "").strip()
+    if image is not None:
+        image_bytes = await image.read()
+        if not image_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="الصورة المرسلة فارغة.",
+            )
+        mime_type = image.content_type or "image/jpeg"
+        try:
+            resolved_ingredients = extract_ingredients_from_image(
+                image_bytes,
+                mime_type,
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"فشل قراءة المكونات من الصورة: {exc}",
+            )
+
+    if not resolved_ingredients:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="تعذر قراءة قائمة المكونات من الصورة. حاولي تصويرها بوضوح أكبر.",
+        )
+
     skin_type = skin_profile.skin_type.strip().lower()
-    ingredients_hash = build_ingredients_hash(payload.ingredients_text, skin_type)
+    ingredients_hash = build_ingredients_hash(resolved_ingredients, skin_type)
 
     cached_scan = _find_cached_scan(session, ingredients_hash, skin_type)
     if cached_scan:
         scan = _save_scan_result(
             session,
             user_id=user_id,
-            ingredients_text=payload.ingredients_text,
+            ingredients_text=resolved_ingredients,
             skin_type=skin_type,
             ingredients_hash=ingredients_hash,
             analysis={
@@ -478,7 +506,7 @@ def analyze_scan(
         return _build_scan_response(scan, from_cache=True)
 
     try:
-        analysis = analyze_ingredients(payload.ingredients_text, skin_profile.skin_type)
+        analysis = analyze_ingredients(resolved_ingredients, skin_profile.skin_type)
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -488,7 +516,7 @@ def analyze_scan(
     scan = _save_scan_result(
         session,
         user_id=user_id,
-        ingredients_text=payload.ingredients_text,
+        ingredients_text=resolved_ingredients,
         skin_type=skin_type,
         ingredients_hash=ingredients_hash,
         analysis=analysis,

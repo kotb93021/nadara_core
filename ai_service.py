@@ -7,11 +7,13 @@ from google.genai import types
 from google.genai.types import HttpOptions
 from pydantic import BaseModel, Field
 
-load_dotenv()
+load_dotenv(override=False)
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY")
 if not GEMINI_API_KEY:
-    raise ValueError("GEMINI_API_KEY is missing from .env")
+    raise ValueError(
+        "GEMINI_API_KEY is missing. Set it in Railway Variables (or local .env)."
+    )
 
 client = genai.Client(
     api_key=GEMINI_API_KEY,
@@ -77,6 +79,25 @@ class IngredientAnalysisResult(BaseModel):
     medical_verdict: str = Field(
         description="Final medical verdict in Arabic, written in a friendly pharmacy tone"
     )
+
+
+def extract_ingredients_from_image(image_bytes: bytes, mime_type: str) -> str:
+    """استخراج قائمة INCI من صورة المنتج باستخدام Gemini Vision."""
+    prompt = (
+        "Extract the full INCI ingredients list from this cosmetic product label image. "
+        "Return ONLY the ingredient names as plain text, comma-separated, in the order shown. "
+        "If no ingredients list is visible, return an empty string."
+    )
+
+    response = client.models.generate_content(
+        model=MODEL_NAME,
+        contents=[
+            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+            prompt,
+        ],
+    )
+
+    return (response.text or "").strip()
 
 
 def analyze_ingredients(ingredients_text: str, skin_type: str) -> dict:
