@@ -119,6 +119,124 @@ def login(payload: LoginRequest, session: Session = Depends(get_session)):
     return LoginResponse(access_token=access_token)
 
 
+class ProfileCreate(BaseModel):
+    skin_type: str
+    sensitivity_level: str
+    cycle_length: int = 28
+    period_length: int = 5
+    cycle_start_date: date
+
+
+class ProfileResponse(BaseModel):
+    skin_type: str
+    sensitivity_level: str
+    cycle_length: int
+    period_length: int
+    cycle_start_date: date
+    current_phase: str
+
+
+class ProfileSaveResponse(BaseModel):
+    message: str
+    profile: ProfileResponse
+
+
+def _get_latest_cycle(session: Session, user_id: int) -> MenstrualCycle | None:
+    return session.exec(
+        select(MenstrualCycle)
+        .where(MenstrualCycle.user_id == user_id)
+        .order_by(MenstrualCycle.cycle_start_date.desc())
+    ).first()
+
+
+def _build_profile_response(
+    skin_profile: SkinProfile,
+    cycle: MenstrualCycle,
+) -> ProfileResponse:
+    return ProfileResponse(
+        skin_type=skin_profile.skin_type,
+        sensitivity_level=skin_profile.sensitivity_level,
+        cycle_length=cycle.cycle_length,
+        period_length=cycle.period_length,
+        cycle_start_date=cycle.cycle_start_date,
+        current_phase=cycle.current_phase,
+    )
+
+
+@app.post("/profile", response_model=ProfileSaveResponse)
+def save_profile(
+    payload: ProfileCreate,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    skin_profile = session.exec(
+        select(SkinProfile).where(SkinProfile.user_id == user_id)
+    ).first()
+
+    if skin_profile:
+        skin_profile.skin_type = payload.skin_type
+        skin_profile.sensitivity_level = payload.sensitivity_level
+    else:
+        skin_profile = SkinProfile(
+            user_id=user_id,
+            skin_type=payload.skin_type,
+            sensitivity_level=payload.sensitivity_level,
+        )
+        session.add(skin_profile)
+
+    latest_cycle = _get_latest_cycle(session, user_id)
+    if latest_cycle:
+        latest_cycle.cycle_start_date = payload.cycle_start_date
+        latest_cycle.cycle_length = payload.cycle_length
+        latest_cycle.period_length = payload.period_length
+        cycle = latest_cycle
+    else:
+        cycle = MenstrualCycle(
+            user_id=user_id,
+            cycle_start_date=payload.cycle_start_date,
+            cycle_length=payload.cycle_length,
+            period_length=payload.period_length,
+        )
+        session.add(cycle)
+
+    session.commit()
+    session.refresh(skin_profile)
+    session.refresh(cycle)
+
+    return ProfileSaveResponse(
+        message="تم حفظ ملف البشرة بنجاح",
+        profile=_build_profile_response(skin_profile, cycle),
+    )
+
+
+@app.get("/profile", response_model=ProfileResponse)
+def get_profile(
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    skin_profile = session.exec(
+        select(SkinProfile).where(SkinProfile.user_id == user_id)
+    ).first()
+    if skin_profile is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="ملف البشرة غير موجود",
+        )
+
+    latest_cycle = _get_latest_cycle(session, user_id)
+    if latest_cycle is None:
+        return ProfileResponse(
+            skin_type=skin_profile.skin_type,
+            sensitivity_level=skin_profile.sensitivity_level,
+            cycle_length=28,
+            period_length=5,
+            cycle_start_date=date.today(),
+            current_phase="normal",
+        )
+
+    return _build_profile_response(skin_profile, latest_cycle)
+
+
 class PeriodLogRequest(BaseModel):
     cycle_start_date: date
     cycle_length: int
