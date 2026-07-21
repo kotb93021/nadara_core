@@ -34,11 +34,11 @@ app = FastAPI(title="Nadara Core | صيدلي البشرة الذكي", lifespan
 class RegisterRequest(BaseModel):
     full_name: str
     email: EmailStr
-    password: str # 👈 البنت هتكتب الباسورد بتاعها هنا (مثال: "Yasmin@2026")
-    birth_date: date
-    city: str
-    skin_type: str
-    sensitivity_level: str
+    password: str
+    birth_date: date | None = None
+    city: str = ""
+    skin_type: str | None = None
+    sensitivity_level: str | None = None
 
 
 # 2. رد التسجيل (أمنيًا: ممنوع نرجع الباسورد أو الـ Hash في الـ Response!)
@@ -48,8 +48,8 @@ class RegisterResponse(BaseModel):
     email: str
     birth_date: date
     city: str
-    skin_type: str
-    sensitivity_level: str
+    skin_type: str | None = None
+    sensitivity_level: str | None = None
 
 
 @app.post("/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
@@ -64,29 +64,33 @@ def register(payload: RegisterRequest, session: Session = Depends(get_session)):
 
     # 3. السحر الأمني: تشفير الباسورد القادم من البنت قبل الحفظ
     encrypted_pass = hash_password(payload.password)
+    resolved_birth_date = payload.birth_date or date(2000, 1, 1)
+    resolved_city = payload.city.strip() or "—"
 
-    # حفظ المستخدم بـ الـ hashed_password
     user = User(
         full_name=payload.full_name,
         email=payload.email,
-        hashed_password=encrypted_pass, # 👈 تخزين الطلاسم المشفرة فقط!
-        city=payload.city,
-        birth_date=payload.birth_date,
+        hashed_password=encrypted_pass,
+        city=resolved_city,
+        birth_date=resolved_birth_date,
     )
     session.add(user)
     session.flush()
 
-    # حفظ ملف البشرة
-    skin_profile = SkinProfile(
-        user_id=user.user_id,
-        skin_type=payload.skin_type,
-        sensitivity_level=payload.sensitivity_level,
-    )
-    session.add(skin_profile)
+    skin_profile: SkinProfile | None = None
+    if payload.skin_type and payload.sensitivity_level:
+        skin_profile = SkinProfile(
+            user_id=user.user_id,
+            skin_type=payload.skin_type,
+            sensitivity_level=payload.sensitivity_level,
+        )
+        session.add(skin_profile)
+
     session.commit()
-    
+
     session.refresh(user)
-    session.refresh(skin_profile)
+    if skin_profile is not None:
+        session.refresh(skin_profile)
 
     return RegisterResponse(
         user_id=user.user_id,
@@ -94,8 +98,8 @@ def register(payload: RegisterRequest, session: Session = Depends(get_session)):
         email=user.email,
         birth_date=user.birth_date,
         city=user.city,
-        skin_type=skin_profile.skin_type,
-        sensitivity_level=skin_profile.sensitivity_level,
+        skin_type=skin_profile.skin_type if skin_profile else None,
+        sensitivity_level=skin_profile.sensitivity_level if skin_profile else None,
     )
 
 
