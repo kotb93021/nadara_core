@@ -65,6 +65,16 @@ def _generate_text_with_fallback(
     raise RuntimeError("No models available for text generation.")
 
 
+def _normalize_language(language: str | None) -> str:
+    if language and language.strip().lower().startswith("en"):
+        return "en"
+    return "ar"
+
+
+def _response_language_label(language: str) -> str:
+    return "English" if language == "en" else "Arabic"
+
+
 class HarmfulIngredient(BaseModel):
     name: str = Field(description="Name of the harmful ingredient")
     reason: str = Field(description="Why this ingredient is harmful for the skin")
@@ -100,7 +110,11 @@ def extract_ingredients_from_image(image_bytes: bytes, mime_type: str) -> str:
     return (response.text or "").strip()
 
 
-def analyze_ingredients(ingredients_text: str, skin_type: str) -> dict:
+def analyze_ingredients(
+    ingredients_text: str,
+    skin_type: str,
+    language: str = "ar",
+) -> dict:
     """
     تحليل كيميائي وطبي لمكونات منتج تجميلي باستخدام Gemini.
 
@@ -112,6 +126,10 @@ def analyze_ingredients(ingredients_text: str, skin_type: str) -> dict:
         dict يحتوي على: safety_score, skin_type_compatibility,
         harmful_ingredients, medical_verdict
     """
+    lang = _normalize_language(language)
+    lang_label = _response_language_label(lang)
+    reason_lang = "English" if lang == "en" else "Arabic"
+
     prompt = f"""You are an expert dermatology pharmacist analyzing cosmetic product ingredients.
 
 Analyze the following INCI ingredient list for a user with skin type: "{skin_type}".
@@ -124,9 +142,9 @@ Instructions:
 - Consider comedogenicity, irritants, allergens, alcohols, fragrances, and actives unsuitable for this skin type.
 - safety_score must be an integer from 1 (very unsafe) to 10 (very safe).
 - skin_type_compatibility must be true only if the overall formula is suitable for this skin type.
-- harmful_ingredients must list each concerning ingredient with its name and a clear reason in English.
+- harmful_ingredients must list each concerning ingredient with its name and a clear reason in {reason_lang}.
 - If no harmful ingredients are found, return an empty list.
-- medical_verdict must be written in Arabic using a warm, friendly pharmacy tone (2-4 sentences).
+- medical_verdict must be written in {lang_label} using a warm, friendly pharmacy tone (2-4 sentences).
 - Return ONLY valid JSON matching the required schema. All field names must be in English."""
 
     response = client.models.generate_content(
@@ -235,7 +253,11 @@ class SkinRoutineResult(BaseModel):
     expert_advice: str = Field(description="General expert pharmacy advice in Arabic")
 
 
-def generate_skin_routine(skin_type: str, skin_concern: str) -> dict:
+def generate_skin_routine(
+    skin_type: str,
+    skin_concern: str,
+    language: str = "ar",
+) -> dict:
     """
     توليد روتين عناية كامل مخصص بناءً على نوع البشرة والمشكلة الحالية.
 
@@ -246,6 +268,9 @@ def generate_skin_routine(skin_type: str, skin_concern: str) -> dict:
     Returns:
         dict يحتوي على: morning_steps, night_steps, expert_advice
     """
+    lang = _normalize_language(language)
+    lang_label = _response_language_label(lang)
+
     prompt = f"""You are an expert dermatology pharmacist creating a personalized skincare routine.
 
 User profile:
@@ -254,10 +279,10 @@ User profile:
 
 Instructions:
 - Create a complete AM and PM skincare routine tailored to this skin type and concern.
-- morning_steps must be an ordered list of clear, practical steps in Arabic for the morning routine.
-- night_steps must be an ordered list of clear, practical steps in Arabic for the evening routine.
+- morning_steps must be an ordered list of clear, practical steps in {lang_label} for the morning routine.
+- night_steps must be an ordered list of clear, practical steps in {lang_label} for the evening routine.
 - Each step should be one concise sentence describing the product type and how to use it.
-- expert_advice must be a warm, friendly general tip in Arabic from a pharmacy expert (2-3 sentences).
+- expert_advice must be a warm, friendly general tip in {lang_label} from a pharmacy expert (2-3 sentences).
 - Do not recommend specific brand names. Focus on product categories and active ingredients when helpful.
 - Return ONLY valid JSON matching the required schema. Field names must stay in English."""
 
@@ -291,20 +316,34 @@ def _generate_skin_routine_with_fallback(prompt: str) -> dict:
     raise RuntimeError("No models available for routine generation.")
 
 
-def _build_chat_system_instruction(skin_type: str) -> str:
+def _build_chat_system_instruction(skin_type: str, language: str = "ar") -> str:
+    lang = _normalize_language(language)
+    if lang == "en":
+        return (
+            "You are Sera, a warm dermatology pharmacist assistant. "
+            "Reply in English with a friendly, concise tone. "
+            f"The user's skin type is: {skin_type}. "
+            "Always personalize advice to this skin type. "
+            "Use short paragraphs separated by blank lines when helpful. "
+            "Do not mention that you are an AI model."
+        )
     return (
-        "أنتِ خبيرة بشرة وصيدلانية ودودة جداً اسمكِ (نضارة AI). "
+        "أنتِ خبيرة بشرة وصيدلانية ودودة جداً اسمكِ سيرا. "
         "تجيبين على أسئلة المستخدمات باللغة العربية بأسلوب لطيف "
         "(مثل استخدام كلمات: يا حبيبتي، عزيزتي). "
         "يجب أن تأخذي نوع بشرة المستخدمة المرسل معكِ في الاعتبار دائماً "
         "عند تقديم أي نصيحة أو الإجابة على أي سؤال حول المنتجات. "
         f"نوع بشرة المستخدمة الحالية: {skin_type}. "
-        "اجعلي إجاباتك واضحة ومفيدة وموجزة. "
+        "اجعلي إجاباتك واضحة ومفيدة وموجزة ومقسمة لفقرات قصيرة. "
         "لا تذكري أنكِ نموذج ذكاء اصطناعي."
     )
 
 
-def chat_with_assistant(user_message: str, skin_type: str) -> str:
+def chat_with_assistant(
+    user_message: str,
+    skin_type: str,
+    language: str = "ar",
+) -> str:
     """
     محادثة مع الشات بوت الصيدلاني المخصص (نضارة AI).
 
@@ -317,5 +356,5 @@ def chat_with_assistant(user_message: str, skin_type: str) -> str:
     """
     return _generate_text_with_fallback(
         user_message,
-        system_instruction=_build_chat_system_instruction(skin_type),
+        system_instruction=_build_chat_system_instruction(skin_type, language),
     )

@@ -8,6 +8,7 @@ from sqlmodel import Session, or_, select
 
 from ai_service import (
     HarmfulIngredient,
+    _normalize_language,
     analyze_ingredients,
     chat_with_assistant,
     extract_ingredients_from_image,
@@ -456,6 +457,7 @@ async def analyze_scan(
     session: Session = Depends(get_session),
     image: UploadFile | None = File(None),
     ingredients_text: str | None = Form(default=None),
+    language: str = Form(default="ar"),
 ):
     skin_profile = _require_skin_profile(session, user_id)
 
@@ -487,8 +489,11 @@ async def analyze_scan(
 
     skin_type = skin_profile.skin_type.strip().lower()
     ingredients_hash = build_ingredients_hash(resolved_ingredients, skin_type)
+    response_language = _normalize_language(language)
 
-    cached_scan = _find_cached_scan(session, ingredients_hash, skin_type)
+    cached_scan = None
+    if response_language == "ar":
+        cached_scan = _find_cached_scan(session, ingredients_hash, skin_type)
     if cached_scan:
         scan = _save_scan_result(
             session,
@@ -506,7 +511,11 @@ async def analyze_scan(
         return _build_scan_response(scan, from_cache=True)
 
     try:
-        analysis = analyze_ingredients(resolved_ingredients, skin_profile.skin_type)
+        analysis = analyze_ingredients(
+            resolved_ingredients,
+            skin_profile.skin_type,
+            response_language,
+        )
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -610,6 +619,7 @@ def get_today_insight(
 
 class RoutineGenerateRequest(BaseModel):
     skin_concern: str
+    language: str = "ar"
 
 
 class RoutineGenerateResponse(BaseModel):
@@ -629,7 +639,11 @@ def generate_routine(
     skin_profile = _require_skin_profile(session, user_id)
 
     try:
-        routine = generate_skin_routine(skin_profile.skin_type, payload.skin_concern)
+        routine = generate_skin_routine(
+            skin_profile.skin_type,
+            payload.skin_concern,
+            payload.language,
+        )
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -647,6 +661,8 @@ def generate_routine(
 
 class ChatRequest(BaseModel):
     user_message: str
+    language: str = "ar"
+    response_guidelines: str | None = None
 
 
 class ChatResponse(BaseModel):
@@ -668,7 +684,11 @@ def chat(
         )
 
     try:
-        reply = chat_with_assistant(payload.user_message, skin_profile.skin_type)
+        reply = chat_with_assistant(
+            payload.user_message,
+            skin_profile.skin_type,
+            payload.language,
+        )
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
