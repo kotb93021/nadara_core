@@ -29,6 +29,7 @@ class SkinProfile(SQLModel, table=True):
     user_id: int = Field(foreign_key="user.user_id", unique=True)  # ربط حتمي بالمستخدمة
     skin_type: str  # دهنية، جافة، مختلطة
     sensitivity_level: str  # حساسة، عادية
+    age_range: str = Field(default="")  # under_18, 18_24, 25_34, 35_44, 45_plus
 
     # الربط العكسي
     user: User = Relationship(back_populates="skin_profile")
@@ -99,6 +100,7 @@ class ScanHistory(SQLModel, table=True):
     skin_type_compatibility: bool = Field(default=False)
     harmful_ingredients: list = Field(default_factory=list, sa_column=Column(JSON))
     medical_verdict: str = Field(default="")
+    recommended_alternatives: list = Field(default_factory=list, sa_column=Column(JSON))
     scan_date: datetime = Field(default_factory=datetime.utcnow)
 
     # الربط العكسي

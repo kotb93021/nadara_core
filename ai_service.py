@@ -80,6 +80,17 @@ class HarmfulIngredient(BaseModel):
     reason: str = Field(description="Why this ingredient is harmful for the skin")
 
 
+class RecommendedAlternative(BaseModel):
+    category_key: str = Field(
+        description="Exactly one of: best_overall, best_value, best_budget"
+    )
+    product_name: str = Field(description="Realistic product name recommendation")
+    brand: str = Field(description="Brand name")
+    reason: str = Field(
+        description="Why Sera recommends this for the user's skin type and age"
+    )
+
+
 class IngredientAnalysisResult(BaseModel):
     safety_score: int = Field(description="Overall safety score from 1 (unsafe) to 10 (very safe)")
     skin_type_compatibility: bool = Field(description="Whether the formula suits the user's skin type")
@@ -89,14 +100,29 @@ class IngredientAnalysisResult(BaseModel):
     medical_verdict: str = Field(
         description="Final medical verdict in Arabic, written in a friendly pharmacy tone"
     )
+    recommended_alternatives: list[RecommendedAlternative] = Field(
+        description="Exactly 3 alternative products: best_overall, best_value, best_budget"
+    )
 
 
 def extract_ingredients_from_image(image_bytes: bytes, mime_type: str) -> str:
-    """استخراج قائمة INCI من صورة المنتج باستخدام Gemini Vision."""
+    """استخراج المنتج/المكونات من واجهة العبوة أو قائمة INCI على الظهر."""
     prompt = (
-        "Extract the full INCI ingredients list from this cosmetic product label image. "
-        "Return ONLY the ingredient names as plain text, comma-separated, in the order shown. "
-        "If no ingredients list is visible, return an empty string."
+        "You are analyzing a photo of a cosmetic/skincare product.\n"
+        "The user may photograph EITHER:\n"
+        "- The FRONT of the package (product name, brand, claims), OR\n"
+        "- The BACK (INCI ingredients list).\n\n"
+        "Tasks:\n"
+        "1) Identify what is visible (front, back, or both).\n"
+        "2) If INCI ingredients are readable, return them comma-separated in order.\n"
+        "3) If only the front is visible, identify product name and brand, then infer "
+        "a plausible INCI-style ingredient list for that product category (mark inferred "
+        "items clearly in parentheses if uncertain).\n"
+        "4) If both are partially visible, combine the best evidence.\n\n"
+        "Return ONLY plain text in this format (no markdown):\n"
+        "PRODUCT: <name or unknown>\n"
+        "BRAND: <brand or unknown>\n"
+        "INGREDIENTS: <comma-separated INCI list, or empty if impossible>\n"
     )
 
     response = client.models.generate_content(
@@ -107,13 +133,27 @@ def extract_ingredients_from_image(image_bytes: bytes, mime_type: str) -> str:
         ],
     )
 
-    return (response.text or "").strip()
+    raw = (response.text or "").strip()
+    if not raw:
+        return ""
+
+    ingredients_line = ""
+    for line in raw.splitlines():
+        if line.upper().startswith("INGREDIENTS:"):
+            ingredients_line = line.split(":", 1)[1].strip()
+            break
+
+    if ingredients_line:
+        return ingredients_line
+
+    return raw
 
 
 def analyze_ingredients(
     ingredients_text: str,
     skin_type: str,
     language: str = "ar",
+    age_range: str = "",
 ) -> dict:
     """
     تحليل كيميائي وطبي لمكونات منتج تجميلي باستخدام Gemini.
@@ -129,22 +169,30 @@ def analyze_ingredients(
     lang = _normalize_language(language)
     lang_label = _response_language_label(lang)
     reason_lang = "English" if lang == "en" else "Arabic"
+    age_context = age_range.strip() or "unknown"
 
     prompt = f"""You are an expert dermatology pharmacist analyzing cosmetic product ingredients.
 
-Analyze the following INCI ingredient list for a user with skin type: "{skin_type}".
+Analyze the following product information for a user with:
+- Skin type: "{skin_type}"
+- Age range: "{age_context}"
 
-Ingredients:
+Product / ingredients:
 {ingredients_text}
 
 Instructions:
 - Perform a precise chemical and medical evaluation of each ingredient.
-- Consider comedogenicity, irritants, allergens, alcohols, fragrances, and actives unsuitable for this skin type.
+- Consider comedogenicity, irritants, allergens, alcohols, fragrances, and actives unsuitable for this skin type and age.
 - safety_score must be an integer from 1 (very unsafe) to 10 (very safe).
 - skin_type_compatibility must be true only if the overall formula is suitable for this skin type.
 - harmful_ingredients must list each concerning ingredient with its name and a clear reason in {reason_lang}.
 - If no harmful ingredients are found, return an empty list.
 - medical_verdict must be written in {lang_label} using a warm, friendly pharmacy tone (2-4 sentences).
+- recommended_alternatives MUST contain exactly 3 items with these category_key values (one each):
+  1) best_overall — premium professional-quality product ideal for her profile
+  2) best_value — balanced quality and price
+  3) best_budget — economical but still skin-safe and effective
+- Each alternative needs realistic product_name, brand, and reason in {reason_lang} referencing her skin type and age range.
 - Return ONLY valid JSON matching the required schema. All field names must be in English."""
 
     response = client.models.generate_content(

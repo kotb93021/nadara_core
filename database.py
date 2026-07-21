@@ -35,6 +35,29 @@ engine = create_engine(DATABASE_URL, **engine_kwargs)
 def create_db_and_tables() -> None:
     """Create all tables defined in models.py."""
     SQLModel.metadata.create_all(engine)
+    _apply_lightweight_migrations()
+
+
+def _apply_lightweight_migrations() -> None:
+    """Add columns introduced after initial deploy (safe no-op if already exists)."""
+    from sqlalchemy import text
+
+    statements = [
+        "ALTER TABLE skinprofile ADD COLUMN IF NOT EXISTS age_range VARCHAR DEFAULT ''",
+        "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS recommended_alternatives JSON",
+    ]
+    if IS_SQLITE:
+        statements = [
+            "ALTER TABLE skinprofile ADD COLUMN age_range VARCHAR DEFAULT ''",
+            "ALTER TABLE scanhistory ADD COLUMN recommended_alternatives JSON",
+        ]
+
+    with engine.begin() as conn:
+        for sql in statements:
+            try:
+                conn.execute(text(sql))
+            except Exception:
+                pass
 
 
 def get_session() -> Generator[Session, None, None]:

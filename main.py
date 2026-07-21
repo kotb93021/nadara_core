@@ -8,6 +8,7 @@ from sqlmodel import Session, or_, select
 
 from ai_service import (
     HarmfulIngredient,
+    RecommendedAlternative,
     _normalize_language,
     analyze_ingredients,
     chat_with_assistant,
@@ -124,6 +125,7 @@ def login(payload: LoginRequest, session: Session = Depends(get_session)):
 class ProfileCreate(BaseModel):
     skin_type: str
     sensitivity_level: str
+    age_range: str = ""
     cycle_length: int = 28
     period_length: int = 5
     cycle_start_date: date
@@ -132,6 +134,7 @@ class ProfileCreate(BaseModel):
 class ProfileResponse(BaseModel):
     skin_type: str
     sensitivity_level: str
+    age_range: str = ""
     cycle_length: int
     period_length: int
     cycle_start_date: date
@@ -158,6 +161,7 @@ def _build_profile_response(
     return ProfileResponse(
         skin_type=skin_profile.skin_type,
         sensitivity_level=skin_profile.sensitivity_level,
+        age_range=skin_profile.age_range or "",
         cycle_length=cycle.cycle_length,
         period_length=cycle.period_length,
         cycle_start_date=cycle.cycle_start_date,
@@ -178,11 +182,13 @@ def save_profile(
     if skin_profile:
         skin_profile.skin_type = payload.skin_type
         skin_profile.sensitivity_level = payload.sensitivity_level
+        skin_profile.age_range = payload.age_range.strip()
     else:
         skin_profile = SkinProfile(
             user_id=user_id,
             skin_type=payload.skin_type,
             sensitivity_level=payload.sensitivity_level,
+            age_range=payload.age_range.strip(),
         )
         session.add(skin_profile)
 
@@ -230,6 +236,7 @@ def get_profile(
         return ProfileResponse(
             skin_type=skin_profile.skin_type,
             sensitivity_level=skin_profile.sensitivity_level,
+            age_range=skin_profile.age_range or "",
             cycle_length=28,
             period_length=5,
             cycle_start_date=date.today(),
@@ -379,6 +386,7 @@ class ScanAnalyzeResponse(BaseModel):
     skin_type_compatibility: bool
     harmful_ingredients: list[HarmfulIngredient]
     medical_verdict: str
+    recommended_alternatives: list[RecommendedAlternative] = []
     from_cache: bool = False
 
 
@@ -432,6 +440,7 @@ def _save_scan_result(
         skin_type_compatibility=analysis["skin_type_compatibility"],
         harmful_ingredients=analysis["harmful_ingredients"],
         medical_verdict=analysis["medical_verdict"],
+        recommended_alternatives=analysis.get("recommended_alternatives") or [],
     )
     session.add(scan)
     session.commit()
@@ -440,6 +449,14 @@ def _save_scan_result(
 
 
 def _build_scan_response(scan: ScanHistory, from_cache: bool) -> ScanAnalyzeResponse:
+    alts = scan.recommended_alternatives if scan.recommended_alternatives else []
+    parsed_alts: list[RecommendedAlternative] = []
+    for item in alts:
+        if isinstance(item, dict):
+            try:
+                parsed_alts.append(RecommendedAlternative.model_validate(item))
+            except Exception:
+                continue
     return ScanAnalyzeResponse(
         scan_id=scan.scan_id,
         compatibility_score=scan.compatibility_score,
@@ -447,6 +464,7 @@ def _build_scan_response(scan: ScanHistory, from_cache: bool) -> ScanAnalyzeResp
         skin_type_compatibility=scan.skin_type_compatibility,
         harmful_ingredients=scan.harmful_ingredients,
         medical_verdict=scan.medical_verdict,
+        recommended_alternatives=parsed_alts,
         from_cache=from_cache,
     )
 
@@ -494,7 +512,12 @@ async def analyze_scan(
     cached_scan = None
     if response_language == "ar":
         cached_scan = _find_cached_scan(session, ingredients_hash, skin_type)
-    if cached_scan:
+    cached_alts = (
+        getattr(cached_scan, "recommended_alternatives", None) or []
+        if cached_scan
+        else []
+    )
+    if cached_scan and len(cached_alts) >= 3:
         scan = _save_scan_result(
             session,
             user_id=user_id,
@@ -506,6 +529,7 @@ async def analyze_scan(
                 "skin_type_compatibility": cached_scan.skin_type_compatibility,
                 "harmful_ingredients": cached_scan.harmful_ingredients,
                 "medical_verdict": cached_scan.medical_verdict,
+                "recommended_alternatives": cached_alts,
             },
         )
         return _build_scan_response(scan, from_cache=True)
@@ -515,6 +539,7 @@ async def analyze_scan(
             resolved_ingredients,
             skin_profile.skin_type,
             response_language,
+            skin_profile.age_range or "",
         )
     except Exception as exc:
         raise HTTPException(
