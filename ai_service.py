@@ -438,16 +438,30 @@ Instructions:
     raise RuntimeError("No models available for owned-products routine.")
 
 
-def _build_chat_system_instruction(skin_type: str, language: str = "ar") -> str:
+def _build_chat_system_instruction(
+    skin_type: str,
+    language: str = "ar",
+    app_context: str = "",
+) -> str:
     lang = _normalize_language(language)
+    context_block = ""
+    if app_context.strip():
+        context_block = (
+            "\n\nYou also receive the user's current Sera app data below. "
+            "Treat it as ground truth for her routine, scans, and missing "
+            "products. Reference it naturally when relevant.\n"
+            f"{app_context.strip()}"
+        )
     if lang == "en":
         return (
             "You are Sera, a warm dermatology pharmacist assistant. "
             "Reply in English with a friendly, concise tone. "
             f"The user's skin type is: {skin_type}. "
-            "Always personalize advice to this skin type. "
+            "Always personalize advice to this skin type and her synced "
+            "routine when available. "
             "Use short paragraphs separated by blank lines when helpful. "
             "Do not mention that you are an AI model."
+            f"{context_block}"
         )
     return (
         "أنتِ خبيرة بشرة وصيدلانية ودودة جداً اسمكِ سيرا. "
@@ -456,8 +470,11 @@ def _build_chat_system_instruction(skin_type: str, language: str = "ar") -> str:
         "يجب أن تأخذي نوع بشرة المستخدمة المرسل معكِ في الاعتبار دائماً "
         "عند تقديم أي نصيحة أو الإجابة على أي سؤال حول المنتجات. "
         f"نوع بشرة المستخدمة الحالية: {skin_type}. "
+        "عندما تكون بيانات التطبيق (الروتين، الفحوصات، النواقص) متوفرة "
+        "استخدميها كمرجع أساسي لإجاباتك. "
         "اجعلي إجاباتك واضحة ومفيدة وموجزة ومقسمة لفقرات قصيرة. "
         "لا تذكري أنكِ نموذج ذكاء اصطناعي."
+        f"{context_block}"
     )
 
 
@@ -465,6 +482,7 @@ def chat_with_assistant(
     user_message: str,
     skin_type: str,
     language: str = "ar",
+    app_context: str = "",
 ) -> str:
     """
     محادثة مع الشات بوت الصيدلاني المخصص (نضارة AI).
@@ -478,5 +496,9 @@ def chat_with_assistant(
     """
     return _generate_text_with_fallback(
         user_message,
-        system_instruction=_build_chat_system_instruction(skin_type, language),
+        system_instruction=_build_chat_system_instruction(
+            skin_type,
+            language,
+            app_context,
+        ),
     )

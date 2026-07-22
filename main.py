@@ -640,6 +640,73 @@ def get_scan_history_item(
     return _history_item_from_scan(scan)
 
 
+def _build_chat_context_text(
+    skin_profile: SkinProfile,
+    client: ChatClientContext | None,
+    session: Session,
+    user_id: int,
+) -> str:
+    ctx = client or ChatClientContext()
+    skin_type = ctx.skin_type or skin_profile.skin_type
+    sensitivity = ctx.sensitivity_level or skin_profile.sensitivity_level
+    age_range = ctx.age_range or (skin_profile.age_range or "")
+    phase = ctx.current_phase or ""
+
+    if not phase:
+        latest_cycle = session.exec(
+            select(MenstrualCycle)
+            .where(MenstrualCycle.user_id == user_id)
+            .order_by(MenstrualCycle.cycle_start_date.desc())
+        ).first()
+        phase = latest_cycle.current_phase if latest_cycle else "normal"
+
+    db_scans = session.exec(
+        select(ScanHistory)
+        .where(ScanHistory.user_id == user_id)
+        .order_by(ScanHistory.scan_date.desc())
+        .limit(8)
+    ).all()
+    db_product_labels = [_scan_product_label(s.ingredients_text) for s in db_scans]
+    scan_labels = ctx.recent_scanned_products or db_product_labels
+
+    lines = [
+        "=== Sera app context (use for personalized answers) ===",
+        f"Skin type: {skin_type}",
+        f"Sensitivity: {sensitivity}",
+        f"Age range: {age_range}",
+        f"Hormonal phase: {phase}",
+    ]
+
+    if ctx.has_active_routine or ctx.morning_routine or ctx.evening_routine:
+        lines.append("Active routine from the app:")
+        if ctx.morning_routine:
+            lines.append("Morning steps: " + " | ".join(ctx.morning_routine))
+        if ctx.evening_routine:
+            lines.append("Evening steps: " + " | ".join(ctx.evening_routine))
+        if ctx.routine_expert_advice:
+            lines.append(f"Routine note: {ctx.routine_expert_advice}")
+        if ctx.routine_skin_concern:
+            lines.append(f"Routine concern/source: {ctx.routine_skin_concern}")
+    else:
+        lines.append("No synced routine in the app session yet.")
+
+    if ctx.missing_essential_steps:
+        lines.append(
+            "Missing essential steps/products in her shelf routine: "
+            + "; ".join(ctx.missing_essential_steps)
+        )
+        lines.append(
+            "If she asks about gaps or shopping, suggest specific product "
+            "categories and offer tailored picks for her skin profile."
+        )
+
+    if scan_labels:
+        lines.append("Recently scanned products: " + ", ".join(scan_labels))
+
+    lines.append("=== End context ===")
+    return "\n".join(lines)
+
+
 class TodayInsightResponse(BaseModel):
     skin_type: str
     current_phase: str
@@ -770,10 +837,25 @@ def generate_routine(
     )
 
 
+class ChatClientContext(BaseModel):
+    skin_type: str = ""
+    sensitivity_level: str = ""
+    age_range: str = ""
+    current_phase: str = ""
+    morning_routine: list[str] = []
+    evening_routine: list[str] = []
+    routine_expert_advice: str = ""
+    missing_essential_steps: list[str] = []
+    routine_skin_concern: str = ""
+    recent_scanned_products: list[str] = []
+    has_active_routine: bool = False
+
+
 class ChatRequest(BaseModel):
     user_message: str
     language: str = "ar"
     response_guidelines: str | None = None
+    app_context: ChatClientContext | None = None
 
 
 class ChatResponse(BaseModel):
@@ -795,10 +877,17 @@ def chat(
         )
 
     try:
+        context_text = _build_chat_context_text(
+            skin_profile,
+            payload.app_context,
+            session,
+            user_id,
+        )
         reply = chat_with_assistant(
             payload.user_message,
             skin_profile.skin_type,
             payload.language,
+            context_text,
         )
     except Exception as exc:
         raise HTTPException(
