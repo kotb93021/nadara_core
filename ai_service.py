@@ -327,8 +327,8 @@ User profile:
 
 Instructions:
 - Create a complete AM and PM skincare routine tailored to this skin type and concern.
-- morning_steps must be an ordered list of clear, practical steps in {lang_label} for the morning routine.
-- night_steps must be an ordered list of clear, practical steps in {lang_label} for the evening routine.
+- morning_steps must be an ordered list of exactly 3 short, friendly steps in {lang_label} for the morning routine (product type only, one line each, use " -> " style phrasing is OK inside each step).
+- night_steps must be an ordered list of exactly 3 short, friendly steps in {lang_label} for the evening routine.
 - Each step should be one concise sentence describing the product type and how to use it.
 - expert_advice must be a warm, friendly general tip in {lang_label} from a pharmacy expert (2-3 sentences).
 - Do not recommend specific brand names. Focus on product categories and active ingredients when helpful.
@@ -362,6 +362,80 @@ def _generate_skin_routine_with_fallback(prompt: str) -> dict:
     if last_error is not None:
         raise last_error
     raise RuntimeError("No models available for routine generation.")
+
+
+class SkinRoutineFromProductsResult(BaseModel):
+    morning_steps: list[str] = Field(
+        description="Exactly 3 ordered morning steps using the user's owned products safely"
+    )
+    night_steps: list[str] = Field(
+        description="Exactly 3 ordered evening steps using the user's owned products safely"
+    )
+    expert_advice: str = Field(
+        description="Warm expert summary: conflicts avoided, how to use the schedule, 2-3 sentences"
+    )
+    missing_essential_steps: list[str] = Field(
+        default_factory=list,
+        description="Essential skincare steps missing from owned products that should be added",
+    )
+
+
+def generate_routine_from_owned_products(
+    skin_type: str,
+    product_names: list[str],
+    language: str = "ar",
+) -> dict:
+    """Build AM/PM routine from products the user already owns."""
+    lang = _normalize_language(language)
+    lang_label = _response_language_label(lang)
+    cleaned = [p.strip() for p in product_names if p and p.strip()]
+    if not cleaned:
+        raise ValueError("At least one product name is required.")
+
+    products_block = "\n".join(f"- {name}" for name in cleaned)
+
+    prompt = f"""You are an expert dermatology pharmacist named Sera.
+
+User profile:
+- Skin type: {skin_type}
+
+Products the user currently owns (names as entered):
+{products_block}
+
+Instructions:
+- Assign these owned products into a SAFE morning and evening routine (exactly 3 steps each).
+- Prevent ingredient conflicts (e.g., do not combine strong retinoids with acids in the same routine without spacing).
+- Use the user's product names when they fit a step; if a step needs a category they lack, describe the gap in missing_essential_steps.
+- morning_steps and night_steps: exactly 3 concise steps in {lang_label}. Each step names the product or product type and brief usage.
+- missing_essential_steps: list in {lang_label} any essential steps not covered by owned products (e.g., sunscreen AM). Empty list if complete.
+- expert_advice: 2-3 warm sentences in {lang_label} explaining the schedule and safety notes.
+- Return ONLY valid JSON matching the required schema. Field names must stay in English."""
+
+    last_error: Exception | None = None
+    for index, model in enumerate(MODEL_FALLBACK_CHAIN):
+        try:
+            response = client.models.generate_content(
+                model=model,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=SkinRoutineFromProductsResult,
+                ),
+            )
+            if response.parsed is not None:
+                return response.parsed.model_dump()
+            return SkinRoutineFromProductsResult.model_validate(
+                json.loads(response.text)
+            ).model_dump()
+        except Exception as exc:
+            last_error = exc
+            if _should_retry_with_fallback(exc) and index < len(MODEL_FALLBACK_CHAIN) - 1:
+                continue
+            raise
+
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("No models available for owned-products routine.")
 
 
 def _build_chat_system_instruction(skin_type: str, language: str = "ar") -> str:

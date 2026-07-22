@@ -14,6 +14,7 @@ from ai_service import (
     chat_with_assistant,
     extract_ingredients_from_image,
     generate_daily_tip,
+    generate_routine_from_owned_products,
     generate_skin_routine,
 )
 from database import create_db_and_tables, get_session
@@ -562,8 +563,43 @@ async def analyze_scan(
     return _build_scan_response(scan, from_cache=False)
 
 
+def _scan_product_label(ingredients_text: str) -> str:
+    text = (ingredients_text or "").strip()
+    if not text:
+        return "Product"
+    first_line = text.split("\n", maxsplit=1)[0]
+    label = first_line.split(",", maxsplit=1)[0].strip()
+    if len(label) > 52:
+        return f"{label[:49]}..."
+    return label or "Product"
+
+
+def _history_item_from_scan(scan: ScanHistory) -> "ScanHistoryItemResponse":
+    alts: list[RecommendedAlternative] = []
+    for item in scan.recommended_alternatives or []:
+        if isinstance(item, dict):
+            try:
+                alts.append(RecommendedAlternative.model_validate(item))
+            except Exception:
+                continue
+    return ScanHistoryItemResponse(
+        scan_id=scan.scan_id or 0,
+        product_label=_scan_product_label(scan.ingredients_text),
+        ingredients_text=scan.ingredients_text,
+        skin_type=scan.skin_type,
+        compatibility_score=scan.compatibility_score,
+        safety_score=scan.safety_score,
+        skin_type_compatibility=scan.skin_type_compatibility,
+        harmful_ingredients=scan.harmful_ingredients,
+        medical_verdict=scan.medical_verdict,
+        recommended_alternatives=alts,
+        scan_date=scan.scan_date,
+    )
+
+
 class ScanHistoryItemResponse(BaseModel):
     scan_id: int
+    product_label: str
     ingredients_text: str
     skin_type: str
     compatibility_score: float
@@ -571,6 +607,7 @@ class ScanHistoryItemResponse(BaseModel):
     skin_type_compatibility: bool
     harmful_ingredients: list[HarmfulIngredient]
     medical_verdict: str
+    recommended_alternatives: list[RecommendedAlternative] = []
     scan_date: datetime
 
 
@@ -585,20 +622,22 @@ def get_scan_history(
         .order_by(ScanHistory.scan_date.desc())
     ).all()
 
-    return [
-        ScanHistoryItemResponse(
-            scan_id=scan.scan_id,
-            ingredients_text=scan.ingredients_text,
-            skin_type=scan.skin_type,
-            compatibility_score=scan.compatibility_score,
-            safety_score=scan.safety_score,
-            skin_type_compatibility=scan.skin_type_compatibility,
-            harmful_ingredients=scan.harmful_ingredients,
-            medical_verdict=scan.medical_verdict,
-            scan_date=scan.scan_date,
+    return [_history_item_from_scan(scan) for scan in scans]
+
+
+@app.get("/scan/history/{scan_id}", response_model=ScanHistoryItemResponse)
+def get_scan_history_item(
+    scan_id: int,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    scan = session.get(ScanHistory, scan_id)
+    if scan is None or scan.user_id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Scan not found.",
         )
-        for scan in scans
-    ]
+    return _history_item_from_scan(scan)
 
 
 class TodayInsightResponse(BaseModel):
@@ -657,6 +696,48 @@ class RoutineGenerateResponse(BaseModel):
     morning_steps: list[str]
     night_steps: list[str]
     expert_advice: str
+    missing_essential_steps: list[str] = []
+
+
+class RoutineFromProductsRequest(BaseModel):
+    products: list[str]
+    language: str = "ar"
+
+
+@app.post("/routine/from-products", response_model=RoutineGenerateResponse)
+def generate_routine_from_products(
+    payload: RoutineFromProductsRequest,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    skin_profile = _require_skin_profile(session, user_id)
+    cleaned = [p.strip() for p in payload.products if p and p.strip()]
+    if not cleaned:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="أضيفي منتجاً واحداً على الأقل.",
+        )
+
+    try:
+        routine = generate_routine_from_owned_products(
+            skin_profile.skin_type,
+            cleaned,
+            payload.language,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"فشل بناء الروتين من منتجاتك: {exc}",
+        )
+
+    return RoutineGenerateResponse(
+        skin_type=skin_profile.skin_type,
+        skin_concern="owned_products",
+        morning_steps=routine["morning_steps"],
+        night_steps=routine["night_steps"],
+        expert_advice=routine["expert_advice"],
+        missing_essential_steps=routine.get("missing_essential_steps") or [],
+    )
 
 
 @app.post("/routine/generate", response_model=RoutineGenerateResponse)
@@ -685,6 +766,7 @@ def generate_routine(
         morning_steps=routine["morning_steps"],
         night_steps=routine["night_steps"],
         expert_advice=routine["expert_advice"],
+        missing_essential_steps=[],
     )
 
 
