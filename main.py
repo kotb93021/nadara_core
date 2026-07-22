@@ -640,6 +640,31 @@ def get_scan_history_item(
     return _history_item_from_scan(scan)
 
 
+class ChatClientContext(BaseModel):
+    skin_type: str = ""
+    sensitivity_level: str = ""
+    age_range: str = ""
+    current_phase: str = ""
+    morning_routine: list[str] = []
+    evening_routine: list[str] = []
+    routine_expert_advice: str = ""
+    missing_essential_steps: list[str] = []
+    routine_skin_concern: str = ""
+    recent_scanned_products: list[str] = []
+    has_active_routine: bool = False
+
+
+class ChatRequest(BaseModel):
+    user_message: str
+    language: str = "ar"
+    response_guidelines: str | None = None
+    app_context: ChatClientContext | None = None
+
+
+class ChatResponse(BaseModel):
+    reply: str
+
+
 def _build_chat_context_text(
     skin_profile: SkinProfile,
     client: ChatClientContext | None,
@@ -835,31 +860,6 @@ def generate_routine(
         expert_advice=routine["expert_advice"],
         missing_essential_steps=[],
     )
-
-
-class ChatClientContext(BaseModel):
-    skin_type: str = ""
-    sensitivity_level: str = ""
-    age_range: str = ""
-    current_phase: str = ""
-    morning_routine: list[str] = []
-    evening_routine: list[str] = []
-    routine_expert_advice: str = ""
-    missing_essential_steps: list[str] = []
-    routine_skin_concern: str = ""
-    recent_scanned_products: list[str] = []
-    has_active_routine: bool = False
-
-
-class ChatRequest(BaseModel):
-    user_message: str
-    language: str = "ar"
-    response_guidelines: str | None = None
-    app_context: ChatClientContext | None = None
-
-
-class ChatResponse(BaseModel):
-    reply: str
 
 
 @app.post("/chat", response_model=ChatResponse)
