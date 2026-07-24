@@ -1,8 +1,10 @@
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
+import logging
 from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, EmailStr
 from sqlmodel import Session, or_, select
 
@@ -26,6 +28,8 @@ from lib.services.paymob_service import (
 from models import MenstrualCycle, Product, ScanHistory, SkinProfile, User
 from scan_cache import build_ingredients_hash, normalize_ingredients
 from security import create_access_token, get_current_user_id, hash_password, verify_password
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -1032,6 +1036,97 @@ def subscription_status(
     )
 
 
+def _paymob_truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"true", "1", "yes"}
+
+
+def _payment_return_html(*, success: bool, message: str) -> HTMLResponse:
+    title = "تم الدفع بنجاح" if success else "لم يكتمل الدفع"
+    color = "#2e7d32" if success else "#c62828"
+    body = f"""<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{title}</title>
+  <style>
+    body {{ font-family: sans-serif; background: #faf7f2; color: #222;
+           display:flex; align-items:center; justify-content:center;
+           min-height:100vh; margin:0; padding:24px; text-align:center; }}
+    .card {{ max-width: 420px; }}
+    h1 {{ color: {color}; font-size: 1.4rem; }}
+    p {{ color: #555; line-height: 1.6; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>{title}</h1>
+    <p>{message}</p>
+  </div>
+</body>
+</html>"""
+    return HTMLResponse(content=body)
+
+
+@app.get("/api/v1/payments/return")
+def paymob_return(
+    request: Request,
+    session: Session = Depends(get_session),
+):
+    """Browser redirect after Paymob iframe payment (Transaction Response Callback)."""
+    query = dict(request.query_params)
+    received_hmac = str(query.get("hmac") or "")
+    success = _paymob_truthy(query.get("success")) and not _paymob_truthy(
+        query.get("pending")
+    )
+
+    if received_hmac and not paymob_service.verify_redirect_hmac(
+        query, received_hmac
+    ):
+        logger.warning("Paymob return HMAC invalid.")
+        return _payment_return_html(
+            success=False,
+            message="تعذر التحقق من نتيجة الدفع. أغلقي الصفحة وحاولي مرة أخرى.",
+        )
+
+    activated = False
+    if success:
+        merchant_order_id = str(query.get("merchant_order_id") or "")
+        parsed = _parse_merchant_order_id(merchant_order_id)
+        if parsed is not None:
+            target_user_id, plan, billing = parsed
+            try:
+                _activate_user_subscription(
+                    session,
+                    user_id=target_user_id,
+                    plan_type=plan,
+                    billing_period=billing,
+                )
+                activated = True
+            except HTTPException:
+                logger.exception(
+                    "Failed activating subscription from Paymob return."
+                )
+
+    if success and activated:
+        return _payment_return_html(
+            success=True,
+            message="اشتراكك تفعّل. يمكنك الرجوع للتطبيق الآن.",
+        )
+    if success:
+        # Payment succeeded at Paymob; webhook may still activate shortly.
+        return _payment_return_html(
+            success=True,
+            message="تم استلام الدفع. جاري تأكيد الاشتراك…",
+        )
+    return _payment_return_html(
+        success=False,
+        message="لم تكتمل عملية الدفع. يمكنك المحاولة مرة أخرى من التطبيق.",
+    )
+
+
 @app.post("/api/v1/payments/paymob-callback")
 async def paymob_callback(
     request: Request,
@@ -1049,7 +1144,9 @@ async def paymob_callback(
             detail="Invalid Paymob HMAC.",
         )
 
-    success = bool(obj.get("success")) and not bool(obj.get("pending"))
+    success = _paymob_truthy(obj.get("success")) and not _paymob_truthy(
+        obj.get("pending")
+    )
     if not success:
         return {"ok": True, "activated": False, "reason": "payment_not_successful"}
 

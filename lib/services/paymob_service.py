@@ -147,6 +147,10 @@ class PaymobService:
     ) -> str:
         """Step 3: request payment key for iframe/wallet."""
         integration = integration_id or int(self.settings.paymob_integration_id_cards)
+        redirection_url = (
+            f"{self.settings.public_api_base_url.rstrip('/')}"
+            "/api/v1/payments/return"
+        )
         payload = {
             "auth_token": auth_token,
             "amount_cents": amount_cents,
@@ -156,6 +160,8 @@ class PaymobService:
             "currency": self.settings.paymob_currency,
             "integration_id": integration,
             "lock_order_when_paid": True,
+            # Transaction Response Callback — browser redirect after pay.
+            "redirection_url": redirection_url,
         }
         response = httpx.post(
             self._url("/api/acceptance/payment_keys"),
@@ -245,6 +251,17 @@ class PaymobService:
             "billing_period": billing_period,
         }
 
+    @staticmethod
+    def _hmac_bool_str(value: Any) -> str:
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        if value is None:
+            return ""
+        text = str(value).strip().lower()
+        if text in {"true", "false"}:
+            return text
+        return str(value)
+
     def verify_hmac(self, obj: dict[str, Any], received_hmac: str) -> bool:
         """Verify Paymob transaction processed callback HMAC (SHA-512)."""
         secret = self.settings.paymob_hmac_secret.strip()
@@ -256,13 +273,7 @@ class PaymobService:
 
         source = obj.get("source_data") or {}
         order = obj.get("order") or {}
-
-        def _s(value: Any) -> str:
-            if isinstance(value, bool):
-                return "true" if value else "false"
-            if value is None:
-                return ""
-            return str(value)
+        _s = self._hmac_bool_str
 
         concatenated = "".join(
             [
@@ -286,6 +297,53 @@ class PaymobService:
                 _s(source.get("sub_type")),
                 _s(source.get("type")),
                 _s(obj.get("success")),
+            ]
+        )
+        digest = hmac.new(
+            secret.encode("utf-8"),
+            concatenated.encode("utf-8"),
+            hashlib.sha512,
+        ).hexdigest()
+        return hmac.compare_digest(digest.lower(), received_hmac.lower())
+
+    def verify_redirect_hmac(
+        self,
+        query: dict[str, Any],
+        received_hmac: str,
+    ) -> bool:
+        """Verify Paymob Transaction Response Callback (GET redirect) HMAC."""
+        secret = self.settings.paymob_hmac_secret.strip()
+        if not secret or not received_hmac:
+            return False
+
+        _s = self._hmac_bool_str
+        # Classic Accept uses `order`; newer docs may use `order_id`.
+        order_value = query.get("order")
+        if order_value is None or str(order_value).strip() == "":
+            order_value = query.get("order_id")
+
+        concatenated = "".join(
+            [
+                _s(query.get("amount_cents")),
+                _s(query.get("created_at")),
+                _s(query.get("currency")),
+                _s(query.get("error_occured")),
+                _s(query.get("has_parent_transaction")),
+                _s(query.get("id")),
+                _s(query.get("integration_id")),
+                _s(query.get("is_3d_secure")),
+                _s(query.get("is_auth")),
+                _s(query.get("is_capture")),
+                _s(query.get("is_refunded")),
+                _s(query.get("is_standalone_payment")),
+                _s(query.get("is_voided")),
+                _s(order_value),
+                _s(query.get("owner")),
+                _s(query.get("pending")),
+                _s(query.get("source_data_pan")),
+                _s(query.get("source_data_sub_type")),
+                _s(query.get("source_data_type")),
+                _s(query.get("success")),
             ]
         )
         digest = hmac.new(
