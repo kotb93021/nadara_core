@@ -57,6 +57,7 @@ class RegisterRequest(BaseModel):
     password: str
     birth_date: date | None = None
     city: str = ""
+    country: str = "EG"
     skin_type: str | None = None
     sensitivity_level: str | None = None
 
@@ -68,6 +69,7 @@ class RegisterResponse(BaseModel):
     email: str
     birth_date: date
     city: str
+    country: str = "EG"
     skin_type: str | None = None
     sensitivity_level: str | None = None
 
@@ -86,12 +88,16 @@ def register(payload: RegisterRequest, session: Session = Depends(get_session)):
     encrypted_pass = hash_password(payload.password)
     resolved_birth_date = payload.birth_date or date(2000, 1, 1)
     resolved_city = payload.city.strip() or "—"
+    resolved_country = (payload.country or "EG").strip().upper() or "EG"
+    if len(resolved_country) != 2:
+        resolved_country = "EG"
 
     user = User(
         full_name=payload.full_name,
         email=payload.email,
         hashed_password=encrypted_pass,
         city=resolved_city,
+        country=resolved_country,
         birth_date=resolved_birth_date,
     )
     session.add(user)
@@ -118,6 +124,7 @@ def register(payload: RegisterRequest, session: Session = Depends(get_session)):
         email=user.email,
         birth_date=user.birth_date,
         city=user.city,
+        country=getattr(user, "country", None) or resolved_country,
         skin_type=skin_profile.skin_type if skin_profile else None,
         sensitivity_level=skin_profile.sensitivity_level if skin_profile else None,
     )
@@ -144,6 +151,39 @@ def login(payload: LoginRequest, session: Session = Depends(get_session)):
 
     access_token = create_access_token(user.user_id)
     return LoginResponse(access_token=access_token)
+
+
+class CountryUpdateRequest(BaseModel):
+    country: str
+
+
+class CountryUpdateResponse(BaseModel):
+    country: str
+
+
+@app.put("/api/v1/me/country", response_model=CountryUpdateResponse)
+def update_my_country(
+    payload: CountryUpdateRequest,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    """Sync device-detected country for tone-of-voice personalization."""
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+
+    code = (payload.country or "").strip().upper()
+    if len(code) != 2 or not code.isalpha():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid country code.",
+        )
+
+    user.country = code
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+    return CountryUpdateResponse(country=user.country)
 
 
 class ProfileCreate(BaseModel):
@@ -1066,6 +1106,7 @@ def chat(
             skin_profile.skin_type,
             payload.language,
             context_text,
+            country_code=getattr(user, "country", None) or "EG",
         )
     except Exception as exc:
         raise HTTPException(

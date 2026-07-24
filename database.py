@@ -48,6 +48,7 @@ def _apply_lightweight_migrations() -> None:
         "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS is_premium BOOLEAN DEFAULT FALSE",
         "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS subscription_tier VARCHAR DEFAULT 'free'",
         "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS subscription_expires_at TIMESTAMP",
+        "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS country VARCHAR DEFAULT 'EG'",
     ]
     if IS_SQLITE:
         statements = [
@@ -56,6 +57,7 @@ def _apply_lightweight_migrations() -> None:
             "ALTER TABLE user ADD COLUMN is_premium BOOLEAN DEFAULT 0",
             "ALTER TABLE user ADD COLUMN subscription_tier VARCHAR DEFAULT 'free'",
             "ALTER TABLE user ADD COLUMN subscription_expires_at DATETIME",
+            "ALTER TABLE user ADD COLUMN country VARCHAR DEFAULT 'EG'",
         ]
 
     with engine.begin() as conn:

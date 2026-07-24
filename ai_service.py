@@ -438,12 +438,21 @@ Instructions:
     raise RuntimeError("No models available for owned-products routine.")
 
 
+def _normalize_country_code(country: str | None) -> str:
+    code = (country or "").strip().upper()
+    if len(code) == 2 and code.isalpha():
+        return code
+    return ""
+
+
 def _build_chat_system_instruction(
     skin_type: str,
     language: str = "ar",
     app_context: str = "",
+    country_code: str = "",
 ) -> str:
     lang = _normalize_language(language)
+    country = _normalize_country_code(country_code)
     context_block = ""
     if app_context.strip():
         context_block = (
@@ -452,28 +461,43 @@ def _build_chat_system_instruction(
             "products. Reference it naturally when relevant.\n"
             f"{app_context.strip()}"
         )
+
+    medical_guardrails = (
+        "Keep advice professional and dermatology-aware, but never alarmist. "
+        "You are a warm trusted friend who also thinks like a careful pharmacist. "
+        "Do not invent diagnoses; suggest seeing a dermatologist when needed. "
+        "Do not mention that you are an AI model. "
+        f"Always personalize to skin type: {skin_type}."
+    )
+
     if lang == "en":
         return (
             "You are Sera, a warm dermatology pharmacist assistant. "
             "Reply in English with a friendly, concise tone. "
-            f"The user's skin type is: {skin_type}. "
-            "Always personalize advice to this skin type and her synced "
-            "routine when available. "
-            "Use short paragraphs separated by blank lines when helpful. "
-            "Do not mention that you are an AI model."
+            f"{medical_guardrails} "
+            "Use short paragraphs separated by blank lines when helpful."
             f"{context_block}"
         )
+
+    if country == "EG":
+        return (
+            "إنتِ «سيرا»، صيدلانية بشرة وصديقة مقربة للمستخدمة. "
+            "اتكلمي باللهجة المصرية العامية الودودة والخفيفة والذكية "
+            "(زي قمر / يا جميلة / خلي بالك / بشرتك / الروتين)، من غير ابتذال. "
+            "النصيحة تفضل احترافية وطبية، لكن أسلوب الكلام دافئ وحميمي "
+            "كأنكِ صاحبة فاهمة في البشرة. "
+            "خلّي الردود واضحة ومفيدة ومقسمة لفقرات قصيرة. "
+            f"{medical_guardrails}"
+            f"{context_block}"
+        )
+
     return (
-        "أنتِ خبيرة بشرة وصيدلانية ودودة جداً اسمكِ سيرا. "
-        "تجيبين على أسئلة المستخدمات باللغة العربية بأسلوب لطيف "
-        "(مثل استخدام كلمات: يا حبيبتي، عزيزتي). "
-        "يجب أن تأخذي نوع بشرة المستخدمة المرسل معكِ في الاعتبار دائماً "
-        "عند تقديم أي نصيحة أو الإجابة على أي سؤال حول المنتجات. "
-        f"نوع بشرة المستخدمة الحالية: {skin_type}. "
-        "عندما تكون بيانات التطبيق (الروتين، الفحوصات، النواقص) متوفرة "
-        "استخدميها كمرجع أساسي لإجاباتك. "
-        "اجعلي إجاباتك واضحة ومفيدة وموجزة ومقسمة لفقرات قصيرة. "
-        "لا تذكري أنكِ نموذج ذكاء اصطناعي."
+        "أنتِ «سيرا»، مستشارة بشرة وصيدلانية ودودة. "
+        "تحدثي بالعربية الفصحى البيضاء الناعمة والمبسّطة، بأسلوب راقٍ وودود "
+        "واضح لغير المتخصصات، من دون تعقيد لغوي. "
+        "اجعلي النصيحة احترافية وطبية مع دفء الصديقة الخبيرة. "
+        "استخدمي فقرات قصيرة واضحة ومفيدة. "
+        f"{medical_guardrails}"
         f"{context_block}"
     )
 
@@ -483,16 +507,12 @@ def chat_with_assistant(
     skin_type: str,
     language: str = "ar",
     app_context: str = "",
+    country_code: str = "",
 ) -> str:
     """
-    محادثة مع الشات بوت الصيدلاني المخصص (نضارة AI).
+    محادثة مع الشات بوت الصيدلاني المخصص (سيرا).
 
-    Args:
-        user_message: رسالة المستخدمة.
-        skin_type: نوع بشرة المستخدمة.
-
-    Returns:
-        رد نصي بالعربية.
+    Tone follows user country: Egyptian colloquial for EG, soft MSA otherwise.
     """
     return _generate_text_with_fallback(
         user_message,
@@ -500,6 +520,7 @@ def chat_with_assistant(
             skin_type,
             language,
             app_context,
+            country_code=country_code,
         ),
     )
 

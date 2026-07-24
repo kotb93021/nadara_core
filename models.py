@@ -14,6 +14,7 @@ class User(SQLModel, table=True):
     hashed_password: str
     birth_date: date
     city: str
+    country: str = Field(default="EG")  # ISO country code, e.g. EG, SA, AE
     is_premium: bool = Field(default=False)
     subscription_tier: str = Field(default="free")  # free | standard | luxury
     subscription_expires_at: Optional[datetime] = Field(default=None)
