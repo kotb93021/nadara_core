@@ -453,27 +453,6 @@ def _build_chat_system_instruction(
 ) -> str:
     lang = _normalize_language(language)
     country = _normalize_country_code(country_code)
-    arab_countries = {
-        "EG",
-        "SA",
-        "AE",
-        "KW",
-        "QA",
-        "OM",
-        "BH",
-        "IQ",
-        "JO",
-        "LB",
-        "SY",
-        "PS",
-        "YE",
-        "SD",
-        "LY",
-        "TN",
-        "DZ",
-        "MA",
-        "MR",
-    }
     context_block = ""
     if app_context.strip():
         context_block = (
@@ -500,9 +479,8 @@ def _build_chat_system_instruction(
         "- Stay warm, smart, and supportive like an expert bestie."
     )
 
-    # Strict matrix: app language wins; dialect depends on country for Arabic.
-    use_english = lang == "en" or (country and country not in arab_countries)
-    if use_english:
+    # App language wins worldwide. Dialect for Arabic: EG vs soft MSA.
+    if lang == "en":
         return (
             'You are "Sera" (سيرا), a smart, warm, and highly knowledgeable '
             "skincare expert and AI bestie.\n\n"
@@ -527,8 +505,7 @@ def _build_chat_system_instruction(
     else:
         tone = (
             "Tone & Persona:\n"
-            "- The user's app language is Arabic and country is an Arab country "
-            "(not Egypt).\n"
+            "- The user's app language is Arabic.\n"
             "- Speak in smooth, modern, polite Modern Standard Arabic "
             "(فصحى بيضاء مبسطة وأنيقة).\n"
             "- Keep the tone refined, soft, and friendly — easy for non-experts "
@@ -554,8 +531,8 @@ def chat_with_assistant(
     """
     محادثة مع الشات بوت الصيدلاني المخصص (سيرا).
 
-    Tone matrix: EN app language or non-Arab country → Standard English;
-    AR + EG → Egyptian dialect; AR + other Arab → soft MSA.
+    Tone matrix: EN app language → Standard English (any country);
+    AR + EG → Egyptian dialect; AR elsewhere → soft MSA.
     """
     return _generate_text_with_fallback(
         user_message,
