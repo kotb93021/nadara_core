@@ -20,6 +20,7 @@ from ai_service import (
     generate_skin_routine,
 )
 from database import create_db_and_tables, get_session
+from lib.services.conflict_checker_service import conflict_checker_service
 from lib.services.paymob_service import (
     PaymobServiceError,
     normalize_plan_type,
@@ -393,6 +394,18 @@ class ScanAnalyzeRequest(BaseModel):
     ingredients_text: str
 
 
+class IngredientConflictWarning(BaseModel):
+    severity: str
+    product_a: str
+    product_b: str
+    conflicting_with: str = ""
+    family_a: str = ""
+    family_b: str = ""
+    reason: str = ""
+    message: str
+    same_product: bool = False
+
+
 class ScanAnalyzeResponse(BaseModel):
     scan_id: int
     compatibility_score: float
@@ -402,6 +415,7 @@ class ScanAnalyzeResponse(BaseModel):
     medical_verdict: str
     recommended_alternatives: list[RecommendedAlternative] = []
     from_cache: bool = False
+    ingredient_conflicts: list[IngredientConflictWarning] = []
 
 
 def _require_skin_profile(session: Session, user_id: int) -> SkinProfile:
@@ -462,7 +476,78 @@ def _save_scan_result(
     return scan
 
 
-def _build_scan_response(scan: ScanHistory, from_cache: bool) -> ScanAnalyzeResponse:
+def _user_is_luxury(session: Session, user_id: int) -> bool:
+    user = session.get(User, user_id)
+    if user is None:
+        return False
+    tier = (user.subscription_tier or "free").strip().lower()
+    if tier != "luxury":
+        return False
+    expires = user.subscription_expires_at
+    if expires is not None:
+        exp = expires if expires.tzinfo else expires.replace(tzinfo=timezone.utc)
+        if exp <= datetime.now(timezone.utc):
+            return False
+    return True
+
+
+def _require_luxury_subscription(session: Session, user_id: int) -> None:
+    if not _user_is_luxury(session, user_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Ingredient conflict checker requires Sera Luxury.",
+        )
+
+
+def _conflicts_for_candidate_vs_history(
+    session: Session,
+    *,
+    user_id: int,
+    candidate_name: str,
+    candidate_ingredients: str,
+    language: str,
+    exclude_scan_id: int | None = None,
+) -> list[IngredientConflictWarning]:
+    scans = session.exec(
+        select(ScanHistory)
+        .where(ScanHistory.user_id == user_id)
+        .order_by(ScanHistory.scan_date.desc())
+    ).all()
+    products: list[dict[str, Any]] = [
+        {
+            "name": candidate_name,
+            "ingredients_text": candidate_ingredients,
+        }
+    ]
+    for scan in scans:
+        if exclude_scan_id is not None and scan.scan_id == exclude_scan_id:
+            continue
+        products.append(
+            {
+                "name": _scan_product_label(scan.ingredients_text),
+                "ingredients_text": scan.ingredients_text,
+            }
+        )
+        if len(products) >= 12:
+            break
+    raw = conflict_checker_service.check_products(products, language=language)
+    # Keep warnings that involve the candidate product.
+    filtered = [
+        item
+        for item in raw
+        if item.get("product_a") == candidate_name
+        or item.get("product_b") == candidate_name
+        or item.get("same_product")
+    ]
+    return [IngredientConflictWarning.model_validate(item) for item in filtered]
+
+
+def _build_scan_response(
+    scan: ScanHistory,
+    from_cache: bool,
+    *,
+    ingredient_conflicts: list[IngredientConflictWarning] | None = None,
+) -> ScanAnalyzeResponse:
     alts = scan.recommended_alternatives if scan.recommended_alternatives else []
     parsed_alts: list[RecommendedAlternative] = []
     for item in alts:
@@ -480,6 +565,7 @@ def _build_scan_response(scan: ScanHistory, from_cache: bool) -> ScanAnalyzeResp
         medical_verdict=scan.medical_verdict,
         recommended_alternatives=parsed_alts,
         from_cache=from_cache,
+        ingredient_conflicts=ingredient_conflicts or [],
     )
 
 
@@ -546,7 +632,21 @@ async def analyze_scan(
                 "recommended_alternatives": cached_alts,
             },
         )
-        return _build_scan_response(scan, from_cache=True)
+        conflicts: list[IngredientConflictWarning] = []
+        if _user_is_luxury(session, user_id):
+            conflicts = _conflicts_for_candidate_vs_history(
+                session,
+                user_id=user_id,
+                candidate_name=_scan_product_label(resolved_ingredients),
+                candidate_ingredients=resolved_ingredients,
+                language=response_language,
+                exclude_scan_id=scan.scan_id,
+            )
+        return _build_scan_response(
+            scan,
+            from_cache=True,
+            ingredient_conflicts=conflicts,
+        )
 
     try:
         analysis = analyze_ingredients(
@@ -569,7 +669,21 @@ async def analyze_scan(
         ingredients_hash=ingredients_hash,
         analysis=analysis,
     )
-    return _build_scan_response(scan, from_cache=False)
+    conflicts = []
+    if _user_is_luxury(session, user_id):
+        conflicts = _conflicts_for_candidate_vs_history(
+            session,
+            user_id=user_id,
+            candidate_name=_scan_product_label(resolved_ingredients),
+            candidate_ingredients=resolved_ingredients,
+            language=response_language,
+            exclude_scan_id=scan.scan_id,
+        )
+    return _build_scan_response(
+        scan,
+        from_cache=False,
+        ingredient_conflicts=conflicts,
+    )
 
 
 def _scan_product_label(ingredients_text: str) -> str:
@@ -798,6 +912,7 @@ class RoutineGenerateResponse(BaseModel):
     night_steps: list[str]
     expert_advice: str
     missing_essential_steps: list[str] = []
+    ingredient_conflicts: list[IngredientConflictWarning] = []
 
 
 class RoutineFromProductsRequest(BaseModel):
@@ -831,6 +946,36 @@ def generate_routine_from_products(
             detail=f"فشل بناء الروتين من منتجاتك: {exc}",
         )
 
+    conflicts: list[IngredientConflictWarning] = []
+    if _user_is_luxury(session, user_id):
+        history = session.exec(
+            select(ScanHistory)
+            .where(ScanHistory.user_id == user_id)
+            .order_by(ScanHistory.scan_date.desc())
+        ).all()
+        products_payload: list[dict[str, Any]] = []
+        for name in cleaned:
+            match = next(
+                (
+                    scan
+                    for scan in history
+                    if name.lower() in _scan_product_label(scan.ingredients_text).lower()
+                    or _scan_product_label(scan.ingredients_text).lower() in name.lower()
+                ),
+                None,
+            )
+            products_payload.append(
+                {
+                    "name": name,
+                    "ingredients_text": match.ingredients_text if match else name,
+                }
+            )
+        raw = conflict_checker_service.check_products(
+            products_payload,
+            language=payload.language,
+        )
+        conflicts = [IngredientConflictWarning.model_validate(item) for item in raw]
+
     return RoutineGenerateResponse(
         skin_type=skin_profile.skin_type,
         skin_concern="owned_products",
@@ -838,6 +983,7 @@ def generate_routine_from_products(
         night_steps=routine["night_steps"],
         expert_advice=routine["expert_advice"],
         missing_essential_steps=routine.get("missing_essential_steps") or [],
+        ingredient_conflicts=conflicts,
     )
 
 
@@ -905,6 +1051,80 @@ def chat(
         )
 
     return ChatResponse(reply=reply)
+
+
+# ---------------------------------------------------------------------------
+# Ingredient conflict checker (Luxury)
+# ---------------------------------------------------------------------------
+
+
+class ConflictProductInput(BaseModel):
+    name: str
+    ingredients_text: str = ""
+
+
+class ConflictCheckRequest(BaseModel):
+    products: list[ConflictProductInput]
+    language: str = "ar"
+    include_scan_history: bool = False
+
+
+class ConflictCheckResponse(BaseModel):
+    conflicts: list[IngredientConflictWarning]
+    is_luxury: bool = True
+
+
+@app.post("/api/v1/conflicts/check", response_model=ConflictCheckResponse)
+def check_ingredient_conflicts(
+    payload: ConflictCheckRequest,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    _require_luxury_subscription(session, user_id)
+
+    products: list[dict[str, Any]] = [
+        {
+            "name": item.name.strip() or "Product",
+            "ingredients_text": item.ingredients_text or item.name,
+        }
+        for item in payload.products
+        if item.name.strip() or item.ingredients_text.strip()
+    ]
+
+    if payload.include_scan_history:
+        history = session.exec(
+            select(ScanHistory)
+            .where(ScanHistory.user_id == user_id)
+            .order_by(ScanHistory.scan_date.desc())
+            .limit(15)
+        ).all()
+        existing_names = {p["name"].lower() for p in products}
+        for scan in history:
+            label = _scan_product_label(scan.ingredients_text)
+            if label.lower() in existing_names:
+                continue
+            products.append(
+                {
+                    "name": label,
+                    "ingredients_text": scan.ingredients_text,
+                }
+            )
+            existing_names.add(label.lower())
+
+    if len(products) < 1:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="أضيفي منتجاً واحداً على الأقل لفحص التعارض.",
+        )
+
+    raw = conflict_checker_service.check_products(
+        products,
+        language=payload.language,
+    )
+    return ConflictCheckResponse(
+        conflicts=[IngredientConflictWarning.model_validate(item) for item in raw],
+        is_luxury=True,
+    )
 
 
 # ---------------------------------------------------------------------------
