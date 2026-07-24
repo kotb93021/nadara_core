@@ -14,6 +14,9 @@ class User(SQLModel, table=True):
     hashed_password: str
     birth_date: date
     city: str
+    is_premium: bool = Field(default=False)
+    subscription_tier: str = Field(default="free")  # free | standard | luxury
+    subscription_expires_at: Optional[datetime] = Field(default=None)
 
     # العلاقات (الخيوط السحرية المترابطة)
     skin_profile: Optional["SkinProfile"] = Relationship(back_populates="user")

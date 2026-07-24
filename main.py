@@ -1,8 +1,8 @@
 from contextlib import asynccontextmanager
-from datetime import date, datetime
-from typing import Optional
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Optional
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel, EmailStr
 from sqlmodel import Session, or_, select
 
@@ -18,6 +18,11 @@ from ai_service import (
     generate_skin_routine,
 )
 from database import create_db_and_tables, get_session
+from lib.services.paymob_service import (
+    PaymobServiceError,
+    normalize_plan_type,
+    paymob_service,
+)
 from models import MenstrualCycle, Product, ScanHistory, SkinProfile, User
 from scan_cache import build_ingredients_hash, normalize_ingredients
 from security import create_access_token, get_current_user_id, hash_password, verify_password
@@ -896,6 +901,183 @@ def chat(
         )
 
     return ChatResponse(reply=reply)
+
+
+# ---------------------------------------------------------------------------
+# Paymob payments (test/live via env)
+# ---------------------------------------------------------------------------
+
+
+class CreateCheckoutRequest(BaseModel):
+    user_id: int | None = None
+    plan_type: str  # standard | luxury
+    billing_period: str = "monthly"  # monthly | yearly
+    payment_method: str = "card"  # card | wallet
+
+
+class CreateCheckoutResponse(BaseModel):
+    iframe_url: str
+    order_id: int
+    merchant_order_id: str
+    amount_cents: int
+    currency: str
+    plan_type: str
+    billing_period: str
+
+
+class SubscriptionStatusResponse(BaseModel):
+    is_premium: bool
+    subscription_tier: str
+    subscription_expires_at: datetime | None = None
+
+
+def _activate_user_subscription(
+    session: Session,
+    *,
+    user_id: int,
+    plan_type: str,
+    billing_period: str = "monthly",
+) -> User:
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    plan = normalize_plan_type(plan_type)
+    days = 365 if billing_period.lower() in {"yearly", "year", "annual"} else 30
+    expires = datetime.now(timezone.utc) + timedelta(days=days)
+
+    user.is_premium = True
+    user.subscription_tier = plan
+    user.subscription_expires_at = expires
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+    return user
+
+
+def _parse_merchant_order_id(merchant_order_id: str) -> tuple[int, str, str] | None:
+    # sera_{user_id}_{plan}_{billing}_{timestamp}
+    parts = (merchant_order_id or "").split("_")
+    if len(parts) < 5 or parts[0] != "sera":
+        return None
+    try:
+        parsed_user_id = int(parts[1])
+    except ValueError:
+        return None
+    plan = parts[2]
+    billing = parts[3]
+    return parsed_user_id, plan, billing
+
+
+@app.post("/api/v1/payments/create-checkout", response_model=CreateCheckoutResponse)
+def create_checkout(
+    payload: CreateCheckoutRequest,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    if payload.user_id is not None and payload.user_id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="user_id does not match the authenticated user.",
+        )
+
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    try:
+        checkout = paymob_service.create_checkout(
+            user_id=user_id,
+            plan_type=payload.plan_type,
+            billing_period=payload.billing_period,
+            email=user.email,
+            full_name=user.full_name,
+            payment_method=payload.payment_method,
+        )
+    except PaymobServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+
+    return CreateCheckoutResponse(**checkout)
+
+
+@app.get("/api/v1/payments/subscription-status", response_model=SubscriptionStatusResponse)
+def subscription_status(
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    expires = user.subscription_expires_at
+    is_premium = bool(user.is_premium)
+    if is_premium and expires is not None:
+        exp = expires if expires.tzinfo else expires.replace(tzinfo=timezone.utc)
+        if exp <= datetime.now(timezone.utc):
+            user.is_premium = False
+            user.subscription_tier = "free"
+            user.subscription_expires_at = None
+            session.add(user)
+            session.commit()
+            session.refresh(user)
+            is_premium = False
+
+    return SubscriptionStatusResponse(
+        is_premium=is_premium,
+        subscription_tier=user.subscription_tier or "free",
+        subscription_expires_at=user.subscription_expires_at,
+    )
+
+
+@app.post("/api/v1/payments/paymob-callback")
+async def paymob_callback(
+    request: Request,
+    hmac: str | None = Query(default=None),
+    session: Session = Depends(get_session),
+):
+    """Paymob transaction webhook — verifies HMAC then upgrades the user."""
+    body: dict[str, Any] = await request.json()
+    obj = body.get("obj") if isinstance(body.get("obj"), dict) else body
+    received_hmac = hmac or request.query_params.get("hmac") or ""
+
+    if not paymob_service.verify_hmac(obj, received_hmac):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid Paymob HMAC.",
+        )
+
+    success = bool(obj.get("success")) and not bool(obj.get("pending"))
+    if not success:
+        return {"ok": True, "activated": False, "reason": "payment_not_successful"}
+
+    order = obj.get("order") or {}
+    merchant_order_id = (
+        order.get("merchant_order_id")
+        or obj.get("merchant_order_id")
+        or ""
+    )
+    parsed = _parse_merchant_order_id(str(merchant_order_id))
+    if parsed is None:
+        return {"ok": True, "activated": False, "reason": "unknown_merchant_order"}
+
+    target_user_id, plan, billing = parsed
+    user = _activate_user_subscription(
+        session,
+        user_id=target_user_id,
+        plan_type=plan,
+        billing_period=billing,
+    )
+    return {
+        "ok": True,
+        "activated": True,
+        "user_id": user.user_id,
+        "subscription_tier": user.subscription_tier,
+        "subscription_expires_at": user.subscription_expires_at,
+        "is_premium": user.is_premium,
+    }
 
 
 if __name__ == "__main__":
