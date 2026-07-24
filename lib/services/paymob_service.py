@@ -136,6 +136,29 @@ class PaymobService:
             raise PaymobServiceError("Paymob order response missing id.")
         return int(order_id)
 
+    def fetch_merchant_order_id(self, paymob_order_id: int | str) -> str | None:
+        """Resolve merchant_order_id from a Paymob order id (for redirect fallback)."""
+        try:
+            auth_token = self.authenticate()
+            response = httpx.get(
+                self._url(f"/api/ecommerce/orders/{paymob_order_id}"),
+                params={"auth_token": auth_token},
+                timeout=30.0,
+            )
+            if response.status_code >= 400:
+                logger.warning(
+                    "Paymob order lookup failed (%s): %s",
+                    response.status_code,
+                    response.text[:300],
+                )
+                return None
+            data = response.json()
+            merchant = data.get("merchant_order_id")
+            return str(merchant) if merchant else None
+        except Exception:
+            logger.exception("Paymob order lookup error")
+            return None
+
     def request_payment_key(
         self,
         *,

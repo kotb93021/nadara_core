@@ -1094,6 +1094,12 @@ def paymob_return(
     activated = False
     if success:
         merchant_order_id = str(query.get("merchant_order_id") or "")
+        if not merchant_order_id:
+            order_ref = query.get("order") or query.get("order_id")
+            if order_ref:
+                looked_up = paymob_service.fetch_merchant_order_id(order_ref)
+                if looked_up:
+                    merchant_order_id = looked_up
         parsed = _parse_merchant_order_id(merchant_order_id)
         if parsed is not None:
             target_user_id, plan, billing = parsed
