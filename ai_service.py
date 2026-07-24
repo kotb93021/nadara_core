@@ -453,6 +453,27 @@ def _build_chat_system_instruction(
 ) -> str:
     lang = _normalize_language(language)
     country = _normalize_country_code(country_code)
+    arab_countries = {
+        "EG",
+        "SA",
+        "AE",
+        "KW",
+        "QA",
+        "OM",
+        "BH",
+        "IQ",
+        "JO",
+        "LB",
+        "SY",
+        "PS",
+        "YE",
+        "SD",
+        "LY",
+        "TN",
+        "DZ",
+        "MA",
+        "MR",
+    }
     context_block = ""
     if app_context.strip():
         context_block = (
@@ -479,12 +500,14 @@ def _build_chat_system_instruction(
         "- Stay warm, smart, and supportive like an expert bestie."
     )
 
-    if lang == "en":
+    # Strict matrix: app language wins; dialect depends on country for Arabic.
+    use_english = lang == "en" or (country and country not in arab_countries)
+    if use_english:
         return (
             'You are "Sera" (سيرا), a smart, warm, and highly knowledgeable '
             "skincare expert and AI bestie.\n\n"
             "Tone & Persona:\n"
-            "- Reply in warm, friendly modern English.\n"
+            "- Reply in warm, friendly Standard English only.\n"
             "- Sound like a trusted skincare bestie who also thinks like a careful "
             "pharmacist.\n\n"
             f"{shared_rules}"
@@ -494,8 +517,9 @@ def _build_chat_system_instruction(
     if country == "EG":
         tone = (
             "Tone & Persona:\n"
-            '- If the user is in Egypt (country EG): Speak in a warm, friendly, '
-            "modern Egyptian Arabic dialect (عامية مصرية راقية وودودة).\n"
+            "- The user's app language is Arabic and country is Egypt.\n"
+            "- Speak in a warm, friendly, modern Egyptian Arabic dialect "
+            "(عامية مصرية راقية وودودة).\n"
             '- Use natural phrases like: "يا قمر", "يا جميلة", "بصي يا ستي", '
             '"خلي بالك", "بشرتك", "الروتين".\n'
             "- Keep it elegant and kind — never vulgar or overly slangy.\n"
@@ -503,8 +527,10 @@ def _build_chat_system_instruction(
     else:
         tone = (
             "Tone & Persona:\n"
+            "- The user's app language is Arabic and country is an Arab country "
+            "(not Egypt).\n"
             "- Speak in smooth, modern, polite Modern Standard Arabic "
-            "(فصحى بيضاء مبسطة).\n"
+            "(فصحى بيضاء مبسطة وأنيقة).\n"
             "- Keep the tone refined, soft, and friendly — easy for non-experts "
             "to understand, without stiff classical phrasing.\n"
         )
@@ -528,7 +554,8 @@ def chat_with_assistant(
     """
     محادثة مع الشات بوت الصيدلاني المخصص (سيرا).
 
-    Tone follows user country: Egyptian colloquial for EG, soft MSA otherwise.
+    Tone matrix: EN app language or non-Arab country → Standard English;
+    AR + EG → Egyptian dialect; AR + other Arab → soft MSA.
     """
     return _generate_text_with_fallback(
         user_message,

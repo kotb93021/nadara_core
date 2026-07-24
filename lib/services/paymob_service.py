@@ -28,11 +28,14 @@ class PaymobSettings(BaseSettings):
     paymob_hmac_secret: str = ""
     paymob_currency: str = "EGP"
     paymob_base_url: str = "https://accept.paymob.com"
-    # Amounts in cents (piasters): 149.99 EGP → 14999
-    paymob_amount_standard_cents: int = 14999
+    # Amounts in cents (piasters). Discounted EG matrix: 99.99 / 199.99 EGP.
+    paymob_amount_standard_cents: int = 9999
+    paymob_amount_vip_cents: int = 19999
+    paymob_amount_standard_yearly_cents: int = 119988  # 99.99 * 12
+    paymob_amount_vip_yearly_cents: int = 239988  # 199.99 * 12
+    # Legacy env aliases
     paymob_amount_luxury_cents: int = 19999
-    paymob_amount_standard_yearly_cents: int = 179988  # 149.99 * 12
-    paymob_amount_luxury_yearly_cents: int = 239988  # 199.99 * 12
+    paymob_amount_luxury_yearly_cents: int = 239988
     # Public app callback base used for redirection_url (optional)
     public_api_base_url: str = "https://nadara-core-production.up.railway.app"
 
@@ -62,12 +65,16 @@ def plan_amount_cents(plan_type: str, billing_period: str = "monthly") -> int:
     plan = plan_type.strip().lower()
     period = billing_period.strip().lower()
     yearly = period in {"yearly", "year", "annual"}
-    if plan in {"luxury", "gold", "premium"}:
-        return (
-            paymob_settings.paymob_amount_luxury_yearly_cents
-            if yearly
-            else paymob_settings.paymob_amount_luxury_cents
+    if plan in {"vip", "luxury", "gold", "premium"}:
+        vip_yearly = (
+            paymob_settings.paymob_amount_vip_yearly_cents
+            or paymob_settings.paymob_amount_luxury_yearly_cents
         )
+        vip_monthly = (
+            paymob_settings.paymob_amount_vip_cents
+            or paymob_settings.paymob_amount_luxury_cents
+        )
+        return vip_yearly if yearly else vip_monthly
     if plan in {"standard", "basic"}:
         return (
             paymob_settings.paymob_amount_standard_yearly_cents
@@ -79,8 +86,8 @@ def plan_amount_cents(plan_type: str, billing_period: str = "monthly") -> int:
 
 def normalize_plan_type(plan_type: str) -> str:
     plan = plan_type.strip().lower()
-    if plan in {"luxury", "gold", "premium"}:
-        return "luxury"
+    if plan in {"vip", "luxury", "gold", "premium"}:
+        return "vip"
     if plan in {"standard", "basic"}:
         return "standard"
     raise PaymobServiceError(f"Unsupported plan_type: {plan_type}")

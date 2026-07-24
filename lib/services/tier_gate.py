@@ -16,34 +16,34 @@ from security import get_current_user_id
 FEATURE_LOCKED_CODE = "FEATURE_LOCKED_UPGRADE_REQUIRED"
 FEATURE_LIMIT_CODE = "FEATURE_LIMIT_REACHED"
 
-TIER_RANK = {"free": 0, "standard": 1, "luxury": 2}
+TIER_RANK = {"free": 0, "standard": 1, "vip": 2, "luxury": 2}
 
 # Per-feature policy by effective tier.
 FEATURE_POLICIES: dict[str, dict[str, dict[str, Any]]] = {
     "product_scan": {
         "free": {"lifetime_limit": 3},
         "standard": {},
-        "luxury": {},
+        "vip": {},
     },
     "ai_chat": {
         "free": {"forbidden": True, "required_tier": "standard"},
         "standard": {"daily_limit": 10},
-        "luxury": {},
+        "vip": {},
     },
     "face_scan": {
         "free": {"forbidden": True, "required_tier": "standard"},
         "standard": {"monthly_limit": 1},
-        "luxury": {},
+        "vip": {},
     },
     "ingredient_conflict": {
-        "free": {"forbidden": True, "required_tier": "luxury"},
-        "standard": {"forbidden": True, "required_tier": "luxury"},
-        "luxury": {},
+        "free": {"forbidden": True, "required_tier": "vip"},
+        "standard": {"forbidden": True, "required_tier": "vip"},
+        "vip": {},
     },
     "smart_alternatives": {
         "free": {"forbidden": True, "required_tier": "standard"},
         "standard": {},
-        "luxury": {},
+        "vip": {},
     },
 }
 
@@ -54,6 +54,8 @@ def _utcnow() -> datetime:
 
 def effective_tier(user: User) -> str:
     tier = (user.subscription_tier or "free").strip().lower()
+    if tier == "luxury":
+        tier = "vip"
     if tier not in TIER_RANK:
         tier = "free"
     expires = user.subscription_expires_at
@@ -217,7 +219,7 @@ def enforce_feature_access(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=_locked_detail(
                     feature=feature,
-                    required_tier="luxury",
+                    required_tier="vip",
                     code=FEATURE_LIMIT_CODE,
                     limit=int(daily_limit),
                 ),
@@ -243,7 +245,7 @@ def enforce_feature_access(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=_locked_detail(
                     feature=feature,
-                    required_tier="luxury",
+                    required_tier="vip",
                     code=FEATURE_LIMIT_CODE,
                     limit=int(monthly_limit),
                 ),
@@ -292,12 +294,13 @@ def require_tier(
             )
 
         tier = effective_tier(user)
-        if not tier_at_least(tier, min_tier):
+        required = "vip" if min_tier.strip().lower() == "luxury" else min_tier
+        if not tier_at_least(tier, required):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=_locked_detail(
                     feature=feature or "premium",
-                    required_tier=min_tier,
+                    required_tier=required,
                 ),
             )
 
@@ -349,7 +352,7 @@ def require_tier(
                             status_code=status.HTTP_403_FORBIDDEN,
                             detail=_locked_detail(
                                 feature=feature,
-                                required_tier="luxury",
+                                required_tier="vip",
                                 code=FEATURE_LIMIT_CODE,
                                 limit=daily_limit,
                             ),
@@ -373,7 +376,7 @@ def require_tier(
                             status_code=status.HTTP_403_FORBIDDEN,
                             detail=_locked_detail(
                                 feature=feature,
-                                required_tier="luxury",
+                                required_tier="vip",
                                 code=FEATURE_LIMIT_CODE,
                                 limit=monthly_limit,
                             ),

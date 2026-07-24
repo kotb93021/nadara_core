@@ -525,25 +525,32 @@ def _save_scan_result(
     return scan
 
 
-def _user_is_luxury(session: Session, user_id: int) -> bool:
+def _user_is_vip(session: Session, user_id: int) -> bool:
     user = session.get(User, user_id)
     if user is None:
         return False
-    return effective_tier(user) == "luxury"
+    return effective_tier(user) == "vip"
 
 
-def _require_luxury_subscription(session: Session, user_id: int) -> None:
+# Backward-compatible aliases
+_user_is_luxury = _user_is_vip
+
+
+def _require_vip_subscription(session: Session, user_id: int) -> None:
     user = session.get(User, user_id)
-    if user is None or effective_tier(user) != "luxury":
+    if user is None or effective_tier(user) != "vip":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={
                 "code": FEATURE_LOCKED_CODE,
                 "feature": "ingredient_conflict",
-                "required_tier": "luxury",
+                "required_tier": "vip",
                 "message": FEATURE_LOCKED_CODE,
             },
         )
+
+
+_require_luxury_subscription = _require_vip_subscription
 
 
 def _conflicts_for_candidate_vs_history(
@@ -1241,7 +1248,7 @@ def face_scan_history(
 
 
 # ---------------------------------------------------------------------------
-# Ingredient conflict checker (Luxury)
+# Ingredient conflict checker (VIP)
 # ---------------------------------------------------------------------------
 
 
@@ -1258,13 +1265,15 @@ class ConflictCheckRequest(BaseModel):
 
 class ConflictCheckResponse(BaseModel):
     conflicts: list[IngredientConflictWarning]
+    is_vip: bool = True
+    # Backward-compatible alias for older clients.
     is_luxury: bool = True
 
 
 @app.post("/api/v1/conflicts/check", response_model=ConflictCheckResponse)
 def check_ingredient_conflicts(
     payload: ConflictCheckRequest,
-    user: User = require_tier("luxury", feature="ingredient_conflict"),
+    user: User = require_tier("vip", feature="ingredient_conflict"),
     session: Session = Depends(get_session),
 ):
     user_id = user.user_id or 0
@@ -1309,6 +1318,7 @@ def check_ingredient_conflicts(
     )
     return ConflictCheckResponse(
         conflicts=[IngredientConflictWarning.model_validate(item) for item in raw],
+        is_vip=True,
         is_luxury=True,
     )
 
@@ -1320,7 +1330,7 @@ def check_ingredient_conflicts(
 
 class CreateCheckoutRequest(BaseModel):
     user_id: int | None = None
-    plan_type: str  # standard | luxury
+    plan_type: str  # standard | vip (legacy: luxury)
     billing_period: str = "monthly"  # monthly | yearly
     payment_method: str = "card"  # card | wallet
 
