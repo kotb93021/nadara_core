@@ -109,3 +109,30 @@ class ScanHistory(SQLModel, table=True):
     # الربط العكسي
     user: User = Relationship(back_populates="scans")
     product: Optional[Product] = Relationship(back_populates="scans")
+
+
+# ==========================================
+# 6. عدّادات استخدام المزايا (FEATURE_USAGE)
+# ==========================================
+class FeatureUsage(SQLModel, table=True):
+    usage_id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.user_id", index=True)
+    feature_key: str = Field(index=True)  # ai_chat | face_scan | ...
+    period_key: str = Field(index=True)  # lifetime | YYYY-MM-DD | YYYY-MM
+    count: int = Field(default=0)
+
+
+# ==========================================
+# 7. فحوصات الوجه وتطور البشرة (FACE_SCANS)
+# ==========================================
+class FaceScan(SQLModel, table=True):
+    face_scan_id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.user_id", index=True)
+    acne_score: int = Field(default=0)  # 1-10 (higher = clearer / less acne)
+    pigmentation_score: int = Field(default=0)
+    radiance_score: int = Field(default=0)
+    overall_score: int = Field(default=0)
+    summary: str = Field(default="")
+    advice: str = Field(default="")
+    concerns: list = Field(default_factory=list, sa_column=Column(JSON))
+    scan_date: datetime = Field(default_factory=datetime.utcnow)

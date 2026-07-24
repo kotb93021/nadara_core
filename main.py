@@ -12,6 +12,7 @@ from ai_service import (
     HarmfulIngredient,
     RecommendedAlternative,
     _normalize_language,
+    analyze_face_skin,
     analyze_ingredients,
     chat_with_assistant,
     extract_ingredients_from_image,
@@ -26,7 +27,15 @@ from lib.services.paymob_service import (
     normalize_plan_type,
     paymob_service,
 )
-from models import MenstrualCycle, Product, ScanHistory, SkinProfile, User
+from lib.services.tier_gate import (
+    FEATURE_LOCKED_CODE,
+    can_access_feature,
+    effective_tier,
+    enforce_feature_access,
+    increment_usage,
+    require_tier,
+)
+from models import FaceScan, MenstrualCycle, Product, ScanHistory, SkinProfile, User
 from scan_cache import build_ingredients_hash, normalize_ingredients
 from security import create_access_token, get_current_user_id, hash_password, verify_password
 
@@ -480,22 +489,20 @@ def _user_is_luxury(session: Session, user_id: int) -> bool:
     user = session.get(User, user_id)
     if user is None:
         return False
-    tier = (user.subscription_tier or "free").strip().lower()
-    if tier != "luxury":
-        return False
-    expires = user.subscription_expires_at
-    if expires is not None:
-        exp = expires if expires.tzinfo else expires.replace(tzinfo=timezone.utc)
-        if exp <= datetime.now(timezone.utc):
-            return False
-    return True
+    return effective_tier(user) == "luxury"
 
 
 def _require_luxury_subscription(session: Session, user_id: int) -> None:
-    if not _user_is_luxury(session, user_id):
+    user = session.get(User, user_id)
+    if user is None or effective_tier(user) != "luxury":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Ingredient conflict checker requires Sera Luxury.",
+            detail={
+                "code": FEATURE_LOCKED_CODE,
+                "feature": "ingredient_conflict",
+                "required_tier": "luxury",
+                "message": FEATURE_LOCKED_CODE,
+            },
         )
 
 
@@ -577,6 +584,11 @@ async def analyze_scan(
     ingredients_text: str | None = Form(default=None),
     language: str = Form(default="ar"),
 ):
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+    enforce_feature_access(session, user, "product_scan", consume=False)
+
     skin_profile = _require_skin_profile(session, user_id)
 
     resolved_ingredients = (ingredients_text or "").strip()
@@ -608,6 +620,8 @@ async def analyze_scan(
     skin_type = skin_profile.skin_type.strip().lower()
     ingredients_hash = build_ingredients_hash(resolved_ingredients, skin_type)
     response_language = _normalize_language(language)
+    allow_alternatives = can_access_feature(user, "smart_alternatives")
+    allow_conflicts = can_access_feature(user, "ingredient_conflict")
 
     cached_scan = None
     if response_language == "ar":
@@ -629,11 +643,11 @@ async def analyze_scan(
                 "skin_type_compatibility": cached_scan.skin_type_compatibility,
                 "harmful_ingredients": cached_scan.harmful_ingredients,
                 "medical_verdict": cached_scan.medical_verdict,
-                "recommended_alternatives": cached_alts,
+                "recommended_alternatives": cached_alts if allow_alternatives else [],
             },
         )
         conflicts: list[IngredientConflictWarning] = []
-        if _user_is_luxury(session, user_id):
+        if allow_conflicts:
             conflicts = _conflicts_for_candidate_vs_history(
                 session,
                 user_id=user_id,
@@ -661,6 +675,9 @@ async def analyze_scan(
             detail=f"فشل تحليل المكونات: {exc}",
         )
 
+    if not allow_alternatives:
+        analysis["recommended_alternatives"] = []
+
     scan = _save_scan_result(
         session,
         user_id=user_id,
@@ -670,7 +687,7 @@ async def analyze_scan(
         analysis=analysis,
     )
     conflicts = []
-    if _user_is_luxury(session, user_id):
+    if allow_conflicts:
         conflicts = _conflicts_for_candidate_vs_history(
             session,
             user_id=user_id,
@@ -947,7 +964,8 @@ def generate_routine_from_products(
         )
 
     conflicts: list[IngredientConflictWarning] = []
-    if _user_is_luxury(session, user_id):
+    user = session.get(User, user_id)
+    if user is not None and can_access_feature(user, "ingredient_conflict"):
         history = session.exec(
             select(ScanHistory)
             .where(ScanHistory.user_id == user_id)
@@ -1023,6 +1041,11 @@ def chat(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
 ):
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+    enforce_feature_access(session, user, "ai_chat", consume=False)
+
     skin_profile = _require_skin_profile(session, user_id)
 
     if not payload.user_message.strip():
@@ -1050,7 +1073,130 @@ def chat(
             detail=f"فشل الرد على الرسالة: {exc}",
         )
 
+    # Count only successful Standard daily chat usage.
+    if effective_tier(user) == "standard":
+        increment_usage(
+            session,
+            user_id=user_id,
+            feature="ai_chat",
+            period="daily",
+        )
+
     return ChatResponse(reply=reply)
+
+
+# ---------------------------------------------------------------------------
+# Face scan & skin progress
+# ---------------------------------------------------------------------------
+
+
+class FaceScanResponse(BaseModel):
+    face_scan_id: int
+    acne_score: int
+    pigmentation_score: int
+    radiance_score: int
+    overall_score: int
+    summary: str
+    advice: str
+    concerns: list[str] = []
+    scan_date: datetime
+
+
+@app.post("/api/v1/face-scan/analyze", response_model=FaceScanResponse)
+async def analyze_face_scan(
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+    image: UploadFile = File(...),
+    language: str = Form(default="ar"),
+):
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+    enforce_feature_access(session, user, "face_scan", consume=False)
+
+    skin_profile = _require_skin_profile(session, user_id)
+    image_bytes = await image.read()
+    if not image_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="الصورة المرسلة فارغة.",
+        )
+
+    mime_type = image.content_type or "image/jpeg"
+    try:
+        analysis = analyze_face_skin(
+            image_bytes,
+            mime_type,
+            skin_profile.skin_type,
+            language,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"فشل تحليل صورة الوجه: {exc}",
+        )
+
+    row = FaceScan(
+        user_id=user_id,
+        acne_score=int(analysis.get("acne_score") or 0),
+        pigmentation_score=int(analysis.get("pigmentation_score") or 0),
+        radiance_score=int(analysis.get("radiance_score") or 0),
+        overall_score=int(analysis.get("overall_score") or 0),
+        summary=str(analysis.get("summary") or ""),
+        advice=str(analysis.get("advice") or ""),
+        concerns=list(analysis.get("concerns") or []),
+    )
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+
+    if effective_tier(user) == "standard":
+        increment_usage(
+            session,
+            user_id=user_id,
+            feature="face_scan",
+            period="monthly",
+        )
+
+    return FaceScanResponse(
+        face_scan_id=row.face_scan_id or 0,
+        acne_score=row.acne_score,
+        pigmentation_score=row.pigmentation_score,
+        radiance_score=row.radiance_score,
+        overall_score=row.overall_score,
+        summary=row.summary,
+        advice=row.advice,
+        concerns=list(row.concerns or []),
+        scan_date=row.scan_date,
+    )
+
+
+@app.get("/api/v1/face-scan/history", response_model=list[FaceScanResponse])
+def face_scan_history(
+    user: User = require_tier("standard"),
+    session: Session = Depends(get_session),
+):
+    user_id = user.user_id or 0
+    rows = session.exec(
+        select(FaceScan)
+        .where(FaceScan.user_id == user_id)
+        .order_by(FaceScan.scan_date.desc())
+        .limit(30)
+    ).all()
+    return [
+        FaceScanResponse(
+            face_scan_id=row.face_scan_id or 0,
+            acne_score=row.acne_score,
+            pigmentation_score=row.pigmentation_score,
+            radiance_score=row.radiance_score,
+            overall_score=row.overall_score,
+            summary=row.summary,
+            advice=row.advice,
+            concerns=list(row.concerns or []),
+            scan_date=row.scan_date,
+        )
+        for row in rows
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -1077,11 +1223,10 @@ class ConflictCheckResponse(BaseModel):
 @app.post("/api/v1/conflicts/check", response_model=ConflictCheckResponse)
 def check_ingredient_conflicts(
     payload: ConflictCheckRequest,
-    user_id: int = Depends(get_current_user_id),
+    user: User = require_tier("luxury", feature="ingredient_conflict"),
     session: Session = Depends(get_session),
 ):
-    _require_luxury_subscription(session, user_id)
-
+    user_id = user.user_id or 0
     products: list[dict[str, Any]] = [
         {
             "name": item.name.strip() or "Product",

@@ -3,7 +3,7 @@ from typing import Generator
 
 from sqlmodel import Session, SQLModel, create_engine
 
-from models import MenstrualCycle, Product, ScanHistory, SkinProfile, User
+from models import FaceScan, FeatureUsage, MenstrualCycle, Product, ScanHistory, SkinProfile, User
 
 DEFAULT_SQLITE_URL = "sqlite:///nadara.db"
 

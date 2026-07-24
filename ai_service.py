@@ -502,3 +502,63 @@ def chat_with_assistant(
             app_context,
         ),
     )
+
+
+class FaceSkinAnalysisResult(BaseModel):
+    acne_score: int = Field(description="1-10, higher means clearer skin / less acne")
+    pigmentation_score: int = Field(
+        description="1-10, higher means more even tone / less pigmentation"
+    )
+    radiance_score: int = Field(description="1-10, higher means more radiance/glow")
+    overall_score: int = Field(description="1-10 overall skin wellness score")
+    summary: str = Field(description="Short friendly summary of skin condition")
+    advice: str = Field(description="Actionable skincare advice for progress")
+    concerns: list[str] = Field(
+        description="Up to 5 short concern labels e.g. acne, pigmentation, dullness"
+    )
+
+
+def analyze_face_skin(
+    image_bytes: bytes,
+    mime_type: str,
+    skin_type: str,
+    language: str = "ar",
+) -> dict:
+    """Analyze a face selfie for acne, pigmentation, and radiance (progress tracking)."""
+    lang = _normalize_language(language)
+    lang_label = _response_language_label(lang)
+
+    prompt = f"""You are a careful dermatology-aware skincare assistant.
+Analyze this face selfie for visible skin condition only (not medical diagnosis).
+
+User skin type: "{skin_type}"
+Respond in {lang_label}.
+
+Score each dimension from 1 (needs attention) to 10 (excellent):
+- acne_score (clarity / fewer blemishes)
+- pigmentation_score (even tone)
+- radiance_score (glow / freshness)
+- overall_score
+
+Also provide:
+- summary: 1-2 short sentences
+- advice: practical routine tips
+- concerns: up to 5 short labels
+
+Be gentle, encouraging, and never alarmist. If the image is not a clear face, still return best-effort scores with advice to retake the photo.
+"""
+
+    response = client.models.generate_content(
+        model=MODEL_NAME,
+        contents=[
+            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+            prompt,
+        ],
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=FaceSkinAnalysisResult,
+        ),
+    )
+
+    parsed = FaceSkinAnalysisResult.model_validate_json(response.text or "{}")
+    return parsed.model_dump()
