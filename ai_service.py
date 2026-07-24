@@ -106,23 +106,37 @@ class IngredientAnalysisResult(BaseModel):
 
 
 def extract_ingredients_from_image(image_bytes: bytes, mime_type: str) -> str:
-    """استخراج المنتج/المكونات من واجهة العبوة أو قائمة INCI على الظهر."""
+    """
+    استخراج قائمة مكونات INCI من صورة عبوة منتج تجميلي.
+
+    Hallucination guardrail: النموذج ممنوع تماماً من تخمين أو اختراع أي
+    مكون غير مقروء فعلياً في الصورة. لو الصورة غير واضحة أو المكونات غير
+    مقروءة، لازم يرجع INGREDIENTS فاضية بدل تخمين أي حاجة — عشان مفيش
+    تحليل طبي غلط يُبنى على مكونات مش حقيقية.
+    """
     prompt = (
-        "You are analyzing a photo of a cosmetic/skincare product.\n"
-        "The user may photograph EITHER:\n"
-        "- The FRONT of the package (product name, brand, claims), OR\n"
-        "- The BACK (INCI ingredients list).\n\n"
-        "Tasks:\n"
+        "You are analyzing a photo of a cosmetic/skincare product package.\n"
+        "The user may photograph EITHER the FRONT (product name, brand, claims) "
+        "or the BACK (INCI ingredients list).\n\n"
+        "STRICT RULES — read carefully:\n"
         "1) Identify what is visible (front, back, or both).\n"
-        "2) If INCI ingredients are readable, return them comma-separated in order.\n"
-        "3) If only the front is visible, identify product name and brand, then infer "
-        "a plausible INCI-style ingredient list for that product category (mark inferred "
-        "items clearly in parentheses if uncertain).\n"
-        "4) If both are partially visible, combine the best evidence.\n\n"
-        "Return ONLY plain text in this format (no markdown):\n"
+        "2) Return an ingredient ONLY if it is ACTUALLY LEGIBLE in the photo, "
+        "character by character. NEVER invent, guess, assume, or complete an "
+        "ingredient list based on the product category, brand reputation, or "
+        "typical formulas — even partially. This is a strict safety rule.\n"
+        "3) If the INCI list is blurry, cropped, glared, too small, or otherwise "
+        "not confidently readable, you MUST leave INGREDIENTS empty. Do not try "
+        "to be helpful by guessing — an empty answer is the correct answer.\n"
+        "4) If only the front of the package is visible (no ingredients list "
+        "shown at all), leave INGREDIENTS empty even if you recognize the brand.\n"
+        "5) Set IMAGE_UNCLEAR to true if the photo is unreadable, blurry, poorly "
+        "lit, or the ingredients text is not visible/legible; otherwise false.\n\n"
+        "Return ONLY plain text in this exact format (no markdown):\n"
         "PRODUCT: <name or unknown>\n"
         "BRAND: <brand or unknown>\n"
-        "INGREDIENTS: <comma-separated INCI list, or empty if impossible>\n"
+        "IMAGE_UNCLEAR: <true or false>\n"
+        "INGREDIENTS: <comma-separated INCI list actually read from the image, "
+        "or empty if not confidently legible>\n"
     )
 
     response = client.models.generate_content(
@@ -138,15 +152,18 @@ def extract_ingredients_from_image(image_bytes: bytes, mime_type: str) -> str:
         return ""
 
     ingredients_line = ""
+    image_unclear = False
     for line in raw.splitlines():
-        if line.upper().startswith("INGREDIENTS:"):
+        upper = line.upper()
+        if upper.startswith("INGREDIENTS:"):
             ingredients_line = line.split(":", 1)[1].strip()
-            break
+        elif upper.startswith("IMAGE_UNCLEAR:"):
+            image_unclear = "true" in line.split(":", 1)[1].strip().lower()
 
-    if ingredients_line:
-        return ingredients_line
+    if image_unclear:
+        return ""
 
-    return raw
+    return ingredients_line
 
 
 def analyze_ingredients(

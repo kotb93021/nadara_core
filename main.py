@@ -1,6 +1,8 @@
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 import logging
+import os
 from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
@@ -35,11 +37,31 @@ from lib.services.tier_gate import (
     increment_usage,
     require_tier,
 )
-from models import FaceScan, MenstrualCycle, Product, ScanHistory, SkinProfile, User
+from models import (
+    FaceScan,
+    MenstrualCycle,
+    PaymentOrder,
+    Product,
+    PromoRedemption,
+    ScanHistory,
+    SkinProfile,
+    User,
+)
 from scan_cache import build_ingredients_hash, normalize_ingredients
 from security import create_access_token, get_current_user_id, hash_password, verify_password
 
 logger = logging.getLogger(__name__)
+
+# Prevents memory exhaustion from oversized uploads (product photos / selfies).
+MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB
+
+
+def _enforce_max_image_size(image_bytes: bytes) -> None:
+    if len(image_bytes) > MAX_IMAGE_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="حجم الصورة كبير جداً. برجاء رفع صورة أصغر من 8 ميجابايت.",
+        )
 
 
 @asynccontextmanager
@@ -646,9 +668,13 @@ async def analyze_scan(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="الصورة المرسلة فارغة.",
             )
+        _enforce_max_image_size(image_bytes)
         mime_type = image.content_type or "image/jpeg"
         try:
-            resolved_ingredients = extract_ingredients_from_image(
+            # Runs Gemini's blocking SDK call off the event loop so one slow
+            # scan doesn't stall every other request being served.
+            resolved_ingredients = await asyncio.to_thread(
+                extract_ingredients_from_image,
                 image_bytes,
                 mime_type,
             )
@@ -710,7 +736,8 @@ async def analyze_scan(
         )
 
     try:
-        analysis = analyze_ingredients(
+        analysis = await asyncio.to_thread(
+            analyze_ingredients,
             resolved_ingredients,
             skin_profile.skin_type,
             response_language,
@@ -933,6 +960,11 @@ def get_today_insight(
     humidity: Optional[float] = Query(default=None, description="نسبة الرطوبة"),
     uv_index: Optional[float] = Query(default=None, description="مؤشر الأشعة فوق البنفسجية"),
 ):
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+    enforce_feature_access(session, user, "daily_tip", consume=True)
+
     skin_profile = _require_skin_profile(session, user_id)
 
     latest_cycle = session.exec(
@@ -990,6 +1022,11 @@ def generate_routine_from_products(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
 ):
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+    enforce_feature_access(session, user, "routine_generate", consume=True)
+
     skin_profile = _require_skin_profile(session, user_id)
     cleaned = [p.strip() for p in payload.products if p and p.strip()]
     if not cleaned:
@@ -1011,8 +1048,7 @@ def generate_routine_from_products(
         )
 
     conflicts: list[IngredientConflictWarning] = []
-    user = session.get(User, user_id)
-    if user is not None and can_access_feature(user, "ingredient_conflict"):
+    if can_access_feature(user, "ingredient_conflict"):
         history = session.exec(
             select(ScanHistory)
             .where(ScanHistory.user_id == user_id)
@@ -1058,6 +1094,11 @@ def generate_routine(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
 ):
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+    enforce_feature_access(session, user, "routine_generate", consume=True)
+
     skin_profile = _require_skin_profile(session, user_id)
 
     try:
@@ -1169,10 +1210,12 @@ async def analyze_face_scan(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="الصورة المرسلة فارغة.",
         )
+    _enforce_max_image_size(image_bytes)
 
     mime_type = image.content_type or "image/jpeg"
     try:
-        analysis = analyze_face_skin(
+        analysis = await asyncio.to_thread(
+            analyze_face_skin,
             image_bytes,
             mime_type,
             skin_profile.skin_type,
@@ -1375,18 +1418,16 @@ def _activate_user_subscription(
     return user
 
 
-def _parse_merchant_order_id(merchant_order_id: str) -> tuple[int, str, str] | None:
-    # sera_{user_id}_{plan}_{billing}_{timestamp}
-    parts = (merchant_order_id or "").split("_")
-    if len(parts) < 5 or parts[0] != "sera":
+def _get_order_by_merchant_id(
+    session: Session, merchant_order_id: str
+) -> PaymentOrder | None:
+    if not merchant_order_id:
         return None
-    try:
-        parsed_user_id = int(parts[1])
-    except ValueError:
-        return None
-    plan = parts[2]
-    billing = parts[3]
-    return parsed_user_id, plan, billing
+    return session.exec(
+        select(PaymentOrder).where(
+            PaymentOrder.merchant_order_id == merchant_order_id
+        )
+    ).first()
 
 
 @app.post("/api/v1/payments/create-checkout", response_model=CreateCheckoutResponse)
@@ -1419,6 +1460,22 @@ def create_checkout(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=str(exc),
         ) from exc
+
+    # Persist the order server-side BEFORE redirecting to Paymob. The webhook
+    # will only trust amount/plan/user_id from this row — never from the
+    # merchant_order_id string or the callback payload directly.
+    order = PaymentOrder(
+        user_id=user_id,
+        merchant_order_id=checkout["merchant_order_id"],
+        paymob_order_id=str(checkout.get("order_id") or ""),
+        plan_type=checkout["plan_type"],
+        billing_period=checkout["billing_period"],
+        amount_cents=int(checkout["amount_cents"]),
+        currency=str(checkout.get("currency") or "EGP"),
+        status="pending",
+    )
+    session.add(order)
+    session.commit()
 
     return CreateCheckoutResponse(**checkout)
 
@@ -1491,61 +1548,49 @@ def paymob_return(
     request: Request,
     session: Session = Depends(get_session),
 ):
-    """Browser redirect after Paymob iframe payment (Transaction Response Callback)."""
+    """
+    Browser redirect after Paymob iframe payment (Transaction Response Callback).
+
+    SECURITY: this path NEVER activates a subscription. It is purely
+    informational for the user while she's redirected back from the iframe.
+    Any HMAC that is missing or invalid is rejected outright — a missing
+    `hmac` no longer bypasses verification. Real activation only happens in
+    `paymob_callback` (the server-to-server webhook) after full HMAC +
+    amount/plan/user matching against the order created in create_checkout.
+    """
     query = dict(request.query_params)
     received_hmac = str(query.get("hmac") or "")
-    success = _paymob_truthy(query.get("success")) and not _paymob_truthy(
-        query.get("pending")
-    )
 
-    if received_hmac and not paymob_service.verify_redirect_hmac(
+    if not received_hmac or not paymob_service.verify_redirect_hmac(
         query, received_hmac
     ):
-        logger.warning("Paymob return HMAC invalid.")
+        logger.warning("Paymob return HMAC missing or invalid — rejecting.")
         return _payment_return_html(
             success=False,
             message="تعذر التحقق من نتيجة الدفع. أغلقي الصفحة وحاولي مرة أخرى.",
         )
 
-    activated = False
-    if success:
-        merchant_order_id = str(query.get("merchant_order_id") or "")
-        if not merchant_order_id:
-            order_ref = query.get("order") or query.get("order_id")
-            if order_ref:
-                looked_up = paymob_service.fetch_merchant_order_id(order_ref)
-                if looked_up:
-                    merchant_order_id = looked_up
-        parsed = _parse_merchant_order_id(merchant_order_id)
-        if parsed is not None:
-            target_user_id, plan, billing = parsed
-            try:
-                _activate_user_subscription(
-                    session,
-                    user_id=target_user_id,
-                    plan_type=plan,
-                    billing_period=billing,
-                )
-                activated = True
-            except HTTPException:
-                logger.exception(
-                    "Failed activating subscription from Paymob return."
-                )
+    success = _paymob_truthy(query.get("success")) and not _paymob_truthy(
+        query.get("pending")
+    )
+    if not success:
+        return _payment_return_html(
+            success=False,
+            message="لم تكتمل عملية الدفع. يمكنك المحاولة مرة أخرى من التطبيق.",
+        )
 
-    if success and activated:
+    # Reflect the *stored* order status (set only by the webhook) — never
+    # trust or act on query params here.
+    merchant_order_id = str(query.get("merchant_order_id") or "")
+    order = _get_order_by_merchant_id(session, merchant_order_id)
+    if order is not None and order.status == "paid":
         return _payment_return_html(
             success=True,
             message="اشتراكك تفعّل. يمكنك الرجوع للتطبيق الآن.",
         )
-    if success:
-        # Payment succeeded at Paymob; webhook may still activate shortly.
-        return _payment_return_html(
-            success=True,
-            message="تم استلام الدفع. جاري تأكيد الاشتراك…",
-        )
     return _payment_return_html(
-        success=False,
-        message="لم تكتمل عملية الدفع. يمكنك المحاولة مرة أخرى من التطبيق.",
+        success=True,
+        message="تم استلام الدفع. جاري تأكيد الاشتراك…",
     )
 
 
@@ -1555,15 +1600,26 @@ async def paymob_callback(
     hmac: str | None = Query(default=None),
     session: Session = Depends(get_session),
 ):
-    """Paymob transaction webhook — verifies HMAC then upgrades the user."""
+    """
+    Paymob transaction webhook — the ONLY path that activates a subscription.
+
+    Security checks (in order):
+    1. Reject if HMAC is missing or invalid (100% required — no bypass).
+    2. Look up the order WE created in create_checkout by merchant_order_id
+       (never trust the plan/user parsed from the string alone).
+    3. Reject if the webhook's amount_cents doesn't match the stored order
+       (defends against a tampered merchant_order_id / amount mismatch).
+    4. Reject replay: if this exact Paymob transaction id was already
+       processed, or the order is already "paid", do nothing again.
+    """
     body: dict[str, Any] = await request.json()
     obj = body.get("obj") if isinstance(body.get("obj"), dict) else body
     received_hmac = hmac or request.query_params.get("hmac") or ""
 
-    if not paymob_service.verify_hmac(obj, received_hmac):
+    if not received_hmac or not paymob_service.verify_hmac(obj, received_hmac):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid Paymob HMAC.",
+            detail="Invalid or missing Paymob HMAC.",
         )
 
     success = _paymob_truthy(obj.get("success")) and not _paymob_truthy(
@@ -1572,23 +1628,60 @@ async def paymob_callback(
     if not success:
         return {"ok": True, "activated": False, "reason": "payment_not_successful"}
 
-    order = obj.get("order") or {}
-    merchant_order_id = (
-        order.get("merchant_order_id")
-        or obj.get("merchant_order_id")
-        or ""
+    order_obj = obj.get("order") or {}
+    merchant_order_id = str(
+        order_obj.get("merchant_order_id") or obj.get("merchant_order_id") or ""
     )
-    parsed = _parse_merchant_order_id(str(merchant_order_id))
-    if parsed is None:
+    order = _get_order_by_merchant_id(session, merchant_order_id)
+    if order is None:
+        logger.warning(
+            "Paymob webhook: no matching stored order for merchant_order_id=%s",
+            merchant_order_id,
+        )
         return {"ok": True, "activated": False, "reason": "unknown_merchant_order"}
 
-    target_user_id, plan, billing = parsed
+    transaction_id = str(obj.get("id") or "")
+
+    # Replay protection: same order already activated, or same transaction
+    # id already processed — do not touch the subscription again.
+    if order.status == "paid" or (
+        transaction_id and order.paymob_transaction_id == transaction_id
+    ):
+        return {
+            "ok": True,
+            "activated": False,
+            "reason": "already_processed",
+        }
+
+    # Amount-tamper protection: the webhook's amount must match what we
+    # priced at checkout time for this exact order.
+    webhook_amount = obj.get("amount_cents")
+    try:
+        webhook_amount_cents = int(webhook_amount)
+    except (TypeError, ValueError):
+        webhook_amount_cents = None
+    if webhook_amount_cents is None or webhook_amount_cents != order.amount_cents:
+        logger.warning(
+            "Paymob webhook amount mismatch for order %s: got %s expected %s",
+            merchant_order_id,
+            webhook_amount,
+            order.amount_cents,
+        )
+        return {"ok": True, "activated": False, "reason": "amount_mismatch"}
+
     user = _activate_user_subscription(
         session,
-        user_id=target_user_id,
-        plan_type=plan,
-        billing_period=billing,
+        user_id=order.user_id,
+        plan_type=order.plan_type,
+        billing_period=order.billing_period,
     )
+
+    order.status = "paid"
+    order.paymob_transaction_id = transaction_id
+    order.paid_at = datetime.now(timezone.utc)
+    session.add(order)
+    session.commit()
+
     return {
         "ok": True,
         "activated": True,
@@ -1597,6 +1690,78 @@ async def paymob_callback(
         "subscription_expires_at": user.subscription_expires_at,
         "is_premium": user.is_premium,
     }
+
+
+# ---------------------------------------------------------------------------
+# Promo / beta invite codes — server-authoritative only.
+# ---------------------------------------------------------------------------
+
+# Configurable via Railway env var without needing a mobile app release.
+PROMO_BETA_CODE = os.environ.get("PROMO_BETA_CODE", "SERABETA3M").strip().upper()
+PROMO_BETA_DURATION_DAYS = 90
+
+
+class PromoRedeemRequest(BaseModel):
+    code: str
+
+
+class PromoRedeemResponse(BaseModel):
+    activated: bool
+    already_redeemed: bool = False
+    subscription_tier: str
+    subscription_expires_at: datetime | None = None
+
+
+@app.post("/api/v1/promo/redeem", response_model=PromoRedeemResponse)
+def redeem_promo_code(
+    payload: PromoRedeemRequest,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    """
+    Activates a promo/beta code entirely server-side. The mobile app never
+    validates or unlocks anything locally — it only calls this endpoint and
+    reflects whatever the server confirms via subscription-status.
+    """
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+
+    code = (payload.code or "").strip().upper()
+    if not code or not PROMO_BETA_CODE or code != PROMO_BETA_CODE:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="كود غير صالح.",
+        )
+
+    already = session.exec(
+        select(PromoRedemption).where(
+            PromoRedemption.user_id == user_id,
+            PromoRedemption.code == code,
+        )
+    ).first()
+    if already is not None:
+        return PromoRedeemResponse(
+            activated=False,
+            already_redeemed=True,
+            subscription_tier=user.subscription_tier or "free",
+            subscription_expires_at=user.subscription_expires_at,
+        )
+
+    expires = datetime.now(timezone.utc) + timedelta(days=PROMO_BETA_DURATION_DAYS)
+    user.is_premium = True
+    user.subscription_tier = "vip"
+    user.subscription_expires_at = expires
+    session.add(user)
+    session.add(PromoRedemption(user_id=user_id, code=code))
+    session.commit()
+    session.refresh(user)
+
+    return PromoRedeemResponse(
+        activated=True,
+        subscription_tier=user.subscription_tier,
+        subscription_expires_at=user.subscription_expires_at,
+    )
 
 
 if __name__ == "__main__":

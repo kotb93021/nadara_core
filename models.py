@@ -137,3 +137,41 @@ class FaceScan(SQLModel, table=True):
     advice: str = Field(default="")
     concerns: list = Field(default_factory=list, sa_column=Column(JSON))
     scan_date: datetime = Field(default_factory=datetime.utcnow)
+
+
+# ==========================================
+# 8. طلبات الدفع عبر Paymob (PAYMENT_ORDERS)
+# ==========================================
+class PaymentOrder(SQLModel, table=True):
+    """
+    سجل مرجعي لكل طلب دفع تم إنشاؤه في create_checkout. الويب هوك بعد كده
+    بيرجع لنفس الصف ده بدل ما يعتمد على نص merchant_order_id القادم من
+    Paymob كمصدر حقيقة — كده أي تلاعب في الـ order_id/amount/plan
+    بين الإنشاء والتفعيل يتم رفضه، ومفيش استرجاع (Replay) يقدر يمدد
+    الاشتراك مرتين بنفس الترانزاكشن.
+    """
+
+    order_pk: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.user_id", index=True)
+    merchant_order_id: str = Field(index=True, unique=True)
+    paymob_order_id: str = Field(default="")
+    plan_type: str
+    billing_period: str
+    amount_cents: int
+    currency: str = Field(default="EGP")
+    status: str = Field(default="pending")  # pending | paid | failed
+    paymob_transaction_id: str = Field(default="", index=True)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    paid_at: Optional[datetime] = Field(default=None)
+
+
+# ==========================================
+# 9. سجل استرداد أكواد البرومو (PROMO_REDEMPTIONS)
+# ==========================================
+class PromoRedemption(SQLModel, table=True):
+    """يمنع نفس المستخدمة من تفعيل نفس كود البرومو أكثر من مرة."""
+
+    redemption_id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.user_id", index=True)
+    code: str = Field(index=True)
+    redeemed_at: datetime = Field(default_factory=datetime.utcnow)

@@ -45,6 +45,18 @@ FEATURE_POLICIES: dict[str, dict[str, dict[str, Any]]] = {
         "standard": {},
         "vip": {},
     },
+    # Gemini-backed but not previously rate-limited at all — cap to stop
+    # cost-abuse DoS while keeping the feature available to every tier.
+    "daily_tip": {
+        "free": {"daily_limit": 5},
+        "standard": {"daily_limit": 20},
+        "vip": {},
+    },
+    "routine_generate": {
+        "free": {"daily_limit": 3},
+        "standard": {"daily_limit": 15},
+        "vip": {},
+    },
 }
 
 
