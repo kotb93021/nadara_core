@@ -229,7 +229,7 @@ Instructions:
 
 class DailyTipResult(BaseModel):
     tip: str = Field(
-        description="Friendly Arabic pharmacy tip about skin, hormones, and weather, maximum two lines"
+        description="Friendly pharmacy tip about skin, hormones, and weather, maximum two lines, in the requested language"
     )
 
 
@@ -256,6 +256,7 @@ def generate_daily_tip(
     skin_type: str,
     current_phase: str,
     *,
+    language: str = "ar",
     temperature: float | None = None,
     humidity: float | None = None,
     uv_index: float | None = None,
@@ -266,13 +267,17 @@ def generate_daily_tip(
     Args:
         skin_type: نوع بشرة المستخدمة (مثل: دهنية، جافة، مختلطة).
         current_phase: المرحلة الهرمونية الحالية (menstrual, follicular, ovulation, luteal, normal).
+        language: لغة تطبيق المستخدمة الحالية ("ar" أو "en") — النصيحة يجب أن
+            تتبعها دائماً، بدل ما ترجع بالعربي ثابت لمستخدمات اختارو الإنجليزي.
         temperature: درجة الحرارة بالمئوية (اختياري).
         humidity: نسبة الرطوبة (اختياري).
         uv_index: مؤشر الأشعة فوق البنفسجية (اختياري).
 
     Returns:
-        نصيحة بالعربية لا تتجاوز سطرين.
+        نصيحة بلغة التطبيق المختارة لا تتجاوز سطرين.
     """
+    lang = _normalize_language(language)
+    lang_label = _response_language_label(lang)
     weather_context = _build_weather_context(temperature, humidity, uv_index)
     weather_instructions = ""
     if weather_context:
@@ -291,7 +296,7 @@ User profile:
 - Current hormonal phase: {current_phase}
 {weather_context}
 Instructions:
-- Write ONE tip in Arabic with a warm, friendly pharmacy tone.
+- Write ONE tip in {lang_label} with a warm, friendly pharmacy tone.
 - The tip must combine hormonal phase effects on skin with practical skincare advice for this skin type.
 - Maximum two lines. No bullet points. No emojis. Be concise.
 - If the phase is "normal", give general balanced skincare advice for the skin type.{weather_instructions}

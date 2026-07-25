@@ -956,6 +956,7 @@ class TodayInsightResponse(BaseModel):
 def get_today_insight(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
+    language: str = Query(default="ar", description="لغة تطبيق المستخدمة الحالية"),
     temperature: Optional[float] = Query(default=None, description="درجة الحرارة بالمئوية"),
     humidity: Optional[float] = Query(default=None, description="نسبة الرطوبة"),
     uv_index: Optional[float] = Query(default=None, description="مؤشر الأشعة فوق البنفسجية"),
@@ -974,11 +975,13 @@ def get_today_insight(
     ).first()
 
     current_phase = latest_cycle.current_phase if latest_cycle else "normal"
+    response_language = _normalize_language(language)
 
     try:
         tip = generate_daily_tip(
             skin_profile.skin_type,
             current_phase,
+            language=response_language,
             temperature=temperature,
             humidity=humidity,
             uv_index=uv_index,

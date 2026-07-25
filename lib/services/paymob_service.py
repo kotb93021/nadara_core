@@ -31,11 +31,15 @@ class PaymobSettings(BaseSettings):
     # Amounts in cents (piasters). Discounted EG matrix: 99.99 / 199.99 EGP.
     paymob_amount_standard_cents: int = 9999
     paymob_amount_vip_cents: int = 19999
-    paymob_amount_standard_yearly_cents: int = 119988  # 99.99 * 12
-    paymob_amount_vip_yearly_cents: int = 239988  # 199.99 * 12
+    # Yearly = 10x monthly (2 months free / ~17% off) — a real annual
+    # commitment discount, not just monthly x12. Must stay in sync with
+    # subscription_pricing.dart's standardYearly/vipYearly on the mobile
+    # side so the price shown always matches what Paymob actually charges.
+    paymob_amount_standard_yearly_cents: int = 99990  # 99.99 * 10
+    paymob_amount_vip_yearly_cents: int = 199990  # 199.99 * 10
     # Legacy env aliases
     paymob_amount_luxury_cents: int = 19999
-    paymob_amount_luxury_yearly_cents: int = 239988
+    paymob_amount_luxury_yearly_cents: int = 199990  # 199.99 * 10
     # Public app callback base used for redirection_url (optional)
     public_api_base_url: str = "https://nadara-core-production.up.railway.app"
 
