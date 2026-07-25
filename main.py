@@ -1038,6 +1038,10 @@ def get_today_insight(
 class RoutineGenerateRequest(BaseModel):
     skin_concern: str
     language: str = "ar"
+    # When True, regenerate without burning (or rejecting on) the daily
+    # quota — used by the mobile app after an Arabic↔English language
+    # switch so free users aren't blocked mid-UX by FEATURE_LIMIT_REACHED.
+    for_language_change: bool = False
 
 
 class RoutineGenerateResponse(BaseModel):
@@ -1053,6 +1057,7 @@ class RoutineGenerateResponse(BaseModel):
 class RoutineFromProductsRequest(BaseModel):
     products: list[str]
     language: str = "ar"
+    for_language_change: bool = False
 
 
 @app.post("/routine/from-products", response_model=RoutineGenerateResponse)
@@ -1064,7 +1069,16 @@ def generate_routine_from_products(
     user = session.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=401, detail="User not found.")
-    enforce_feature_access(session, user, "routine_generate", consume=True)
+    # Paid-only feature (separate from the free profile-based routine).
+    # Language-switch regenerations still require a paid tier, but don't
+    # burn the daily quota once the user is already allowed in.
+    enforce_feature_access(
+        session,
+        user,
+        "routine_from_products",
+        consume=not payload.for_language_change,
+        ignore_quota=payload.for_language_change,
+    )
 
     skin_profile = _require_skin_profile(session, user_id)
     cleaned = [p.strip() for p in payload.products if p and p.strip()]
@@ -1137,7 +1151,15 @@ def generate_routine(
     user = session.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=401, detail="User not found.")
-    enforce_feature_access(session, user, "routine_generate", consume=True)
+    # Language-switch regenerations must never blank the home screen with
+    # FEATURE_LIMIT_REACHED — they skip the daily quota entirely.
+    enforce_feature_access(
+        session,
+        user,
+        "routine_generate",
+        consume=not payload.for_language_change,
+        ignore_quota=payload.for_language_change,
+    )
 
     skin_profile = _require_skin_profile(session, user_id)
 

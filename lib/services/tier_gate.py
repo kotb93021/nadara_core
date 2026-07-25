@@ -70,6 +70,14 @@ FEATURE_POLICIES: dict[str, dict[str, dict[str, Any]]] = {
         "standard": {"daily_limit": 15},
         "vip": {"daily_limit": 50},
     },
+    # Building a routine from the user's owned products is a paid feature
+    # (higher Gemini cost + product-conflict extras). Free accounts keep
+    # the profile-based routine only.
+    "routine_from_products": {
+        "free": {"forbidden": True, "required_tier": "standard"},
+        "standard": {"daily_limit": 10},
+        "vip": {"daily_limit": 40},
+    },
 }
 
 
@@ -211,8 +219,16 @@ def enforce_feature_access(
     feature: str,
     *,
     consume: bool = False,
+    ignore_quota: bool = False,
 ) -> User:
-    """Validate tier + quotas for a feature."""
+    """Validate tier + quotas for a feature.
+
+    ignore_quota=True still enforces the forbidden/tier gate, but skips
+    numeric daily/monthly/lifetime limits and never increments usage. Used
+    for necessary UX regenerations (e.g. regenerating a routine after an
+    app-language switch) so a free user who already hit today's cap is not
+    stuck staring at a FEATURE_LIMIT_REACHED error on the home screen.
+    """
     if feature not in FEATURE_POLICIES:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -228,6 +244,9 @@ def enforce_feature_access(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=_locked_detail(feature=feature, required_tier=required),
         )
+
+    if ignore_quota:
+        return user
 
     lifetime_limit = policy.get("lifetime_limit")
     if lifetime_limit is not None:
