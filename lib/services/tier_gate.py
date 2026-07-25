@@ -58,25 +58,26 @@ FEATURE_POLICIES: dict[str, dict[str, dict[str, Any]]] = {
         "standard": {},
         "vip": {},
     },
-    # Gemini-backed but not previously rate-limited at all — cap to stop
-    # cost-abuse DoS while keeping the feature available to every tier.
+    # Free-tier core features stay wide open. The ONLY free-account numeric
+    # quota in the whole app is product_scan's lifetime 3-scan camera limit
+    # above — do not re-introduce daily caps on tip/basic-routine for free.
     "daily_tip": {
-        "free": {"daily_limit": 5},
-        "standard": {"daily_limit": 20},
-        "vip": {"daily_limit": 100},
+        "free": {},
+        "standard": {},
+        "vip": {"daily_limit": 100},  # safety-net only
     },
+    # Basic profile-based home routine — always free, unlimited.
     "routine_generate": {
-        "free": {"daily_limit": 3},
-        "standard": {"daily_limit": 15},
-        "vip": {"daily_limit": 50},
+        "free": {},
+        "standard": {},
+        "vip": {"daily_limit": 50},  # safety-net only
     },
-    # Building a routine from the user's owned products is a paid feature
-    # (higher Gemini cost + product-conflict extras). Free accounts keep
-    # the profile-based routine only.
+    # Building a routine FROM owned products is paid-only. Free accounts
+    # keep the basic profile-based routine above; this is the upgrade gate.
     "routine_from_products": {
         "free": {"forbidden": True, "required_tier": "standard"},
-        "standard": {"daily_limit": 10},
-        "vip": {"daily_limit": 40},
+        "standard": {},
+        "vip": {"daily_limit": 40},  # safety-net only
     },
 }
 
