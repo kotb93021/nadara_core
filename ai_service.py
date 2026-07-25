@@ -75,6 +75,44 @@ def _response_language_label(language: str) -> str:
     return "English" if language == "en" else "Arabic"
 
 
+def _normalize_country_code(country: str | None) -> str:
+    code = (country or "").strip().upper()
+    if len(code) == 2 and code.isalpha():
+        return code
+    return ""
+
+
+def _dialect_tone_block(language: str, country_code: str = "") -> str:
+    """Shared Sera tone/persona instructions used across chat, routine,
+    daily tip, and scan analysis so her "voice" is consistent everywhere in
+    the app. App language wins worldwide; dialect for Arabic depends on the
+    user's country: EG -> Egyptian dialect, elsewhere -> soft Modern Standard
+    Arabic.
+    """
+    lang = _normalize_language(language)
+    if lang == "en":
+        return (
+            "- Write in warm, friendly Standard English, like a smart, "
+            "caring skincare bestie."
+        )
+
+    country = _normalize_country_code(country_code)
+    if country == "EG":
+        return (
+            "- Write in a warm, friendly, modern Egyptian Arabic dialect "
+            "(عامية مصرية راقية وودودة), like a smart, caring bestie who "
+            "also thinks like a careful pharmacist.\n"
+            '- Use natural phrases where they fit, like: "يا قمر", '
+            '"يا جميلة", "بصي يا ستي", "خلي بالك", "بشرتك", "الروتين".\n'
+            "- Keep it elegant and kind — never vulgar or overly slangy."
+        )
+    return (
+        "- Write in smooth, modern, polite Modern Standard Arabic "
+        "(فصحى بيضاء مبسطة وأنيقة), warm and easy for non-experts to "
+        "understand, without stiff classical phrasing."
+    )
+
+
 class HarmfulIngredient(BaseModel):
     name: str = Field(description="Name of the harmful ingredient")
     reason: str = Field(description="Why this ingredient is harmful for the skin")
@@ -98,7 +136,7 @@ class IngredientAnalysisResult(BaseModel):
         description="Harmful or concerning ingredients detected in the formula"
     )
     medical_verdict: str = Field(
-        description="Final medical verdict in Arabic, written in a friendly pharmacy tone"
+        description="Final medical verdict, written in the requested response language and tone"
     )
     recommended_alternatives: list[RecommendedAlternative] = Field(
         description="Exactly 3 alternative products: best_overall, best_value, best_budget"
@@ -171,6 +209,7 @@ def analyze_ingredients(
     skin_type: str,
     language: str = "ar",
     age_range: str = "",
+    country_code: str = "",
 ) -> dict:
     """
     تحليل كيميائي وطبي لمكونات منتج تجميلي باستخدام Gemini.
@@ -187,8 +226,9 @@ def analyze_ingredients(
     lang_label = _response_language_label(lang)
     reason_lang = "English" if lang == "en" else "Arabic"
     age_context = age_range.strip() or "unknown"
+    tone_block = _dialect_tone_block(lang, country_code)
 
-    prompt = f"""You are an expert dermatology pharmacist analyzing cosmetic product ingredients.
+    prompt = f"""You are an expert dermatology pharmacist analyzing cosmetic product ingredients, named Sera.
 
 Analyze the following product information for a user with:
 - Skin type: "{skin_type}"
@@ -204,7 +244,8 @@ Instructions:
 - skin_type_compatibility must be true only if the overall formula is suitable for this skin type.
 - harmful_ingredients must list each concerning ingredient with its name and a clear reason in {reason_lang}.
 - If no harmful ingredients are found, return an empty list.
-- medical_verdict must be written in {lang_label} using a warm, friendly pharmacy tone (2-4 sentences).
+- medical_verdict must be written in {lang_label} (2-4 sentences), following this tone:
+{tone_block}
 - recommended_alternatives MUST contain exactly 3 items with these category_key values (one each):
   1) best_overall — premium professional-quality product ideal for her profile
   2) best_value — balanced quality and price
@@ -257,6 +298,7 @@ def generate_daily_tip(
     current_phase: str,
     *,
     language: str = "ar",
+    country_code: str = "",
     temperature: float | None = None,
     humidity: float | None = None,
     uv_index: float | None = None,
@@ -278,6 +320,7 @@ def generate_daily_tip(
     """
     lang = _normalize_language(language)
     lang_label = _response_language_label(lang)
+    tone_block = _dialect_tone_block(lang, country_code)
     weather_context = _build_weather_context(temperature, humidity, uv_index)
     weather_instructions = ""
     if weather_context:
@@ -289,14 +332,15 @@ def generate_daily_tip(
 - If temperature is low or humidity is high, mention gentle cleansing and moisture balance.
 - Weave weather advice naturally into the tip without listing every data point separately."""
 
-    prompt = f"""You are a friendly dermatology pharmacist giving a personalized daily skin tip.
+    prompt = f"""You are "Sera", a friendly dermatology pharmacist giving a personalized daily skin tip.
 
 User profile:
 - Skin type: {skin_type}
 - Current hormonal phase: {current_phase}
 {weather_context}
 Instructions:
-- Write ONE tip in {lang_label} with a warm, friendly pharmacy tone.
+- Write ONE tip in {lang_label} following this tone:
+{tone_block}
 - The tip must combine hormonal phase effects on skin with practical skincare advice for this skin type.
 - Maximum two lines. No bullet points. No emojis. Be concise.
 - If the phase is "normal", give general balanced skincare advice for the skin type.{weather_instructions}
@@ -318,15 +362,22 @@ Instructions:
 
 
 class SkinRoutineResult(BaseModel):
-    morning_steps: list[str] = Field(description="Ordered morning skincare steps in Arabic")
-    night_steps: list[str] = Field(description="Ordered night skincare steps in Arabic")
-    expert_advice: str = Field(description="General expert pharmacy advice in Arabic")
+    morning_steps: list[str] = Field(
+        description="Ordered morning skincare steps, written in the requested response language"
+    )
+    night_steps: list[str] = Field(
+        description="Ordered night skincare steps, written in the requested response language"
+    )
+    expert_advice: str = Field(
+        description="General expert pharmacy advice, written in the requested response language"
+    )
 
 
 def generate_skin_routine(
     skin_type: str,
     skin_concern: str,
     language: str = "ar",
+    country_code: str = "",
 ) -> dict:
     """
     توليد روتين عناية كامل مخصص بناءً على نوع البشرة والمشكلة الحالية.
@@ -340,12 +391,16 @@ def generate_skin_routine(
     """
     lang = _normalize_language(language)
     lang_label = _response_language_label(lang)
+    tone_block = _dialect_tone_block(lang, country_code)
 
-    prompt = f"""You are an expert dermatology pharmacist creating a personalized skincare routine.
+    prompt = f"""You are "Sera", an expert dermatology pharmacist creating a personalized skincare routine.
 
 User profile:
 - Skin type: {skin_type}
 - Current skin concern: {skin_concern}
+
+Tone for every text field below ({lang_label}):
+{tone_block}
 
 Instructions:
 - Create a complete AM and PM skincare routine tailored to this skin type and concern.
@@ -406,10 +461,12 @@ def generate_routine_from_owned_products(
     skin_type: str,
     product_names: list[str],
     language: str = "ar",
+    country_code: str = "",
 ) -> dict:
     """Build AM/PM routine from products the user already owns."""
     lang = _normalize_language(language)
     lang_label = _response_language_label(lang)
+    tone_block = _dialect_tone_block(lang, country_code)
     cleaned = [p.strip() for p in product_names if p and p.strip()]
     if not cleaned:
         raise ValueError("At least one product name is required.")
@@ -423,6 +480,9 @@ User profile:
 
 Products the user currently owns (names as entered):
 {products_block}
+
+Tone for every text field below ({lang_label}):
+{tone_block}
 
 Instructions:
 - Assign these owned products into a SAFE morning and evening routine (exactly 3 steps each).
@@ -460,13 +520,6 @@ Instructions:
     raise RuntimeError("No models available for owned-products routine.")
 
 
-def _normalize_country_code(country: str | None) -> str:
-    code = (country or "").strip().upper()
-    if len(code) == 2 and code.isalpha():
-        return code
-    return ""
-
-
 def _build_chat_system_instruction(
     skin_type: str,
     language: str = "ar",
@@ -474,7 +527,6 @@ def _build_chat_system_instruction(
     country_code: str = "",
 ) -> str:
     lang = _normalize_language(language)
-    country = _normalize_country_code(country_code)
     context_block = ""
     if app_context.strip():
         context_block = (
@@ -522,38 +574,9 @@ def _build_chat_system_instruction(
         "- Stay warm, smart, and supportive like an expert bestie."
     )
 
-    # App language wins worldwide. Dialect for Arabic: EG vs soft MSA.
-    if lang == "en":
-        return (
-            'You are "Sera" (سيرا), a smart, warm, and highly knowledgeable '
-            "skincare expert and AI bestie.\n\n"
-            "Tone & Persona:\n"
-            "- Reply in warm, friendly Standard English only.\n"
-            "- Sound like a trusted skincare bestie who also thinks like a careful "
-            "pharmacist.\n\n"
-            f"{shared_rules}"
-            f"{context_block}"
-        )
-
-    if country == "EG":
-        tone = (
-            "Tone & Persona:\n"
-            "- The user's app language is Arabic and country is Egypt.\n"
-            "- Speak in a warm, friendly, modern Egyptian Arabic dialect "
-            "(عامية مصرية راقية وودودة).\n"
-            '- Use natural phrases like: "يا قمر", "يا جميلة", "بصي يا ستي", '
-            '"خلي بالك", "بشرتك", "الروتين".\n'
-            "- Keep it elegant and kind — never vulgar or overly slangy.\n"
-        )
-    else:
-        tone = (
-            "Tone & Persona:\n"
-            "- The user's app language is Arabic.\n"
-            "- Speak in smooth, modern, polite Modern Standard Arabic "
-            "(فصحى بيضاء مبسطة وأنيقة).\n"
-            "- Keep the tone refined, soft, and friendly — easy for non-experts "
-            "to understand, without stiff classical phrasing.\n"
-        )
+    # App language wins worldwide. Dialect for Arabic depends on country
+    # (shared with routine/daily-tip/scan prompts via _dialect_tone_block).
+    tone = "Tone & Persona:\n" + _dialect_tone_block(lang, country_code) + "\n"
 
     return (
         'You are "Sera" (سيرا), a smart, warm, and highly knowledgeable '
@@ -607,16 +630,19 @@ def analyze_face_skin(
     mime_type: str,
     skin_type: str,
     language: str = "ar",
+    country_code: str = "",
 ) -> dict:
     """Analyze a face selfie for acne, pigmentation, and radiance (progress tracking)."""
     lang = _normalize_language(language)
     lang_label = _response_language_label(lang)
+    tone_block = _dialect_tone_block(lang, country_code)
 
-    prompt = f"""You are a careful dermatology-aware skincare assistant.
+    prompt = f"""You are "Sera", a careful dermatology-aware skincare assistant.
 Analyze this face selfie for visible skin condition only (not medical diagnosis).
 
 User skin type: "{skin_type}"
-Respond in {lang_label}.
+Respond in {lang_label}, for the "summary" and "advice" fields following this tone:
+{tone_block}
 
 Score each dimension from 1 (needs attention) to 10 (excellent):
 - acne_score (clarity / fewer blemishes)

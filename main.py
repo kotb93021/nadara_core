@@ -16,6 +16,7 @@ from sqlmodel import Session, or_, select
 from ai_service import (
     HarmfulIngredient,
     RecommendedAlternative,
+    _normalize_country_code,
     _normalize_language,
     analyze_face_skin,
     analyze_ingredients,
@@ -716,8 +717,16 @@ async def analyze_scan(
         )
 
     skin_type = skin_profile.skin_type.strip().lower()
-    ingredients_hash = build_ingredients_hash(resolved_ingredients, skin_type)
     response_language = _normalize_language(language)
+    user_country = getattr(user, "country", None) or "EG"
+    # Keep Egyptian-dialect and MSA/English results in separate cache buckets so a
+    # scan cached for one dialect never leaks into another user's different voice.
+    dialect_bucket = (
+        "eg" if _normalize_country_code(user_country) == "EG" else "msa"
+    ) if response_language == "ar" else "en"
+    ingredients_hash = build_ingredients_hash(
+        resolved_ingredients, skin_type, dialect_bucket
+    )
     allow_alternatives = can_access_feature(user, "smart_alternatives")
     allow_conflicts = can_access_feature(user, "ingredient_conflict")
 
@@ -767,6 +776,7 @@ async def analyze_scan(
             skin_profile.skin_type,
             response_language,
             skin_profile.age_range or "",
+            user_country,
         )
     except Exception as exc:
         raise HTTPException(
@@ -1007,6 +1017,7 @@ def get_today_insight(
             skin_profile.skin_type,
             current_phase,
             language=response_language,
+            country_code=getattr(user, "country", None) or "EG",
             temperature=temperature,
             humidity=humidity,
             uv_index=uv_index,
@@ -1068,6 +1079,7 @@ def generate_routine_from_products(
             skin_profile.skin_type,
             cleaned,
             payload.language,
+            country_code=getattr(user, "country", None) or "EG",
         )
     except Exception as exc:
         raise HTTPException(
@@ -1134,6 +1146,7 @@ def generate_routine(
             skin_profile.skin_type,
             payload.skin_concern,
             payload.language,
+            country_code=getattr(user, "country", None) or "EG",
         )
     except Exception as exc:
         raise HTTPException(
@@ -1250,6 +1263,7 @@ async def analyze_face_scan(
             mime_type,
             skin_profile.skin_type,
             language,
+            getattr(user, "country", None) or "EG",
         )
     except Exception as exc:
         raise HTTPException(

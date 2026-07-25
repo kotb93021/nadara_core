@@ -10,8 +10,17 @@ def normalize_ingredients(ingredients_text: str) -> str:
     return re.sub(r"\s+", " ", normalized).strip()
 
 
-def build_ingredients_hash(ingredients_text: str, skin_type: str) -> str:
-    """مفتاح كاش فريد يجمع بين المكونات الموحّدة ونوع البشرة."""
+def build_ingredients_hash(
+    ingredients_text: str, skin_type: str, dialect_bucket: str = ""
+) -> str:
+    """مفتاح كاش فريد يجمع بين المكونات الموحّدة ونوع البشرة ولهجة الرد.
+
+    dialect_bucket يمنع خلط نتيجة مُولّدة بلهجة مصرية مع نتيجة أخرى بالفصحى
+    (أو بلغة مختلفة) لنفس المنتج عبر مستخدمات مختلفات.
+    """
     normalized_ingredients = normalize_ingredients(ingredients_text)
-    cache_key = f"{normalized_ingredients}|{skin_type.strip().lower()}"
+    cache_key = (
+        f"{normalized_ingredients}|{skin_type.strip().lower()}|"
+        f"{dialect_bucket.strip().lower()}"
+    )
     return hashlib.sha256(cache_key.encode("utf-8")).hexdigest()
