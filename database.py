@@ -1,7 +1,7 @@
 import os
 from typing import Generator
 
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine, select
 
 from models import (
     FaceScan,
@@ -46,6 +46,8 @@ def create_db_and_tables() -> None:
     """Create all tables defined in models.py."""
     SQLModel.metadata.create_all(engine)
     _apply_lightweight_migrations()
+    _dedupe_feature_usage()
+    _apply_index_and_constraint_migrations()
 
 
 def _apply_lightweight_migrations() -> None:
@@ -68,6 +70,64 @@ def _apply_lightweight_migrations() -> None:
             "ALTER TABLE user ADD COLUMN subscription_tier VARCHAR DEFAULT 'free'",
             "ALTER TABLE user ADD COLUMN subscription_expires_at DATETIME",
             "ALTER TABLE user ADD COLUMN country VARCHAR DEFAULT 'EG'",
+        ]
+
+    with engine.begin() as conn:
+        for sql in statements:
+            try:
+                conn.execute(text(sql))
+            except Exception:
+                pass
+
+
+def _dedupe_feature_usage() -> None:
+    """Merge any (user_id, feature_key, period_key) duplicates created by
+    the pre-fix read-then-write race, summing their counts into one row,
+    before the unique constraint migration below can be applied."""
+    from models import FeatureUsage
+
+    with Session(engine) as session:
+        rows = session.exec(select(FeatureUsage)).all()
+        groups: dict[tuple, list] = {}
+        for row in rows:
+            key = (row.user_id, row.feature_key, row.period_key)
+            groups.setdefault(key, []).append(row)
+
+        changed = False
+        for group_rows in groups.values():
+            if len(group_rows) <= 1:
+                continue
+            group_rows.sort(key=lambda r: r.usage_id or 0)
+            survivor = group_rows[-1]
+            survivor.count = sum(int(r.count or 0) for r in group_rows)
+            session.add(survivor)
+            for extra in group_rows[:-1]:
+                session.delete(extra)
+            changed = True
+
+        if changed:
+            session.commit()
+
+
+def _apply_index_and_constraint_migrations() -> None:
+    """Add the composite index / unique constraint for existing databases
+    that were created before these were added to the models (safe no-op if
+    already present)."""
+    from sqlalchemy import text
+
+    if IS_SQLITE:
+        statements = [
+            "CREATE INDEX IF NOT EXISTS ix_scan_history_user_id_scan_date "
+            "ON scanhistory (user_id, scan_date)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_feature_usage_period "
+            "ON featureusage (user_id, feature_key, period_key)",
+        ]
+    else:
+        statements = [
+            "CREATE INDEX IF NOT EXISTS ix_scan_history_user_id_scan_date "
+            "ON scanhistory (user_id, scan_date)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_feature_usage_period "
+            "ON featureusage (user_id, feature_key, period_key)",
         ]
 
     with engine.begin() as conn:

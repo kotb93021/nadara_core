@@ -1,6 +1,6 @@
 from datetime import date, datetime
 from typing import Optional, List
-from sqlalchemy import Column, JSON
+from sqlalchemy import Column, Index, JSON, UniqueConstraint
 from sqlmodel import SQLModel, Field, Relationship
 
 
@@ -91,6 +91,13 @@ class MenstrualCycle(SQLModel, table=True):
 # 5. جدول سجل الفحص بالـ AI (SCAN_HISTORY) - علاقة 1 لـ كتير
 # ==========================================
 class ScanHistory(SQLModel, table=True):
+    __table_args__ = (
+        # Every history/list query filters by user_id then orders by
+        # scan_date — a composite index matches that access pattern
+        # directly instead of relying on the single-column user_id index.
+        Index("ix_scan_history_user_id_scan_date", "user_id", "scan_date"),
+    )
+
     scan_id: Optional[int] = Field(default=None, primary_key=True)
     user_id: int = Field(foreign_key="user.user_id", index=True)
     # product_id اتسابت Optional عن قصد: لو الـ AI صور منتج مش موجود في
@@ -116,6 +123,16 @@ class ScanHistory(SQLModel, table=True):
 # 6. عدّادات استخدام المزايا (FEATURE_USAGE)
 # ==========================================
 class FeatureUsage(SQLModel, table=True):
+    __table_args__ = (
+        # Closes a read-then-write race: without this, two concurrent
+        # requests in the same period can both see "no row yet" and both
+        # INSERT, silently splitting the count across two rows and letting
+        # usage exceed the tier's daily/monthly/lifetime limit.
+        UniqueConstraint(
+            "user_id", "feature_key", "period_key", name="uq_feature_usage_period"
+        ),
+    )
+
     usage_id: Optional[int] = Field(default=None, primary_key=True)
     user_id: int = Field(foreign_key="user.user_id", index=True)
     feature_key: str = Field(index=True)  # ai_chat | face_scan | ...

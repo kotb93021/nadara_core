@@ -8,6 +8,9 @@ from typing import Any, Optional
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, EmailStr
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 from sqlmodel import Session, or_, select
 
 from ai_service import (
@@ -70,7 +73,20 @@ async def lifespan(app: FastAPI):
     yield
 
 
+def _client_ip_key(request: Request) -> str:
+    """Railway sits behind a proxy — trust X-Forwarded-For's first hop for
+    per-IP rate limiting, falling back to the raw peer address."""
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return get_remote_address(request)
+
+
+limiter = Limiter(key_func=_client_ip_key)
+
 app = FastAPI(title="Nadara Core | صيدلي البشرة الذكي", lifespan=lifespan)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # 1. طلب التسجيل (إضافة حقل الباسورد الحقيقي)
 class RegisterRequest(BaseModel):
@@ -163,7 +179,12 @@ class LoginResponse(BaseModel):
 
 
 @app.post("/login", response_model=LoginResponse)
-def login(payload: LoginRequest, session: Session = Depends(get_session)):
+@limiter.limit("10/minute")
+def login(
+    request: Request,
+    payload: LoginRequest,
+    session: Session = Depends(get_session),
+):
     user = session.exec(select(User).where(User.email == payload.email)).first()
     if not user or not verify_password(payload.password, user.hashed_password):
         raise HTTPException(
@@ -392,7 +413,11 @@ class ProductResponse(BaseModel):
 
 
 @app.post("/products", response_model=ProductResponse, status_code=status.HTTP_201_CREATED)
-def create_product(payload: ProductCreateRequest, session: Session = Depends(get_session)):
+def create_product(
+    payload: ProductCreateRequest,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
     if payload.barcode:
         existing_product = session.exec(
             select(Product).where(Product.barcode == payload.barcode)
@@ -1127,7 +1152,9 @@ def generate_routine(
 
 
 @app.post("/chat", response_model=ChatResponse)
+@limiter.limit("20/minute")
 def chat(
+    request: Request,
     payload: ChatRequest,
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
@@ -1319,7 +1346,12 @@ class ConflictCheckResponse(BaseModel):
 @app.post("/api/v1/conflicts/check", response_model=ConflictCheckResponse)
 def check_ingredient_conflicts(
     payload: ConflictCheckRequest,
-    user: User = require_tier("vip", feature="ingredient_conflict"),
+    user: User = require_tier(
+        "vip",
+        feature="ingredient_conflict",
+        daily_limit=100,
+        consume=True,
+    ),
     session: Session = Depends(get_session),
 ):
     user_id = user.user_id or 0
@@ -1421,6 +1453,23 @@ def _activate_user_subscription(
     return user
 
 
+def _get_order_by_transaction_id(
+    session: Session, transaction_id: str
+) -> PaymentOrder | None:
+    """Look up ANY order (regardless of merchant_order_id) already marked
+    paid with this exact Paymob transaction id — closes the replay gap
+    where a captured valid webhook body could be resubmitted with a
+    different (same-amount) merchant_order_id to activate a second order."""
+    if not transaction_id:
+        return None
+    return session.exec(
+        select(PaymentOrder).where(
+            PaymentOrder.paymob_transaction_id == transaction_id,
+            PaymentOrder.status == "paid",
+        )
+    ).first()
+
+
 def _get_order_by_merchant_id(
     session: Session, merchant_order_id: str
 ) -> PaymentOrder | None:
@@ -1434,7 +1483,9 @@ def _get_order_by_merchant_id(
 
 
 @app.post("/api/v1/payments/create-checkout", response_model=CreateCheckoutResponse)
+@limiter.limit("10/minute")
 def create_checkout(
+    request: Request,
     payload: CreateCheckoutRequest,
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
@@ -1646,10 +1697,29 @@ async def paymob_callback(
     transaction_id = str(obj.get("id") or "")
 
     # Replay protection: same order already activated, or same transaction
-    # id already processed — do not touch the subscription again.
+    # id already processed on THIS order — do not touch the subscription
+    # again.
     if order.status == "paid" or (
         transaction_id and order.paymob_transaction_id == transaction_id
     ):
+        return {
+            "ok": True,
+            "activated": False,
+            "reason": "already_processed",
+        }
+
+    # Global replay protection: merchant_order_id is not part of Paymob's
+    # HMAC-signed payload, so a captured valid webhook (real amount + real
+    # signature) could otherwise be resubmitted with a different
+    # merchant_order_id pointing at another same-amount order. Reject if
+    # this transaction id has already paid out ANY order.
+    if transaction_id and _get_order_by_transaction_id(session, transaction_id):
+        logger.warning(
+            "Paymob webhook: transaction_id %s already used to activate a "
+            "different order — rejecting possible replay for %s",
+            transaction_id,
+            merchant_order_id,
+        )
         return {
             "ok": True,
             "activated": False,

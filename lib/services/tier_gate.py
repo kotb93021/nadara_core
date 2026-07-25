@@ -6,7 +6,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import Depends, HTTPException, status
-from sqlalchemy import func
+from sqlalchemy import func, update
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from database import get_session
@@ -18,28 +19,40 @@ FEATURE_LIMIT_CODE = "FEATURE_LIMIT_REACHED"
 
 TIER_RANK = {"free": 0, "standard": 1, "vip": 2, "luxury": 2}
 
+# "vip": {} intentionally still means unlimited for real usage — every
+# vip cap below is a generous safety-net (10-30x any plausible legitimate
+# daily use) that only kicks in for a compromised/shared/scripted account,
+# so it never contradicts the "VIP = unlimited" promise in practice while
+# still capping Gemini cost exposure per audit finding.
 # Per-feature policy by effective tier.
 FEATURE_POLICIES: dict[str, dict[str, dict[str, Any]]] = {
     "product_scan": {
         "free": {"lifetime_limit": 3},
         "standard": {},
-        "vip": {},
+        "vip": {"daily_limit": 100},
     },
     "ai_chat": {
         "free": {"forbidden": True, "required_tier": "standard"},
         "standard": {"daily_limit": 10},
-        "vip": {},
+        "vip": {"daily_limit": 300},
     },
     "face_scan": {
         "free": {"forbidden": True, "required_tier": "standard"},
         "standard": {"monthly_limit": 1},
-        "vip": {},
+        "vip": {"monthly_limit": 60},
     },
+    # NOTE: ingredient_conflict's real limit is enforced at its dedicated
+    # endpoint via require_tier(daily_limit=..., consume=True) below —
+    # this entry only drives the forbidden/tier check used elsewhere
+    # (can_access_feature), so no numeric limit is duplicated here.
     "ingredient_conflict": {
         "free": {"forbidden": True, "required_tier": "vip"},
         "standard": {"forbidden": True, "required_tier": "vip"},
         "vip": {},
     },
+    # smart_alternatives has no dedicated consume/limit call site (it's a
+    # soft toggle inside the product-scan response) — it's already bounded
+    # indirectly by product_scan's own per-tier limit above.
     "smart_alternatives": {
         "free": {"forbidden": True, "required_tier": "standard"},
         "standard": {},
@@ -50,12 +63,12 @@ FEATURE_POLICIES: dict[str, dict[str, dict[str, Any]]] = {
     "daily_tip": {
         "free": {"daily_limit": 5},
         "standard": {"daily_limit": 20},
-        "vip": {},
+        "vip": {"daily_limit": 100},
     },
     "routine_generate": {
         "free": {"daily_limit": 3},
         "standard": {"daily_limit": 15},
-        "vip": {},
+        "vip": {"daily_limit": 50},
     },
 }
 
@@ -141,26 +154,46 @@ def increment_usage(
     else:
         period_key = "lifetime"
 
-    row = session.exec(
-        select(FeatureUsage).where(
-            FeatureUsage.user_id == user_id,
-            FeatureUsage.feature_key == feature,
-            FeatureUsage.period_key == period_key,
-        )
-    ).first()
-    if row is None:
-        row = FeatureUsage(
-            user_id=user_id,
-            feature_key=feature,
-            period_key=period_key,
-            count=1,
-        )
-    else:
-        row.count = int(row.count or 0) + 1
-    session.add(row)
+    match = (
+        (FeatureUsage.user_id == user_id)
+        & (FeatureUsage.feature_key == feature)
+        & (FeatureUsage.period_key == period_key)
+    )
+
+    # Atomic `count = count + 1` at the SQL level — avoids the classic
+    # read-count-in-Python-then-write-it-back "lost update" race that a
+    # plain SELECT + `row.count += 1` + commit would have under concurrent
+    # requests for the same (user, feature, period).
+    result = session.execute(
+        update(FeatureUsage).where(match).values(count=FeatureUsage.count + 1)
+    )
     session.commit()
-    session.refresh(row)
-    return int(row.count)
+
+    if result.rowcount == 0:
+        # No row yet for this period — insert the first one. If another
+        # concurrent request inserts first, the unique index rejects ours;
+        # fall back to the atomic UPDATE above instead of double-counting.
+        try:
+            session.add(
+                FeatureUsage(
+                    user_id=user_id,
+                    feature_key=feature,
+                    period_key=period_key,
+                    count=1,
+                )
+            )
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            session.execute(
+                update(FeatureUsage)
+                .where(match)
+                .values(count=FeatureUsage.count + 1)
+            )
+            session.commit()
+
+    row = session.exec(select(FeatureUsage).where(match)).first()
+    return int(row.count) if row else 0
 
 
 def _product_scan_lifetime_count(session: Session, user_id: int) -> int:
