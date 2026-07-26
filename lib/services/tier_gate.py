@@ -27,7 +27,8 @@ TIER_RANK = {"free": 0, "standard": 1, "vip": 2, "luxury": 2}
 # Per-feature policy by effective tier.
 FEATURE_POLICIES: dict[str, dict[str, dict[str, Any]]] = {
     "product_scan": {
-        "free": {"lifetime_limit": 3},
+        # Free accounts get 3 camera scans per calendar month (UTC).
+        "free": {"monthly_limit": 3},
         "standard": {},
         "vip": {"daily_limit": 100},
     },
@@ -59,7 +60,7 @@ FEATURE_POLICIES: dict[str, dict[str, dict[str, Any]]] = {
         "vip": {},
     },
     # Free-tier core features stay wide open. The ONLY free-account numeric
-    # quota in the whole app is product_scan's lifetime 3-scan camera limit
+    # quota in the whole app is product_scan's monthly 3-scan camera limit
     # above — do not re-introduce daily caps on tip/basic-routine for free.
     "daily_tip": {
         "free": {},
@@ -214,6 +215,26 @@ def _product_scan_lifetime_count(session: Session, user_id: int) -> int:
     return int(result or 0)
 
 
+def _product_scan_monthly_count(session: Session, user_id: int) -> int:
+    """Count product scans created in the current UTC calendar month."""
+    now = _utcnow()
+    month_start = datetime(now.year, now.month, 1)
+    if now.month == 12:
+        next_month = datetime(now.year + 1, 1, 1)
+    else:
+        next_month = datetime(now.year, now.month + 1, 1)
+    result = session.exec(
+        select(func.count())
+        .select_from(ScanHistory)
+        .where(
+            ScanHistory.user_id == user_id,
+            ScanHistory.scan_date >= month_start,
+            ScanHistory.scan_date < next_month,
+        )
+    ).one()
+    return int(result or 0)
+
+
 def enforce_feature_access(
     session: Session,
     user: User,
@@ -299,23 +320,26 @@ def enforce_feature_access(
 
     monthly_limit = policy.get("monthly_limit")
     if monthly_limit is not None:
-        used = _get_usage_count(
-            session,
-            user_id=user.user_id or 0,
-            feature=feature,
-            period_key=_period_key_monthly(),
-        )
+        if feature == "product_scan":
+            used = _product_scan_monthly_count(session, user.user_id or 0)
+        else:
+            used = _get_usage_count(
+                session,
+                user_id=user.user_id or 0,
+                feature=feature,
+                period_key=_period_key_monthly(),
+            )
         if used >= int(monthly_limit):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=_locked_detail(
                     feature=feature,
-                    required_tier="vip",
+                    required_tier="standard",
                     code=FEATURE_LIMIT_CODE,
                     limit=int(monthly_limit),
                 ),
             )
-        if consume:
+        if consume and feature != "product_scan":
             increment_usage(
                 session,
                 user_id=user.user_id or 0,
