@@ -143,14 +143,31 @@ class IngredientAnalysisResult(BaseModel):
     )
 
 
-def extract_ingredients_from_image(image_bytes: bytes, mime_type: str) -> str:
-    """
-    استخراج قائمة مكونات INCI من صورة عبوة منتج تجميلي.
+class PackageOcrResult:
+    """Structured OCR of a cosmetic package photo (label only — no guessing)."""
 
-    Hallucination guardrail: النموذج ممنوع تماماً من تخمين أو اختراع أي
-    مكون غير مقروء فعلياً في الصورة. لو الصورة غير واضحة أو المكونات غير
-    مقروءة، لازم يرجع INGREDIENTS فاضية بدل تخمين أي حاجة — عشان مفيش
-    تحليل طبي غلط يُبنى على مكونات مش حقيقية.
+    __slots__ = ("product_name", "brand", "ingredients_text", "image_unclear")
+
+    def __init__(
+        self,
+        product_name: str = "",
+        brand: str = "",
+        ingredients_text: str = "",
+        image_unclear: bool = False,
+    ) -> None:
+        self.product_name = product_name
+        self.brand = brand
+        self.ingredients_text = ingredients_text
+        self.image_unclear = image_unclear
+
+
+def extract_package_from_image(image_bytes: bytes, mime_type: str) -> PackageOcrResult:
+    """
+    استخراج اسم المنتج/البراند وقائمة INCI المقروءة فعلياً من صورة العبوة.
+
+    Hallucination guardrail: ممنوع تخمين أو اختراع أي مكون غير مقروء في
+    الصورة. لو الواجهة فقط ظاهرة بدون قائمة مكونات، ترجع INGREDIENTS فاضية
+    مع اسم المنتج إن أمكن — والطبقة الأعلى تقدر تعمل lookup خارجي بعدين.
     """
     prompt = (
         "You are analyzing a photo of a cosmetic/skincare product package.\n"
@@ -166,9 +183,10 @@ def extract_ingredients_from_image(image_bytes: bytes, mime_type: str) -> str:
         "not confidently readable, you MUST leave INGREDIENTS empty. Do not try "
         "to be helpful by guessing — an empty answer is the correct answer.\n"
         "4) If only the front of the package is visible (no ingredients list "
-        "shown at all), leave INGREDIENTS empty even if you recognize the brand.\n"
-        "5) Set IMAGE_UNCLEAR to true if the photo is unreadable, blurry, poorly "
-        "lit, or the ingredients text is not visible/legible; otherwise false.\n\n"
+        "shown at all), leave INGREDIENTS empty even if you recognize the brand. "
+        "Still fill PRODUCT and BRAND from visible label text when legible.\n"
+        "5) Set IMAGE_UNCLEAR to true only if the photo is so bad that neither "
+        "the product name nor any ingredients text can be read; otherwise false.\n\n"
         "Return ONLY plain text in this exact format (no markdown):\n"
         "PRODUCT: <name or unknown>\n"
         "BRAND: <brand or unknown>\n"
@@ -187,21 +205,42 @@ def extract_ingredients_from_image(image_bytes: bytes, mime_type: str) -> str:
 
     raw = (response.text or "").strip()
     if not raw:
-        return ""
+        return PackageOcrResult(image_unclear=True)
 
+    product_name = ""
+    brand = ""
     ingredients_line = ""
     image_unclear = False
     for line in raw.splitlines():
         upper = line.upper()
-        if upper.startswith("INGREDIENTS:"):
+        if upper.startswith("PRODUCT:"):
+            product_name = line.split(":", 1)[1].strip()
+        elif upper.startswith("BRAND:"):
+            brand = line.split(":", 1)[1].strip()
+        elif upper.startswith("INGREDIENTS:"):
             ingredients_line = line.split(":", 1)[1].strip()
         elif upper.startswith("IMAGE_UNCLEAR:"):
             image_unclear = "true" in line.split(":", 1)[1].strip().lower()
 
     if image_unclear:
-        return ""
+        return PackageOcrResult(
+            product_name=product_name,
+            brand=brand,
+            ingredients_text="",
+            image_unclear=True,
+        )
 
-    return ingredients_line
+    return PackageOcrResult(
+        product_name=product_name,
+        brand=brand,
+        ingredients_text=ingredients_line,
+        image_unclear=False,
+    )
+
+
+def extract_ingredients_from_image(image_bytes: bytes, mime_type: str) -> str:
+    """Backward-compatible wrapper — returns INCI text only."""
+    return extract_package_from_image(image_bytes, mime_type).ingredients_text
 
 
 def analyze_ingredients(

@@ -21,10 +21,13 @@ from ai_service import (
     analyze_face_skin,
     analyze_ingredients,
     chat_with_assistant,
-    extract_ingredients_from_image,
+    extract_package_from_image,
     generate_daily_tip,
     generate_routine_from_owned_products,
     generate_skin_routine,
+)
+from lib.services.ingredient_lookup_service import (
+    resolve_ingredients_by_product_identity,
 )
 from database import create_db_and_tables, get_session
 from lib.services.conflict_checker_service import conflict_checker_service
@@ -513,6 +516,11 @@ class ScanAnalyzeResponse(BaseModel):
     recommended_alternatives: list[RecommendedAlternative] = []
     from_cache: bool = False
     ingredient_conflicts: list[IngredientConflictWarning] = []
+    # How ingredients were obtained: label | open_beauty_facts | web_search | local_catalog
+    ingredients_source: str = "label"
+    ingredients_source_label: str = ""
+    detected_product_name: str = ""
+    detected_brand: str = ""
 
 
 def _require_skin_profile(session: Session, user_id: int) -> SkinProfile:
@@ -649,6 +657,10 @@ def _build_scan_response(
     from_cache: bool,
     *,
     ingredient_conflicts: list[IngredientConflictWarning] | None = None,
+    ingredients_source: str = "label",
+    ingredients_source_label: str = "",
+    detected_product_name: str = "",
+    detected_brand: str = "",
 ) -> ScanAnalyzeResponse:
     alts = scan.recommended_alternatives if scan.recommended_alternatives else []
     parsed_alts: list[RecommendedAlternative] = []
@@ -668,6 +680,10 @@ def _build_scan_response(
         recommended_alternatives=parsed_alts,
         from_cache=from_cache,
         ingredient_conflicts=ingredient_conflicts or [],
+        ingredients_source=ingredients_source or "label",
+        ingredients_source_label=ingredients_source_label or "",
+        detected_product_name=detected_product_name or "",
+        detected_brand=detected_brand or "",
     )
 
 
@@ -687,6 +703,11 @@ async def analyze_scan(
     skin_profile = _require_skin_profile(session, user_id)
 
     resolved_ingredients = (ingredients_text or "").strip()
+    ingredients_source = "label"
+    ingredients_source_label = ""
+    detected_product_name = ""
+    detected_brand = ""
+
     if image is not None:
         image_bytes = await image.read()
         if not image_bytes:
@@ -699,8 +720,8 @@ async def analyze_scan(
         try:
             # Runs Gemini's blocking SDK call off the event loop so one slow
             # scan doesn't stall every other request being served.
-            resolved_ingredients = await asyncio.to_thread(
-                extract_ingredients_from_image,
+            ocr = await asyncio.to_thread(
+                extract_package_from_image,
                 image_bytes,
                 mime_type,
             )
@@ -710,10 +731,47 @@ async def analyze_scan(
                 detail=f"فشل قراءة المكونات من الصورة: {exc}",
             )
 
+        detected_product_name = (ocr.product_name or "").strip()
+        detected_brand = (ocr.brand or "").strip()
+        resolved_ingredients = (ocr.ingredients_text or "").strip()
+
+        # Front-of-pack only (name/brand visible, no INCI): look up real
+        # published ingredients — never invent a formula from brand knowledge.
+        if not resolved_ingredients and not ocr.image_unclear:
+            # Do not pass the SQLAlchemy Session across threads.
+            lookup = await asyncio.to_thread(
+                resolve_ingredients_by_product_identity,
+                detected_product_name,
+                detected_brand,
+            )
+            if lookup is not None and lookup.ingredients_text.strip():
+                resolved_ingredients = lookup.ingredients_text.strip()
+                ingredients_source = lookup.source or "web_search"
+                ingredients_source_label = lookup.source_label or lookup.source
+                if lookup.product_name:
+                    detected_product_name = lookup.product_name
+                if lookup.brand:
+                    detected_brand = lookup.brand
+                # Keep product identity in the analyzed text so verdicts
+                # and history labels stay meaningful.
+                header_bits = []
+                if detected_product_name:
+                    header_bits.append(f"PRODUCT: {detected_product_name}")
+                if detected_brand:
+                    header_bits.append(f"BRAND: {detected_brand}")
+                if header_bits:
+                    resolved_ingredients = (
+                        "\n".join(header_bits)
+                        + f"\nINGREDIENTS: {resolved_ingredients}"
+                    )
+
     if not resolved_ingredients:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="تعذر قراءة قائمة المكونات من الصورة. حاولي تصويرها بوضوح أكبر.",
+            detail=(
+                "تعذر إيجاد قائمة المكونات لهذا المنتج. "
+                "جرّبي تصوير ظهر العبوة (قائمة المكونات / INCI) بوضوح أكبر."
+            ),
         )
 
     skin_type = skin_profile.skin_type.strip().lower()
@@ -767,6 +825,10 @@ async def analyze_scan(
             scan,
             from_cache=True,
             ingredient_conflicts=conflicts,
+            ingredients_source=ingredients_source,
+            ingredients_source_label=ingredients_source_label,
+            detected_product_name=detected_product_name,
+            detected_brand=detected_brand,
         )
 
     try:
@@ -809,6 +871,10 @@ async def analyze_scan(
         scan,
         from_cache=False,
         ingredient_conflicts=conflicts,
+        ingredients_source=ingredients_source,
+        ingredients_source_label=ingredients_source_label,
+        detected_product_name=detected_product_name,
+        detected_brand=detected_brand,
     )
 
 
@@ -816,6 +882,11 @@ def _scan_product_label(ingredients_text: str) -> str:
     text = (ingredients_text or "").strip()
     if not text:
         return "Product"
+    for line in text.splitlines():
+        if line.upper().startswith("PRODUCT:"):
+            label = line.split(":", 1)[1].strip()
+            if label:
+                return label[:52] if len(label) <= 52 else f"{label[:49]}..."
     first_line = text.split("\n", maxsplit=1)[0]
     label = first_line.split(",", maxsplit=1)[0].strip()
     if len(label) > 52:
