@@ -180,6 +180,8 @@ class LoginRequest(BaseModel):
 class LoginResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
+    full_name: str = ""
+    user_id: int | None = None
 
 
 @app.post("/login", response_model=LoginResponse)
@@ -197,7 +199,11 @@ def login(
         )
 
     access_token = create_access_token(user.user_id)
-    return LoginResponse(access_token=access_token)
+    return LoginResponse(
+        access_token=access_token,
+        full_name=user.full_name or "",
+        user_id=user.user_id,
+    )
 
 
 class CountryUpdateRequest(BaseModel):
