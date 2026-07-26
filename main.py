@@ -240,10 +240,27 @@ def update_my_country(
     return CountryUpdateResponse(country=user.country)
 
 
+def _age_range_from_birth_date(birth: date) -> str:
+    today = date.today()
+    age = today.year - birth.year - (
+        (today.month, today.day) < (birth.month, birth.day)
+    )
+    if age < 18:
+        return "under_18"
+    if age <= 24:
+        return "18_24"
+    if age <= 34:
+        return "25_34"
+    if age <= 44:
+        return "35_44"
+    return "45_plus"
+
+
 class ProfileCreate(BaseModel):
     skin_type: str
     sensitivity_level: str
     age_range: str = ""
+    birth_date: date | None = None
     cycle_length: int = 28
     period_length: int = 5
     cycle_start_date: date
@@ -253,6 +270,7 @@ class ProfileResponse(BaseModel):
     skin_type: str
     sensitivity_level: str
     age_range: str = ""
+    birth_date: date | None = None
     cycle_length: int
     period_length: int
     cycle_start_date: date
@@ -275,11 +293,13 @@ def _get_latest_cycle(session: Session, user_id: int) -> MenstrualCycle | None:
 def _build_profile_response(
     skin_profile: SkinProfile,
     cycle: MenstrualCycle,
+    birth_date: date | None = None,
 ) -> ProfileResponse:
     return ProfileResponse(
         skin_type=skin_profile.skin_type,
         sensitivity_level=skin_profile.sensitivity_level,
         age_range=skin_profile.age_range or "",
+        birth_date=birth_date,
         cycle_length=cycle.cycle_length,
         period_length=cycle.period_length,
         cycle_start_date=cycle.cycle_start_date,
@@ -293,6 +313,21 @@ def save_profile(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
 ):
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+
+    resolved_age_range = payload.age_range.strip()
+    if payload.birth_date is not None:
+        if payload.birth_date > date.today():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="تاريخ الميلاد غير صالح.",
+            )
+        user.birth_date = payload.birth_date
+        resolved_age_range = _age_range_from_birth_date(payload.birth_date)
+        session.add(user)
+
     skin_profile = session.exec(
         select(SkinProfile).where(SkinProfile.user_id == user_id)
     ).first()
@@ -300,13 +335,13 @@ def save_profile(
     if skin_profile:
         skin_profile.skin_type = payload.skin_type
         skin_profile.sensitivity_level = payload.sensitivity_level
-        skin_profile.age_range = payload.age_range.strip()
+        skin_profile.age_range = resolved_age_range
     else:
         skin_profile = SkinProfile(
             user_id=user_id,
             skin_type=payload.skin_type,
             sensitivity_level=payload.sensitivity_level,
-            age_range=payload.age_range.strip(),
+            age_range=resolved_age_range,
         )
         session.add(skin_profile)
 
@@ -328,10 +363,15 @@ def save_profile(
     session.commit()
     session.refresh(skin_profile)
     session.refresh(cycle)
+    session.refresh(user)
 
     return ProfileSaveResponse(
         message="تم حفظ ملف البشرة بنجاح",
-        profile=_build_profile_response(skin_profile, cycle),
+        profile=_build_profile_response(
+            skin_profile,
+            cycle,
+            birth_date=user.birth_date,
+        ),
     )
 
 
@@ -349,19 +389,27 @@ def get_profile(
             detail="ملف البشرة غير موجود",
         )
 
+    user = session.get(User, user_id)
+    birth = getattr(user, "birth_date", None) if user is not None else None
+
     latest_cycle = _get_latest_cycle(session, user_id)
     if latest_cycle is None:
         return ProfileResponse(
             skin_type=skin_profile.skin_type,
             sensitivity_level=skin_profile.sensitivity_level,
             age_range=skin_profile.age_range or "",
+            birth_date=birth,
             cycle_length=28,
             period_length=5,
             cycle_start_date=date.today(),
             current_phase="normal",
         )
 
-    return _build_profile_response(skin_profile, latest_cycle)
+    return _build_profile_response(
+        skin_profile,
+        latest_cycle,
+        birth_date=birth,
+    )
 
 
 class PeriodLogRequest(BaseModel):
