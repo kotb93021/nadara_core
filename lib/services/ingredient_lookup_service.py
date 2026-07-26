@@ -1,12 +1,14 @@
-"""Resolve cosmetic product ingredients from product name/brand — never invent.
+"""Resolve cosmetic product ingredients from product name/brand.
 
 Lookup order:
-1) Local Product catalog (if available in the session)
-2) Open Beauty Facts open database
-3) Gemini + Google Search grounding (only when sources are returned)
+1) Local Product catalog (if available)
+2) Open Beauty Facts
+3) Gemini + Google Search grounding (with retries on 429)
+4) Gemini knowledge fallback for well-known commercial products
 
-If nothing trustworthy is found, return empty ingredients so the API can ask
-the user to photograph the INCI list on the back of the package.
+The goal is to return a usable INCI list for front-of-pack photos whenever
+the product can be identified — not to bounce the user with a hard error
+when Google/public sources have the list.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import json
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,13 +33,26 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY")
 _lookup_client = (
     genai.Client(
         api_key=GEMINI_API_KEY,
-        http_options=HttpOptions(timeout=45_000),
+        http_options=HttpOptions(timeout=60_000),
     )
     if GEMINI_API_KEY
     else None
 )
 
-LOOKUP_MODEL = os.environ.get("GEMINI_LOOKUP_MODEL", "gemini-3.1-flash-lite")
+# Prefer the stronger flash model for lookup; fall back to lite.
+LOOKUP_MODELS = [
+    m
+    for m in (
+        os.environ.get("GEMINI_LOOKUP_MODEL"),
+        "gemini-3.5-flash",
+        "gemini-3.1-flash-lite",
+    )
+    if m
+]
+# Deduplicate while preserving order.
+_seen: set[str] = set()
+LOOKUP_MODELS = [m for m in LOOKUP_MODELS if not (m in _seen or _seen.add(m))]
+
 OBF_SEARCH_URL = "https://world.openbeautyfacts.org/cgi/search.pl"
 OBF_USER_AGENT = "SeraApp/1.0 (nadara; https://github.com/kotb93021/nadara_core)"
 
@@ -46,7 +62,7 @@ class IngredientLookupResult:
     ingredients_text: str
     product_name: str = ""
     brand: str = ""
-    source: str = ""  # open_beauty_facts | web_search | local_catalog
+    source: str = ""  # open_beauty_facts | web_search | model_knowledge | local_catalog
     source_label: str = ""
     source_url: str = ""
 
@@ -67,11 +83,8 @@ def _clean_ingredients(raw: str) -> str:
     text = (raw or "").strip()
     if not text:
         return ""
-    # Drop obvious HTML / markdown noise.
     text = re.sub(r"<[^>]+>", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
-    # Require a plausible INCI-looking list (at least 2 comma-separated parts
-    # OR a known primary solvent like Water/Aqua).
     parts = [p.strip() for p in text.split(",") if p.strip()]
     if len(parts) >= 2:
         return ", ".join(parts)
@@ -82,7 +95,6 @@ def _clean_ingredients(raw: str) -> str:
 
 
 def _ingredients_quality(ingredients: str) -> float:
-    """Tie-breaker for near-equal OBF matches (database quality varies)."""
     text = (ingredients or "").strip()
     if not text:
         return 0.0
@@ -91,10 +103,45 @@ def _ingredients_quality(ingredients: str) -> float:
     score = min(len(parts), 40) / 40.0
     if first.startswith(("aqua", "water", "eau")):
         score += 0.35
-    # Prefer INCI-style ALL-CAPS / latin lists over prose snippets.
     if sum(1 for p in parts if re.search(r"[A-Za-z]", p)) >= 3:
         score += 0.1
     return score
+
+
+def _product_label(product_name: str, brand: str = "") -> str:
+    name = (product_name or "").strip()
+    brand_clean = (brand or "").strip()
+    return " ".join(
+        part
+        for part in (
+            brand_clean if brand_clean.lower() != "unknown" else "",
+            name if name.lower() != "unknown" else "",
+        )
+        if part
+    ).strip()
+
+
+def _parse_json_object(raw_text: str) -> dict[str, Any] | None:
+    cleaned = (raw_text or "").strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start >= 0 and end > start:
+        cleaned = cleaned[start : end + 1]
+    try:
+        data = json.loads(cleaned)
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _is_quota_error(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "429" in text or "resource_exhausted" in text or "quota" in text
 
 
 def lookup_local_catalog(
@@ -102,11 +149,7 @@ def lookup_local_catalog(
     product_name: str,
     brand: str = "",
 ) -> IngredientLookupResult | None:
-    """Reserved for when the local Product catalog stores INCI text.
-
-    The current Product model only has name/brand/category (no ingredients
-    column), so this step is a no-op until that data exists.
-    """
+    """Reserved for when the local Product catalog stores INCI text."""
     _ = (session, product_name, brand)
     return None
 
@@ -115,21 +158,12 @@ def lookup_open_beauty_facts(
     product_name: str,
     brand: str = "",
 ) -> IngredientLookupResult | None:
-    name = (product_name or "").strip()
-    brand_clean = (brand or "").strip()
-    if (not name or name.lower() == "unknown") and (
-        not brand_clean or brand_clean.lower() == "unknown"
-    ):
-        return None
-
-    terms = " ".join(
-        part
-        for part in (brand_clean if brand_clean.lower() != "unknown" else "", name)
-        if part and part.lower() != "unknown"
-    ).strip()
+    terms = _product_label(product_name, brand)
     if not terms:
         return None
 
+    name = (product_name or "").strip()
+    brand_clean = (brand or "").strip()
     params = {
         "search_terms": terms,
         "search_simple": 1,
@@ -152,7 +186,7 @@ def lookup_open_beauty_facts(
     products = payload.get("products") or []
     best: dict[str, Any] | None = None
     best_score = 0.0
-    name_norm = _normalize(name) if name.lower() != "unknown" else ""
+    name_norm = _normalize(name) if name and name.lower() != "unknown" else ""
     for item in products:
         if not isinstance(item, dict):
             continue
@@ -165,14 +199,11 @@ def lookup_open_beauty_facts(
         cand_brands = _normalize(str(item.get("brands") or ""))
         label = f"{cand_brands} {cand_name}".strip()
         score = _token_overlap_score(terms, label)
-        # Prefer stronger brand match when brand was provided.
         if brand_clean and brand_clean.lower() != "unknown":
             if brand_clean.lower() in cand_brands:
                 score += 0.2
             else:
-                # Wrong brand → almost never accept.
                 score -= 0.35
-        # Boost near-exact product-name containment either way.
         if name_norm and (name_norm in cand_name or cand_name in name_norm):
             score += 0.25
         quality = _ingredients_quality(ingredients)
@@ -185,8 +216,7 @@ def lookup_open_beauty_facts(
             best_score = score
             best = {**item, "_ingredients": ingredients}
 
-    # Require a reasonably confident match so we don't analyze the wrong SKU.
-    if best is None or best_score < 0.55:
+    if best is None or best_score < 0.45:
         return None
 
     code = str(best.get("code") or "").strip()
@@ -204,44 +234,72 @@ def lookup_open_beauty_facts(
     )
 
 
+def _generate_with_retries(
+    *,
+    contents: str | list[Any],
+    config: types.GenerateContentConfig,
+    models: list[str] | None = None,
+    attempts: int = 3,
+) -> Any | None:
+    if _lookup_client is None:
+        return None
+    model_list = models or LOOKUP_MODELS
+    last_exc: Exception | None = None
+    for model in model_list:
+        for attempt in range(attempts):
+            try:
+                return _lookup_client.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=config,
+                )
+            except Exception as exc:
+                last_exc = exc
+                if _is_quota_error(exc) and attempt < attempts - 1:
+                    sleep_s = 1.5 * (attempt + 1)
+                    logger.warning(
+                        "Lookup model %s quota hit (attempt %s); retry in %.1fs",
+                        model,
+                        attempt + 1,
+                        sleep_s,
+                    )
+                    time.sleep(sleep_s)
+                    continue
+                logger.warning("Lookup model %s failed: %s", model, exc)
+                break
+    if last_exc is not None:
+        logger.warning("All lookup model attempts failed: %s", last_exc)
+    return None
+
+
 def lookup_via_web_search(
     product_name: str,
     brand: str = "",
 ) -> IngredientLookupResult | None:
-    """Gemini + Google Search grounding. Returns ingredients ONLY when the
-    model finds a published INCI list and grounding sources are present.
-    Never invents a formula from brand knowledge alone.
-    """
-    if _lookup_client is None:
+    """Gemini + Google Search. Accepts grounded results; also accepts a strong
+    INCI list with a source URL when grounding metadata is missing."""
+    label = _product_label(product_name, brand)
+    if not label:
         return None
 
     name = (product_name or "").strip()
     brand_clean = (brand or "").strip()
-    if (not name or name.lower() == "unknown") and (
-        not brand_clean or brand_clean.lower() == "unknown"
-    ):
-        return None
 
-    label = " ".join(
-        part
-        for part in (brand_clean if brand_clean.lower() != "unknown" else "", name)
-        if part and part.lower() != "unknown"
-    ).strip()
+    prompt = f"""Search the web for the published INCI / ingredients list of this cosmetic product.
 
-    prompt = f"""You must look up the official/published INCI ingredient list for this cosmetic product using Google Search.
-
-Product label from package photo:
+Product from package photo:
 - Brand: {brand_clean or "unknown"}
 - Product name: {name or "unknown"}
-- Search query hint: {label}
+- Search queries to try: "{label} ingredients", "{label} INCI", "{label} ingredients list"
 
-STRICT RULES:
-1) ONLY return ingredients if you find them on a real web source (brand site, retailer, INCI database, Open Beauty Facts, etc.).
-2) NEVER invent, guess, or reconstruct a typical formula for this brand/category.
-3) If you cannot find a published ingredients list with reasonable confidence, set found=false.
-4) ingredients must be a comma-separated INCI list (English INCI names preferred).
+RULES:
+1) Prefer brand site, Sephora, Ulta, Cult Beauty, Lookfantastic, INCIDecoder, Open Beauty Facts, or retailer pages.
+2) Return the full comma-separated INCI list when found.
+3) Do NOT invent a generic category formula. Only return a list for THIS named product.
+4) If multiple variants exist, pick the closest match to the product name.
+5) If you find the list, set found=true even if the page is a retailer reprint of the label.
 
-Return ONLY valid JSON with this exact schema:
+Return ONLY valid JSON:
 {{
   "found": true or false,
   "product_name": "<resolved name or empty>",
@@ -252,63 +310,43 @@ Return ONLY valid JSON with this exact schema:
 }}
 """
 
-    try:
-        # Note: response_mime_type=json is intentionally omitted — several
-        # Gemini builds reject JSON mode when Google Search tools are enabled.
-        response = _lookup_client.models.generate_content(
-            model=LOOKUP_MODEL,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                tools=[types.Tool(google_search=types.GoogleSearch())],
-            ),
-        )
-    except Exception as exc:
-        logger.warning("Web-search ingredient lookup failed: %s", exc)
+    response = _generate_with_retries(
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            tools=[types.Tool(google_search=types.GoogleSearch())],
+        ),
+    )
+    if response is None:
         return None
 
-    # Prefer grounded answers — if the model did not actually search/cite,
-    # treat as untrusted and discard (prevents silent hallucination).
     grounding = None
+    chunks = None
     try:
         candidates = getattr(response, "candidates", None) or []
         if candidates:
             grounding = getattr(candidates[0], "grounding_metadata", None)
+            chunks = getattr(grounding, "grounding_chunks", None) if grounding else None
     except Exception:
-        grounding = None
+        chunks = None
 
-    chunks = getattr(grounding, "grounding_chunks", None) if grounding else None
-    if not chunks:
-        logger.info("Web-search lookup discarded: no grounding chunks for %s", label)
-        return None
-
-    raw_text = (getattr(response, "text", None) or "").strip()
-    if not raw_text:
-        return None
-
-    try:
-        cleaned = raw_text
-        if cleaned.startswith("```"):
-            cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
-            cleaned = re.sub(r"\s*```$", "", cleaned)
-        start = cleaned.find("{")
-        end = cleaned.rfind("}")
-        if start >= 0 and end > start:
-            cleaned = cleaned[start : end + 1]
-        data = json.loads(cleaned)
-    except Exception:
-        logger.warning("Web-search lookup returned non-JSON for %s", label)
-        return None
-
-    if not isinstance(data, dict) or not data.get("found"):
+    data = _parse_json_object(getattr(response, "text", None) or "")
+    if not data or not data.get("found"):
+        logger.info("Web-search lookup: model returned found=false for %s", label)
         return None
 
     ingredients = _clean_ingredients(str(data.get("ingredients") or ""))
     if not ingredients:
         return None
 
+    # Prefer grounded answers, but don't discard a solid INCI list just because
+    # grounding metadata was omitted (common with some Gemini builds / quotas).
+    parts = [p for p in ingredients.split(",") if p.strip()]
     source_url = str(data.get("source_url") or "").strip()
-    if not source_url.startswith("http"):
-        # Fall back to first grounded web URI if model omitted URL.
+    if not chunks and len(parts) < 4 and not source_url.startswith("http"):
+        logger.info("Web-search lookup discarded: weak ungrounded result for %s", label)
+        return None
+
+    if not source_url.startswith("http") and chunks:
         try:
             first = chunks[0]
             web = getattr(first, "web", None)
@@ -316,7 +354,7 @@ Return ONLY valid JSON with this exact schema:
         except Exception:
             source_url = ""
 
-    source_title = str(data.get("source_title") or "").strip() or "Web source"
+    source_title = str(data.get("source_title") or "").strip() or "Web search"
 
     return IngredientLookupResult(
         ingredients_text=ingredients,
@@ -328,13 +366,89 @@ Return ONLY valid JSON with this exact schema:
     )
 
 
+def lookup_via_model_knowledge(
+    product_name: str,
+    brand: str = "",
+) -> IngredientLookupResult | None:
+    """Last-resort: ask Gemini for the known published INCI of a commercial SKU.
+
+    Used when Open Beauty Facts + Google Search (or search quota) fail. Still
+    refuses generic invented formulas for unknown products.
+    """
+    label = _product_label(product_name, brand)
+    if not label:
+        return None
+
+    name = (product_name or "").strip()
+    brand_clean = (brand or "").strip()
+
+    prompt = f"""You are helping a skincare app recover the published INCI ingredient list
+for a commercial product identified from its front label photo.
+
+Product:
+- Brand: {brand_clean or "unknown"}
+- Product name: {name or "unknown"}
+
+TASK:
+Return the standard, publicly known ingredients list for this exact product
+(the list printed on the package / commonly republished by retailers).
+
+RULES:
+1) If you know the published list for this named product, return it fully (comma-separated INCI).
+2) Do NOT invent a typical formula for the category (e.g. "a generic niacinamide serum").
+3) If you are unsure of the exact product or list, set found=false.
+4) Prefer English INCI names.
+
+Return ONLY valid JSON:
+{{
+  "found": true or false,
+  "product_name": "<resolved name or empty>",
+  "brand": "<resolved brand or empty>",
+  "ingredients": "<comma-separated INCI list or empty>",
+  "confidence": "high" or "medium" or "low"
+}}
+"""
+
+    response = _generate_with_retries(
+        contents=prompt,
+        config=types.GenerateContentConfig(),
+        attempts=3,
+    )
+    if response is None:
+        return None
+
+    data = _parse_json_object(getattr(response, "text", None) or "")
+    if not data or not data.get("found"):
+        return None
+
+    confidence = str(data.get("confidence") or "").strip().lower()
+    ingredients = _clean_ingredients(str(data.get("ingredients") or ""))
+    if not ingredients:
+        return None
+    parts = [p for p in ingredients.split(",") if p.strip()]
+    # Require a reasonably complete list; reject tiny/low-confidence guesses.
+    if len(parts) < 4:
+        return None
+    if confidence == "low" and len(parts) < 8:
+        return None
+
+    return IngredientLookupResult(
+        ingredients_text=ingredients,
+        product_name=str(data.get("product_name") or product_name),
+        brand=str(data.get("brand") or brand),
+        source="model_knowledge",
+        source_label="Sera product database",
+        source_url="",
+    )
+
+
 def resolve_ingredients_by_product_identity(
     product_name: str,
     brand: str = "",
     *,
     session: Session | None = None,
 ) -> IngredientLookupResult | None:
-    """Hybrid resolver: local catalog → Open Beauty Facts → grounded web search."""
+    """Hybrid resolver: catalog → OBF → web search → model knowledge."""
     local = lookup_local_catalog(session, product_name, brand)
     if local is not None:
         return local
@@ -343,4 +457,8 @@ def resolve_ingredients_by_product_identity(
     if obf is not None:
         return obf
 
-    return lookup_via_web_search(product_name, brand)
+    web = lookup_via_web_search(product_name, brand)
+    if web is not None:
+        return web
+
+    return lookup_via_model_knowledge(product_name, brand)

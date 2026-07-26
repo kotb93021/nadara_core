@@ -735,9 +735,13 @@ async def analyze_scan(
         detected_brand = (ocr.brand or "").strip()
         resolved_ingredients = (ocr.ingredients_text or "").strip()
 
-        # Front-of-pack only (name/brand visible, no INCI): look up real
-        # published ingredients — never invent a formula from brand knowledge.
-        if not resolved_ingredients and not ocr.image_unclear:
+        # Front-of-pack (or unreadable INCI): resolve ingredients from the
+        # product identity via OBF / web search / model knowledge.
+        has_identity = any(
+            part and part.lower() != "unknown"
+            for part in (detected_product_name, detected_brand)
+        )
+        if not resolved_ingredients and has_identity:
             # Do not pass the SQLAlchemy Session across threads.
             lookup = await asyncio.to_thread(
                 resolve_ingredients_by_product_identity,
@@ -752,8 +756,6 @@ async def analyze_scan(
                     detected_product_name = lookup.product_name
                 if lookup.brand:
                     detected_brand = lookup.brand
-                # Keep product identity in the analyzed text so verdicts
-                # and history labels stay meaningful.
                 header_bits = []
                 if detected_product_name:
                     header_bits.append(f"PRODUCT: {detected_product_name}")
@@ -769,8 +771,8 @@ async def analyze_scan(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
-                "تعذر إيجاد قائمة المكونات لهذا المنتج. "
-                "جرّبي تصوير ظهر العبوة (قائمة المكونات / INCI) بوضوح أكبر."
+                "تعذر التعرف على المنتج أو قائمة مكوناته من الصورة. "
+                "جرّبي تصوير أوضح لاسم المنتج أو قائمة المكونات (INCI)."
             ),
         )
 
