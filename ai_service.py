@@ -664,6 +664,78 @@ class FaceSkinAnalysisResult(BaseModel):
     )
 
 
+class TreatmentCourseProduct(BaseModel):
+    product_name: str = Field(description="Specific commercial product name")
+    brand: str = Field(description="Brand name")
+    reason: str = Field(
+        description="Why this product fits the user's face concerns (1-2 sentences)"
+    )
+
+
+class TreatmentCourseRecommendation(BaseModel):
+    course_title: str = Field(description="Short encouraging course title")
+    focus: str = Field(description="Main skin focus for the 15-day course")
+    products: list[TreatmentCourseProduct] = Field(
+        description="Exactly 1 or 2 products — never more"
+    )
+
+
+def recommend_treatment_course(
+    *,
+    skin_type: str,
+    overall_score: int,
+    acne_score: int,
+    pigmentation_score: int,
+    radiance_score: int,
+    summary: str,
+    concerns: list[str],
+    language: str = "ar",
+    country_code: str = "",
+) -> dict:
+    """Suggest a focused 15-day treatment course with at most 2 products."""
+    lang = _normalize_language(language)
+    lang_label = _response_language_label(lang)
+    tone_block = _dialect_tone_block(lang, country_code)
+    concern_text = ", ".join(concerns) if concerns else "general skin support"
+
+    prompt = f"""You are "Sera", a careful skincare advisor creating a SHORT 15-day
+treatment course after a face scan scored below 8/10.
+
+User skin type: {skin_type}
+Scores: overall={overall_score}, acne={acne_score}, pigmentation={pigmentation_score}, radiance={radiance_score}
+Summary: {summary}
+Concerns: {concern_text}
+
+Respond in {lang_label} following this tone:
+{tone_block}
+
+RULES:
+1) Recommend EXACTLY 1 or 2 real, widely available skincare products (never more).
+2) Prefer focused actives matching the weakest scores (acne / pigmentation / radiance).
+3) Each product needs a clear reason tied to THIS face condition.
+4) Keep the course practical for 15 days — no long ingredient lectures.
+5) course_title and focus should feel encouraging, not clinical.
+
+Return JSON matching the schema.
+"""
+
+    response = client.models.generate_content(
+        model=MODEL_NAME,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=TreatmentCourseRecommendation,
+        ),
+    )
+    parsed = TreatmentCourseRecommendation.model_validate_json(
+        response.text or "{}"
+    )
+    data = parsed.model_dump()
+    products = list(data.get("products") or [])[:2]
+    data["products"] = products
+    return data
+
+
 def analyze_face_skin(
     image_bytes: bytes,
     mime_type: str,

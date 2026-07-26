@@ -25,6 +25,7 @@ from ai_service import (
     generate_daily_tip,
     generate_routine_from_owned_products,
     generate_skin_routine,
+    recommend_treatment_course,
 )
 from lib.services.ingredient_lookup_service import (
     resolve_ingredients_by_product_identity,
@@ -1433,6 +1434,88 @@ def face_scan_history(
         )
         for row in rows
     ]
+
+
+class TreatmentCourseProductOut(BaseModel):
+    product_name: str
+    brand: str
+    reason: str
+
+
+class TreatmentCourseRecommendRequest(BaseModel):
+    overall_score: int
+    acne_score: int
+    pigmentation_score: int
+    radiance_score: int
+    summary: str = ""
+    concerns: list[str] = []
+    language: str = "ar"
+
+
+class TreatmentCourseRecommendResponse(BaseModel):
+    course_title: str
+    focus: str
+    products: list[TreatmentCourseProductOut]
+    duration_days: int = 15
+
+
+@app.post(
+    "/api/v1/treatment-course/recommend",
+    response_model=TreatmentCourseRecommendResponse,
+)
+async def treatment_course_recommend(
+    payload: TreatmentCourseRecommendRequest,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    """VIP-only: 1–2 product treatment course from a face-scan result."""
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+    enforce_feature_access(session, user, "treatment_course", consume=False)
+    skin_profile = _require_skin_profile(session, user_id)
+
+    try:
+        data = await asyncio.to_thread(
+            recommend_treatment_course,
+            skin_type=skin_profile.skin_type,
+            overall_score=payload.overall_score,
+            acne_score=payload.acne_score,
+            pigmentation_score=payload.pigmentation_score,
+            radiance_score=payload.radiance_score,
+            summary=payload.summary,
+            concerns=payload.concerns,
+            language=payload.language,
+            country_code=getattr(user, "country", None) or "EG",
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"فشل إنشاء الكورس العلاجي: {exc}",
+        )
+
+    products_raw = list(data.get("products") or [])[:2]
+    products = [
+        TreatmentCourseProductOut(
+            product_name=str(item.get("product_name") or ""),
+            brand=str(item.get("brand") or ""),
+            reason=str(item.get("reason") or ""),
+        )
+        for item in products_raw
+        if isinstance(item, dict) and str(item.get("product_name") or "").strip()
+    ]
+    if not products:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="تعذر اقتراح منتجات للكورس العلاجي.",
+        )
+
+    return TreatmentCourseRecommendResponse(
+        course_title=str(data.get("course_title") or "15-day glow course"),
+        focus=str(data.get("focus") or ""),
+        products=products,
+        duration_days=15,
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -42,6 +42,12 @@ FEATURE_POLICIES: dict[str, dict[str, dict[str, Any]]] = {
         "standard": {"monthly_limit": 1},
         "vip": {"monthly_limit": 60},
     },
+    # 15-day VIP treatment course suggested after a low face-scan score.
+    "treatment_course": {
+        "free": {"forbidden": True, "required_tier": "vip"},
+        "standard": {"forbidden": True, "required_tier": "vip"},
+        "vip": {},
+    },
     # NOTE: ingredient_conflict's real limit is enforced at its dedicated
     # endpoint via require_tier(daily_limit=..., consume=True) below —
     # this entry only drives the forbidden/tier check used elsewhere
