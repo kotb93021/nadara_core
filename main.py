@@ -1130,6 +1130,10 @@ def get_today_insight(
     temperature: Optional[float] = Query(default=None, description="درجة الحرارة بالمئوية"),
     humidity: Optional[float] = Query(default=None, description="نسبة الرطوبة"),
     uv_index: Optional[float] = Query(default=None, description="مؤشر الأشعة فوق البنفسجية"),
+    weather_condition: Optional[str] = Query(
+        default=None,
+        description="وصف حالة الجو (مثل Sunny/Humid/Hot)",
+    ),
 ):
     user = session.get(User, user_id)
     if user is None:
@@ -1146,6 +1150,7 @@ def get_today_insight(
 
     current_phase = latest_cycle.current_phase if latest_cycle else "normal"
     response_language = _normalize_language(language)
+    condition = (weather_condition or "").strip() or None
 
     try:
         tip = generate_daily_tip(
@@ -1156,6 +1161,7 @@ def get_today_insight(
             temperature=temperature,
             humidity=humidity,
             uv_index=uv_index,
+            weather_condition=condition,
         )
     except Exception as exc:
         raise HTTPException(

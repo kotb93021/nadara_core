@@ -332,6 +332,7 @@ def _build_weather_context(
     temperature: float | None = None,
     humidity: float | None = None,
     uv_index: float | None = None,
+    weather_condition: str | None = None,
 ) -> str:
     details: list[str] = []
     if temperature is not None:
@@ -340,11 +341,13 @@ def _build_weather_context(
         details.append(f"- Humidity: {humidity}%")
     if uv_index is not None:
         details.append(f"- UV index: {uv_index}")
+    if weather_condition and weather_condition.strip():
+        details.append(f"- Weather condition: {weather_condition.strip()}")
 
     if not details:
         return ""
 
-    return "Weather conditions today:\n" + "\n".join(details) + "\n"
+    return "Live weather for the user right now:\n" + "\n".join(details) + "\n"
 
 
 def generate_daily_tip(
@@ -356,6 +359,7 @@ def generate_daily_tip(
     temperature: float | None = None,
     humidity: float | None = None,
     uv_index: float | None = None,
+    weather_condition: str | None = None,
 ) -> str:
     """
     توليد نصيحة يومية مخصصة بناءً على نوع البشرة والمرحلة الهرمونية والطقس.
@@ -368,6 +372,7 @@ def generate_daily_tip(
         temperature: درجة الحرارة بالمئوية (اختياري).
         humidity: نسبة الرطوبة (اختياري).
         uv_index: مؤشر الأشعة فوق البنفسجية (اختياري).
+        weather_condition: وصف حالة الجو (اختياري، مثل Sunny/Humid/Hot).
 
     Returns:
         نصيحة بلغة التطبيق المختارة لا تتجاوز سطرين.
@@ -375,16 +380,27 @@ def generate_daily_tip(
     lang = _normalize_language(language)
     lang_label = _response_language_label(lang)
     tone_block = _dialect_tone_block(lang, country_code)
-    weather_context = _build_weather_context(temperature, humidity, uv_index)
+    weather_context = _build_weather_context(
+        temperature,
+        humidity,
+        uv_index,
+        weather_condition,
+    )
     weather_instructions = ""
     if weather_context:
         weather_instructions = """
-- Factor in today's weather when giving the tip.
-- If UV index is high (6+), strongly emphasize sunscreen and sun protection.
-- If humidity is low or the air is dry, focus on deep hydration and barrier repair.
-- If temperature is high, mention lightweight products and avoiding heavy occlusives.
-- If temperature is low or humidity is high, mention gentle cleansing and moisture balance.
-- Weave weather advice naturally into the tip without listing every data point separately."""
+- Weather data IS available: open with a warm, natural weather-aware beat that ties today's air/UV to skincare (then continue into phase + skin-type advice).
+- If UV index is high (6+), strongly emphasize sunscreen reapplication / shade / timing outdoor exposure.
+- If humidity is high (65%+), lean toward light gel/watery hydration and avoiding heavy creams that trap heat/sweat.
+- If humidity is low or the air is dry, focus on deeper hydration and barrier repair.
+- If temperature is high / condition is hot or sunny, mention lightweight textures and avoiding heavy occlusives.
+- If temperature is low / condition is cold, rainy, foggy, or stormy, mention gentle cleansing and moisture balance.
+- Weave weather advice naturally — do NOT dump raw numbers like "UV 8" or "humidity 70%" as a list.
+- Never invent weather that was not provided."""
+    else:
+        weather_instructions = """
+- No live weather was provided: give an excellent general daily tip from phase + skin type only.
+- Do NOT invent weather, UV, humidity, or temperature details."""
 
     prompt = f"""You are "Sera", a friendly dermatology pharmacist giving a personalized daily skin tip.
 
