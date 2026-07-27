@@ -569,6 +569,7 @@ class ScanAnalyzeResponse(BaseModel):
     harmful_ingredients: list[HarmfulIngredient]
     medical_verdict: str
     recommended_alternatives: list[RecommendedAlternative] = []
+    natural_tip: str = ""
     from_cache: bool = False
     ingredient_conflicts: list[IngredientConflictWarning] = []
     # How ingredients were obtained: label | open_beauty_facts | web_search | local_catalog
@@ -604,6 +605,7 @@ def _find_cached_scan(
         .where(ScanHistory.ingredients_hash == ingredients_hash)
         .where(ScanHistory.skin_type == skin_type)
         .where(ScanHistory.medical_verdict != "")
+        .where(ScanHistory.natural_tip != "")
         .order_by(ScanHistory.scan_date.desc())
     ).first()
 
@@ -629,6 +631,7 @@ def _save_scan_result(
         harmful_ingredients=analysis["harmful_ingredients"],
         medical_verdict=analysis["medical_verdict"],
         recommended_alternatives=analysis.get("recommended_alternatives") or [],
+        natural_tip=(analysis.get("natural_tip") or "").strip(),
     )
     session.add(scan)
     session.commit()
@@ -733,6 +736,7 @@ def _build_scan_response(
         harmful_ingredients=scan.harmful_ingredients,
         medical_verdict=scan.medical_verdict,
         recommended_alternatives=parsed_alts,
+        natural_tip=getattr(scan, "natural_tip", "") or "",
         from_cache=from_cache,
         ingredient_conflicts=ingredient_conflicts or [],
         ingredients_source=ingredients_source or "label",
@@ -866,6 +870,7 @@ async def analyze_scan(
                 "harmful_ingredients": cached_scan.harmful_ingredients,
                 "medical_verdict": cached_scan.medical_verdict,
                 "recommended_alternatives": cached_alts if allow_alternatives else [],
+                "natural_tip": getattr(cached_scan, "natural_tip", "") or "",
             },
         )
         conflicts: list[IngredientConflictWarning] = []
@@ -970,6 +975,7 @@ def _history_item_from_scan(scan: ScanHistory) -> "ScanHistoryItemResponse":
         harmful_ingredients=scan.harmful_ingredients,
         medical_verdict=scan.medical_verdict,
         recommended_alternatives=alts,
+        natural_tip=getattr(scan, "natural_tip", "") or "",
         scan_date=scan.scan_date,
     )
 
@@ -985,6 +991,7 @@ class ScanHistoryItemResponse(BaseModel):
     harmful_ingredients: list[HarmfulIngredient]
     medical_verdict: str
     recommended_alternatives: list[RecommendedAlternative] = []
+    natural_tip: str = ""
     scan_date: datetime
 
 

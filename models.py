@@ -112,6 +112,7 @@ class ScanHistory(SQLModel, table=True):
     harmful_ingredients: list = Field(default_factory=list, sa_column=Column(JSON))
     medical_verdict: str = Field(default="")
     recommended_alternatives: list = Field(default_factory=list, sa_column=Column(JSON))
+    natural_tip: str = Field(default="")
     scan_date: datetime = Field(default_factory=datetime.utcnow)
 
     # الربط العكسي

@@ -141,6 +141,14 @@ class IngredientAnalysisResult(BaseModel):
     recommended_alternatives: list[RecommendedAlternative] = Field(
         description="Exactly 3 alternative products: best_overall, best_value, best_budget"
     )
+    natural_tip: str = Field(
+        description=(
+            "Gentle natural/herbal tip naming one safe, easy-to-use plant or "
+            "natural ingredient suited to the user's skin type or the concern "
+            "found in this product; never suggest harsh/irritating DIY acids "
+            "or kitchen irritants"
+        )
+    )
 
 
 class PackageOcrResult:
@@ -259,7 +267,8 @@ def analyze_ingredients(
 
     Returns:
         dict يحتوي على: safety_score, skin_type_compatibility,
-        harmful_ingredients, medical_verdict
+        harmful_ingredients, medical_verdict, recommended_alternatives,
+        natural_tip
     """
     lang = _normalize_language(language)
     lang_label = _response_language_label(lang)
@@ -290,6 +299,12 @@ Instructions:
   2) best_value — balanced quality and price
   3) best_budget — economical but still skin-safe and effective
 - Each alternative needs realistic product_name, brand, and reason in {reason_lang} referencing her skin type and age range.
+- natural_tip MUST be written in {lang_label} (1-3 short sentences), following the same tone block above.
+  Suggest ONE gentle, safe, easy-to-use natural/herbal option that fits her skin type or the concern found in this product
+  (examples of SAFE ideas: aloe vera gel, green tea compress, chamomile infusion, diluted tea tree only if appropriate and clearly diluted, oatmeal, rose water, cucumber).
+  STRICT SAFETY — NEVER suggest harsh, burning, or irritating DIY ingredients such as lemon/lime juice, vinegar, baking soda,
+  garlic, undiluted essential oils, cinnamon, raw chili/pepper, hydrogen peroxide, or similar kitchen irritants.
+  Frame it as a gentle complementary tip, not a medical cure, and include a brief how-to-use note when helpful.
 - Return ONLY valid JSON matching the required schema. All field names must be in English."""
 
     response = client.models.generate_content(

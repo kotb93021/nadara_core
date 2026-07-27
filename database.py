@@ -57,6 +57,7 @@ def _apply_lightweight_migrations() -> None:
     statements = [
         "ALTER TABLE skinprofile ADD COLUMN IF NOT EXISTS age_range VARCHAR DEFAULT ''",
         "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS recommended_alternatives JSON",
+        "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS natural_tip VARCHAR DEFAULT ''",
         "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS is_premium BOOLEAN DEFAULT FALSE",
         "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS subscription_tier VARCHAR DEFAULT 'free'",
         "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS subscription_expires_at TIMESTAMP",
@@ -66,6 +67,7 @@ def _apply_lightweight_migrations() -> None:
         statements = [
             "ALTER TABLE skinprofile ADD COLUMN age_range VARCHAR DEFAULT ''",
             "ALTER TABLE scanhistory ADD COLUMN recommended_alternatives JSON",
+            "ALTER TABLE scanhistory ADD COLUMN natural_tip VARCHAR DEFAULT ''",
             "ALTER TABLE user ADD COLUMN is_premium BOOLEAN DEFAULT 0",
             "ALTER TABLE user ADD COLUMN subscription_tier VARCHAR DEFAULT 'free'",
             "ALTER TABLE user ADD COLUMN subscription_expires_at DATETIME",
