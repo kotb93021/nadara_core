@@ -82,7 +82,64 @@ def _normalize_country_code(country: str | None) -> str:
     return ""
 
 
-def _dialect_tone_block(language: str, country_code: str = "") -> str:
+# Placeholder token used ONLY for AI text that may be cached and reused
+# across different users (e.g. the product-scan verdict cache is shared by
+# ingredients+skin_type, not per-user). Prompts are told to write this exact
+# token wherever they'd naturally address the user by name; callers must
+# substitute it with the real requesting user's name before it's ever shown.
+NAME_PLACEHOLDER = "{{USER_NAME}}"
+
+
+def first_name(full_name: str | None) -> str:
+    """Extract a display-friendly first name from a stored full name."""
+    parts = (full_name or "").strip().split()
+    return parts[0] if parts else ""
+
+
+def _name_instruction(lang: str, country: str, user_name: str) -> str:
+    """Instruction telling the model to address the user by her real name
+    instead of generic terms of endearment. Works both for real names and
+    for the NAME_PLACEHOLDER token (shared-cache text)."""
+    name = (user_name or "").strip()
+    if not name:
+        return ""
+
+    placeholder_note = (
+        f'\n- "{name}" is a literal placeholder token — reproduce it exactly '
+        "character-for-character (including the curly braces), never "
+        "translate or alter it; it will be swapped for her real name before "
+        "she sees the text."
+        if name == NAME_PLACEHOLDER
+        else ""
+    )
+
+    if lang == "en":
+        return (
+            f'- Address her directly by her first name, "{name}", naturally '
+            "once or twice — never generic terms like \"dear\", \"girl\", or "
+            f'"babe".{placeholder_note}'
+        )
+
+    if country == "EG":
+        return (
+            f'- Address her directly by her first name, "{name}" (e.g. '
+            f'"يا {name}" or just her name inside the sentence), instead of '
+            'generic terms of endearment.\n'
+            '- NEVER use generic nicknames like "يا قمر", "يا جميلة", or '
+            f'"يا ستي" — her real name always replaces them.{placeholder_note}'
+        )
+
+    return (
+        f'- When addressing her directly, use her first name, "{name}", '
+        f"warmly instead of generic or impersonal phrasing.{placeholder_note}"
+    )
+
+
+def _dialect_tone_block(
+    language: str,
+    country_code: str = "",
+    user_name: str = "",
+) -> str:
     """Shared Sera tone/persona instructions used across chat, routine,
     daily tip, and scan analysis so her "voice" is consistent everywhere in
     the app. App language wins worldwide; dialect for Arabic depends on the
@@ -90,27 +147,33 @@ def _dialect_tone_block(language: str, country_code: str = "") -> str:
     Arabic.
     """
     lang = _normalize_language(language)
+    country = _normalize_country_code(country_code)
+    name_line = _name_instruction(lang, country, user_name)
+
     if lang == "en":
-        return (
+        base = (
             "- Write in warm, friendly Standard English, like a smart, "
             "caring skincare bestie."
         )
+        return f"{base}\n{name_line}" if name_line else base
 
-    country = _normalize_country_code(country_code)
     if country == "EG":
-        return (
+        base = (
             "- Write in a warm, friendly, modern Egyptian Arabic dialect "
             "(عامية مصرية راقية وودودة), like a smart, caring bestie who "
             "also thinks like a careful pharmacist.\n"
-            '- Use natural phrases where they fit, like: "يا قمر", '
-            '"يا جميلة", "بصي يا ستي", "خلي بالك", "بشرتك", "الروتين".\n'
+            '- Use natural phrases where they fit, like: "بصي", '
+            '"خلي بالك", "بشرتك", "الروتين".\n'
             "- Keep it elegant and kind — never vulgar or overly slangy."
         )
-    return (
+        return f"{base}\n{name_line}" if name_line else base
+
+    base = (
         "- Write in smooth, modern, polite Modern Standard Arabic "
         "(فصحى بيضاء مبسطة وأنيقة), warm and easy for non-experts to "
         "understand, without stiff classical phrasing."
     )
+    return f"{base}\n{name_line}" if name_line else base
 
 
 class HarmfulIngredient(BaseModel):
@@ -257,6 +320,7 @@ def analyze_ingredients(
     language: str = "ar",
     age_range: str = "",
     country_code: str = "",
+    user_name: str = "",
 ) -> dict:
     """
     تحليل كيميائي وطبي لمكونات منتج تجميلي باستخدام Gemini.
@@ -264,6 +328,8 @@ def analyze_ingredients(
     Args:
         ingredients_text: نص قائمة المكونات (INCI) كما تظهر على المنتج.
         skin_type: نوع بشرة المستخدمة (مثل: دهنية، جافة، مختلطة، حساسة).
+        user_name: اسم المستخدمة (أو NAME_PLACEHOLDER لو النتيجة هتتخزن في
+            كاش مشترك بين المستخدمات)، يُستخدم بدل الألقاب العامة.
 
     Returns:
         dict يحتوي على: safety_score, skin_type_compatibility,
@@ -274,7 +340,7 @@ def analyze_ingredients(
     lang_label = _response_language_label(lang)
     reason_lang = "English" if lang == "en" else "Arabic"
     age_context = age_range.strip() or "unknown"
-    tone_block = _dialect_tone_block(lang, country_code)
+    tone_block = _dialect_tone_block(lang, country_code, user_name=user_name)
 
     prompt = f"""You are an expert dermatology pharmacist analyzing cosmetic product ingredients, named Sera.
 
@@ -360,6 +426,7 @@ def generate_daily_tip(
     humidity: float | None = None,
     uv_index: float | None = None,
     weather_condition: str | None = None,
+    user_name: str = "",
 ) -> str:
     """
     توليد نصيحة يومية مخصصة بناءً على نوع البشرة والمرحلة الهرمونية والطقس.
@@ -373,13 +440,14 @@ def generate_daily_tip(
         humidity: نسبة الرطوبة (اختياري).
         uv_index: مؤشر الأشعة فوق البنفسجية (اختياري).
         weather_condition: وصف حالة الجو (اختياري، مثل Sunny/Humid/Hot).
+        user_name: اسم المستخدمة الأول لمخاطبتها به بدل الألقاب العامة.
 
     Returns:
         نصيحة بلغة التطبيق المختارة لا تتجاوز سطرين.
     """
     lang = _normalize_language(language)
     lang_label = _response_language_label(lang)
-    tone_block = _dialect_tone_block(lang, country_code)
+    tone_block = _dialect_tone_block(lang, country_code, user_name=user_name)
     weather_context = _build_weather_context(
         temperature,
         humidity,
@@ -448,6 +516,7 @@ def generate_skin_routine(
     skin_concern: str,
     language: str = "ar",
     country_code: str = "",
+    user_name: str = "",
 ) -> dict:
     """
     توليد روتين عناية كامل مخصص بناءً على نوع البشرة والمشكلة الحالية.
@@ -455,13 +524,14 @@ def generate_skin_routine(
     Args:
         skin_type: نوع بشرة المستخدمة (مثل: دهنية، جافة، مختلطة).
         skin_concern: المشكلة البشرية الحالية (مثل: حب شباب، تصبغات، جفاف).
+        user_name: اسم المستخدمة الأول لمخاطبتها به بدل الألقاب العامة.
 
     Returns:
         dict يحتوي على: morning_steps, night_steps, expert_advice
     """
     lang = _normalize_language(language)
     lang_label = _response_language_label(lang)
-    tone_block = _dialect_tone_block(lang, country_code)
+    tone_block = _dialect_tone_block(lang, country_code, user_name=user_name)
 
     prompt = f"""You are "Sera", an expert dermatology pharmacist creating a personalized skincare routine.
 
@@ -532,11 +602,12 @@ def generate_routine_from_owned_products(
     product_names: list[str],
     language: str = "ar",
     country_code: str = "",
+    user_name: str = "",
 ) -> dict:
     """Build AM/PM routine from products the user already owns."""
     lang = _normalize_language(language)
     lang_label = _response_language_label(lang)
-    tone_block = _dialect_tone_block(lang, country_code)
+    tone_block = _dialect_tone_block(lang, country_code, user_name=user_name)
     cleaned = [p.strip() for p in product_names if p and p.strip()]
     if not cleaned:
         raise ValueError("At least one product name is required.")
@@ -595,6 +666,7 @@ def _build_chat_system_instruction(
     language: str = "ar",
     app_context: str = "",
     country_code: str = "",
+    user_name: str = "",
 ) -> str:
     lang = _normalize_language(language)
     context_block = ""
@@ -646,7 +718,11 @@ def _build_chat_system_instruction(
 
     # App language wins worldwide. Dialect for Arabic depends on country
     # (shared with routine/daily-tip/scan prompts via _dialect_tone_block).
-    tone = "Tone & Persona:\n" + _dialect_tone_block(lang, country_code) + "\n"
+    tone = (
+        "Tone & Persona:\n"
+        + _dialect_tone_block(lang, country_code, user_name=user_name)
+        + "\n"
+    )
 
     return (
         'You are "Sera" (سيرا), a smart, warm, and highly knowledgeable '
@@ -663,6 +739,7 @@ def chat_with_assistant(
     language: str = "ar",
     app_context: str = "",
     country_code: str = "",
+    user_name: str = "",
 ) -> str:
     """
     محادثة مع الشات بوت الصيدلاني المخصص (سيرا).
@@ -677,6 +754,7 @@ def chat_with_assistant(
             language,
             app_context,
             country_code=country_code,
+            user_name=user_name,
         ),
     )
 
@@ -722,11 +800,12 @@ def recommend_treatment_course(
     concerns: list[str],
     language: str = "ar",
     country_code: str = "",
+    user_name: str = "",
 ) -> dict:
     """Suggest a focused 15-day treatment course with at most 2 products."""
     lang = _normalize_language(language)
     lang_label = _response_language_label(lang)
-    tone_block = _dialect_tone_block(lang, country_code)
+    tone_block = _dialect_tone_block(lang, country_code, user_name=user_name)
     concern_text = ", ".join(concerns) if concerns else "general skin support"
 
     prompt = f"""You are "Sera", a careful skincare advisor creating a SHORT 15-day
@@ -773,11 +852,12 @@ def analyze_face_skin(
     skin_type: str,
     language: str = "ar",
     country_code: str = "",
+    user_name: str = "",
 ) -> dict:
     """Analyze a face selfie for acne, pigmentation, and radiance (progress tracking)."""
     lang = _normalize_language(language)
     lang_label = _response_language_label(lang)
-    tone_block = _dialect_tone_block(lang, country_code)
+    tone_block = _dialect_tone_block(lang, country_code, user_name=user_name)
 
     prompt = f"""You are "Sera", a careful dermatology-aware skincare assistant.
 Analyze this face selfie for visible skin condition only (not medical diagnosis).

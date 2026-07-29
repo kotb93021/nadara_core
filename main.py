@@ -14,6 +14,7 @@ from slowapi.util import get_remote_address
 from sqlmodel import Session, or_, select
 
 from ai_service import (
+    NAME_PLACEHOLDER,
     HarmfulIngredient,
     RecommendedAlternative,
     _normalize_country_code,
@@ -22,6 +23,7 @@ from ai_service import (
     analyze_ingredients,
     chat_with_assistant,
     extract_package_from_image,
+    first_name,
     generate_daily_tip,
     generate_routine_from_owned_products,
     generate_skin_routine,
@@ -710,6 +712,25 @@ def _conflicts_for_candidate_vs_history(
     return [IngredientConflictWarning.model_validate(item) for item in filtered]
 
 
+def _personalize_scan_text(text: str, user_name: str) -> str:
+    """Scan verdicts/tips are cached and reused across users (shared by
+    ingredients+skin_type), so Gemini writes NAME_PLACEHOLDER instead of a
+    real name. Swap it here for the CURRENT requesting user's first name so
+    each user sees her own name, never someone else's."""
+    raw = text or ""
+    if NAME_PLACEHOLDER not in raw:
+        return raw
+
+    name = (user_name or "").strip()
+    if name:
+        return raw.replace(NAME_PLACEHOLDER, name)
+
+    # No name on hand (edge case) — drop the vocative gracefully instead of
+    # leaking the raw placeholder token to the user.
+    cleaned = raw.replace(f"يا {NAME_PLACEHOLDER}", "").replace(NAME_PLACEHOLDER, "")
+    return " ".join(cleaned.split())
+
+
 def _build_scan_response(
     scan: ScanHistory,
     from_cache: bool,
@@ -719,6 +740,7 @@ def _build_scan_response(
     ingredients_source_label: str = "",
     detected_product_name: str = "",
     detected_brand: str = "",
+    user_name: str = "",
 ) -> ScanAnalyzeResponse:
     alts = scan.recommended_alternatives if scan.recommended_alternatives else []
     parsed_alts: list[RecommendedAlternative] = []
@@ -734,9 +756,11 @@ def _build_scan_response(
         safety_score=scan.safety_score,
         skin_type_compatibility=scan.skin_type_compatibility,
         harmful_ingredients=scan.harmful_ingredients,
-        medical_verdict=scan.medical_verdict,
+        medical_verdict=_personalize_scan_text(scan.medical_verdict, user_name),
         recommended_alternatives=parsed_alts,
-        natural_tip=getattr(scan, "natural_tip", "") or "",
+        natural_tip=_personalize_scan_text(
+            getattr(scan, "natural_tip", "") or "", user_name
+        ),
         from_cache=from_cache,
         ingredient_conflicts=ingredient_conflicts or [],
         ingredients_source=ingredients_source or "label",
@@ -891,6 +915,7 @@ async def analyze_scan(
             ingredients_source_label=ingredients_source_label,
             detected_product_name=detected_product_name,
             detected_brand=detected_brand,
+            user_name=first_name(user.full_name),
         )
 
     try:
@@ -901,6 +926,7 @@ async def analyze_scan(
             response_language,
             skin_profile.age_range or "",
             user_country,
+            NAME_PLACEHOLDER,
         )
     except Exception as exc:
         raise HTTPException(
@@ -937,6 +963,7 @@ async def analyze_scan(
         ingredients_source_label=ingredients_source_label,
         detected_product_name=detected_product_name,
         detected_brand=detected_brand,
+        user_name=first_name(user.full_name),
     )
 
 
@@ -956,7 +983,9 @@ def _scan_product_label(ingredients_text: str) -> str:
     return label or "Product"
 
 
-def _history_item_from_scan(scan: ScanHistory) -> "ScanHistoryItemResponse":
+def _history_item_from_scan(
+    scan: ScanHistory, user_name: str = ""
+) -> "ScanHistoryItemResponse":
     alts: list[RecommendedAlternative] = []
     for item in scan.recommended_alternatives or []:
         if isinstance(item, dict):
@@ -973,9 +1002,11 @@ def _history_item_from_scan(scan: ScanHistory) -> "ScanHistoryItemResponse":
         safety_score=scan.safety_score,
         skin_type_compatibility=scan.skin_type_compatibility,
         harmful_ingredients=scan.harmful_ingredients,
-        medical_verdict=scan.medical_verdict,
+        medical_verdict=_personalize_scan_text(scan.medical_verdict, user_name),
         recommended_alternatives=alts,
-        natural_tip=getattr(scan, "natural_tip", "") or "",
+        natural_tip=_personalize_scan_text(
+            getattr(scan, "natural_tip", "") or "", user_name
+        ),
         scan_date=scan.scan_date,
     )
 
@@ -1000,13 +1031,15 @@ def get_scan_history(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
 ):
+    user = session.get(User, user_id)
+    user_name = first_name(getattr(user, "full_name", None))
     scans = session.exec(
         select(ScanHistory)
         .where(ScanHistory.user_id == user_id)
         .order_by(ScanHistory.scan_date.desc())
     ).all()
 
-    return [_history_item_from_scan(scan) for scan in scans]
+    return [_history_item_from_scan(scan, user_name) for scan in scans]
 
 
 @app.get("/scan/history/{scan_id}", response_model=ScanHistoryItemResponse)
@@ -1021,7 +1054,9 @@ def get_scan_history_item(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Scan not found.",
         )
-    return _history_item_from_scan(scan)
+    user = session.get(User, user_id)
+    user_name = first_name(getattr(user, "full_name", None))
+    return _history_item_from_scan(scan, user_name)
 
 
 class ChatClientContext(BaseModel):
@@ -1162,6 +1197,7 @@ def get_today_insight(
             humidity=humidity,
             uv_index=uv_index,
             weather_condition=condition,
+            user_name=first_name(user.full_name),
         )
     except Exception as exc:
         raise HTTPException(
@@ -1235,6 +1271,7 @@ def generate_routine_from_products(
             cleaned,
             payload.language,
             country_code=getattr(user, "country", None) or "EG",
+            user_name=first_name(user.full_name),
         )
     except Exception as exc:
         raise HTTPException(
@@ -1310,6 +1347,7 @@ def generate_routine(
             payload.skin_concern,
             payload.language,
             country_code=getattr(user, "country", None) or "EG",
+            user_name=first_name(user.full_name),
         )
     except Exception as exc:
         raise HTTPException(
@@ -1361,6 +1399,7 @@ def chat(
             payload.language,
             context_text,
             country_code=getattr(user, "country", None) or "EG",
+            user_name=first_name(user.full_name),
         )
     except Exception as exc:
         raise HTTPException(
@@ -1427,6 +1466,7 @@ async def analyze_face_scan(
             skin_profile.skin_type,
             language,
             getattr(user, "country", None) or "EG",
+            first_name(user.full_name),
         )
     except Exception as exc:
         raise HTTPException(
@@ -1548,6 +1588,7 @@ async def treatment_course_recommend(
             concerns=payload.concerns,
             language=payload.language,
             country_code=getattr(user, "country", None) or "EG",
+            user_name=first_name(user.full_name),
         )
     except Exception as exc:
         raise HTTPException(
