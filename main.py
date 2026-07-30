@@ -1114,7 +1114,7 @@ def _build_chat_context_text(
     scan_labels = ctx.recent_scanned_products or db_product_labels
 
     lines = [
-        "=== Sera app context (use for personalized answers) ===",
+        "=== Ciloria app context (use for personalized answers) ===",
         f"Skin type: {skin_type}",
         f"Sensitivity: {sensitivity}",
         f"Age range: {age_range}",

@@ -1,4 +1,4 @@
-"""Strict subscription tier enforcement for Nadara / Sera APIs."""
+"""Strict subscription tier enforcement for Nadara / Ciloria APIs."""
 
 from __future__ import annotations
 

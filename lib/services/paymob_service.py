@@ -199,8 +199,8 @@ class PaymobService:
         user_id: int,
         plan_type: str,
         billing_period: str = "monthly",
-        email: str = "customer@sera.app",
-        full_name: str = "Sera User",
+        email: str = "customer@ciloria.app",
+        full_name: str = "Ciloria User",
         phone: str = "01000000000",
         payment_method: str = "card",
     ) -> dict[str, Any]:
@@ -218,11 +218,11 @@ class PaymobService:
             merchant_order_id=merchant_order_id,
         )
 
-        first_name, *rest = (full_name or "Sera User").split(" ", 1)
+        first_name, *rest = (full_name or "Ciloria User").split(" ", 1)
         last_name = rest[0] if rest else "User"
         billing_data = {
             "apartment": "NA",
-            "email": email or "customer@sera.app",
+            "email": email or "customer@ciloria.app",
             "floor": "NA",
             "first_name": first_name[:50],
             "last_name": last_name[:50],

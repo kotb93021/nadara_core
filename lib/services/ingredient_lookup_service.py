@@ -54,7 +54,7 @@ _seen: set[str] = set()
 LOOKUP_MODELS = [m for m in LOOKUP_MODELS if not (m in _seen or _seen.add(m))]
 
 OBF_SEARCH_URL = "https://world.openbeautyfacts.org/cgi/search.pl"
-OBF_USER_AGENT = "SeraApp/1.0 (nadara; https://github.com/kotb93021/nadara_core)"
+OBF_USER_AGENT = "CiloriaApp/1.0 (nadara; https://github.com/kotb93021/nadara_core)"
 
 
 @dataclass
@@ -437,7 +437,7 @@ Return ONLY valid JSON:
         product_name=str(data.get("product_name") or product_name),
         brand=str(data.get("brand") or brand),
         source="model_knowledge",
-        source_label="Sera product database",
+        source_label="Ciloria product database",
         source_url="",
     )
 
