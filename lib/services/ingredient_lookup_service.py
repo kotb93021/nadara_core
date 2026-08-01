@@ -248,11 +248,32 @@ def _generate_with_retries(
     for model in model_list:
         for attempt in range(attempts):
             try:
-                return _lookup_client.models.generate_content(
+                response = _lookup_client.models.generate_content(
                     model=model,
                     contents=contents,
                     config=config,
                 )
+                meta = getattr(response, "usage_metadata", None)
+                if meta is not None:
+                    prompt_tokens = getattr(meta, "prompt_token_count", None)
+                    candidate_tokens = getattr(
+                        meta, "candidates_token_count", None
+                    )
+                    total_tokens = getattr(meta, "total_token_count", None)
+                    cached_tokens = getattr(
+                        meta, "cached_content_token_count", None
+                    )
+                    logger.info(
+                        "[gemini_usage] op=ingredient_lookup model=%s "
+                        "prompt_tokens=%s candidates_tokens=%s "
+                        "total_tokens=%s cached_tokens=%s",
+                        model,
+                        prompt_tokens,
+                        candidate_tokens,
+                        total_tokens,
+                        cached_tokens,
+                    )
+                return response
             except Exception as exc:
                 last_exc = exc
                 if _is_quota_error(exc) and attempt < attempts - 1:
