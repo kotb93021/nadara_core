@@ -1108,10 +1108,16 @@ def _build_chat_context_text(
         select(ScanHistory)
         .where(ScanHistory.user_id == user_id)
         .order_by(ScanHistory.scan_date.desc())
-        .limit(8)
+        .limit(5)
     ).all()
     db_product_labels = [_scan_product_label(s.ingredients_text) for s in db_scans]
-    scan_labels = ctx.recent_scanned_products or db_product_labels
+    scan_labels = (ctx.recent_scanned_products or db_product_labels)[:5]
+
+    def _short(text: str, limit: int = 120) -> str:
+        value = (text or "").strip()
+        if len(value) <= limit:
+            return value
+        return value[: limit - 1].rstrip() + "…"
 
     lines = [
         "=== Ciloria app context (use for personalized answers) ===",
@@ -1124,20 +1130,28 @@ def _build_chat_context_text(
     if ctx.has_active_routine or ctx.morning_routine or ctx.evening_routine:
         lines.append("Active routine from the app:")
         if ctx.morning_routine:
-            lines.append("Morning steps: " + " | ".join(ctx.morning_routine))
+            lines.append(
+                "Morning steps: "
+                + " | ".join(_short(s) for s in ctx.morning_routine[:3])
+            )
         if ctx.evening_routine:
-            lines.append("Evening steps: " + " | ".join(ctx.evening_routine))
+            lines.append(
+                "Evening steps: "
+                + " | ".join(_short(s) for s in ctx.evening_routine[:3])
+            )
         if ctx.routine_expert_advice:
-            lines.append(f"Routine note: {ctx.routine_expert_advice}")
+            lines.append(f"Routine note: {_short(ctx.routine_expert_advice, 220)}")
         if ctx.routine_skin_concern:
-            lines.append(f"Routine concern/source: {ctx.routine_skin_concern}")
+            lines.append(
+                f"Routine concern/source: {_short(ctx.routine_skin_concern, 80)}"
+            )
     else:
         lines.append("No synced routine in the app session yet.")
 
     if ctx.missing_essential_steps:
         lines.append(
             "Missing essential steps/products in her shelf routine: "
-            + "; ".join(ctx.missing_essential_steps)
+            + "; ".join(_short(s, 80) for s in ctx.missing_essential_steps[:5])
         )
         lines.append(
             "If she asks about gaps or shopping, suggest specific product "

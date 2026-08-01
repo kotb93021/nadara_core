@@ -39,13 +39,14 @@ _lookup_client = (
     else None
 )
 
-# Prefer the stronger flash model for lookup; fall back to lite.
+# Lite-first for cost; optional override via GEMINI_LOOKUP_MODEL.
+# Local catalog + Open Beauty Facts still run before any Gemini call.
 LOOKUP_MODELS = [
     m
     for m in (
         os.environ.get("GEMINI_LOOKUP_MODEL"),
-        "gemini-3.5-flash",
         "gemini-3.1-flash-lite",
+        "gemini-3.5-flash",
     )
     if m
 ]

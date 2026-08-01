@@ -3,6 +3,7 @@ import json
 import os
 import threading
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 from dotenv import load_dotenv
@@ -10,6 +11,8 @@ from google import genai
 from google.genai import types
 from google.genai.types import HttpOptions
 from pydantic import BaseModel, Field, field_validator
+
+from content_cache import daily_tip_cache, skin_routine_cache
 
 load_dotenv(override=False)
 
@@ -25,14 +28,21 @@ client = genai.Client(
 )
 
 MODEL_NAME = "gemini-3.1-flash-lite"
-ROUTINE_MODEL_NAME = "gemini-3.5-flash"
-MODEL_FALLBACK_CHAIN = [ROUTINE_MODEL_NAME, MODEL_NAME]
+# Stronger model kept as fallback only — Lite-first cuts chat/routine cost ~6x.
+PREMIUM_MODEL_NAME = "gemini-3.5-flash"
+ROUTINE_MODEL_NAME = PREMIUM_MODEL_NAME  # backward-compatible alias
+MODEL_FALLBACK_CHAIN = [MODEL_NAME, PREMIUM_MODEL_NAME]
 
 # Explicit context-cache for chat static system + profile/routine block.
 _CHAT_CACHE_TTL_SECONDS = 3600
 _CHAT_CACHE_LOCK = threading.Lock()
 # key -> (cache_name, expires_at_monotonic)
 _CHAT_CACHE: dict[str, tuple[str, float]] = {}
+
+# Soft caps so chat prompts stay lean without hurting answer quality.
+_CHAT_MAX_OUTPUT_TOKENS = 512
+_CHAT_USER_MESSAGE_MAX_CHARS = 1800
+_CHAT_CONTEXT_MAX_CHARS = 3500
 
 
 def _should_retry_with_fallback(exc: Exception) -> bool:
@@ -505,6 +515,73 @@ class DailyTipResult(BaseModel):
     )
 
 
+def _personalize_cached_text(text: str, user_name: str) -> str:
+    """Swap NAME_PLACEHOLDER for the requesting user's first name."""
+    raw = (text or "").strip()
+    if not raw or NAME_PLACEHOLDER not in raw:
+        return raw
+    name = (user_name or "").strip()
+    if name:
+        return raw.replace(NAME_PLACEHOLDER, name)
+    cleaned = raw.replace(f"يا {NAME_PLACEHOLDER}", "").replace(NAME_PLACEHOLDER, "")
+    return " ".join(cleaned.split())
+
+
+def _personalize_routine_dict(routine: dict[str, Any], user_name: str) -> dict[str, Any]:
+    return {
+        "morning_steps": [
+            _personalize_cached_text(s, user_name) for s in (routine.get("morning_steps") or [])
+        ],
+        "night_steps": [
+            _personalize_cached_text(s, user_name) for s in (routine.get("night_steps") or [])
+        ],
+        "expert_advice": _personalize_cached_text(
+            str(routine.get("expert_advice") or ""),
+            user_name,
+        ),
+    }
+
+
+def weather_bucket(
+    temperature: float | None = None,
+    humidity: float | None = None,
+    uv_index: float | None = None,
+    weather_condition: str | None = None,
+) -> str:
+    """Coarse weather key so nearby conditions share one daily tip."""
+    if temperature is None:
+        t = "t_na"
+    elif temperature >= 32:
+        t = "t_hot"
+    elif temperature >= 24:
+        t = "t_warm"
+    elif temperature >= 15:
+        t = "t_mild"
+    else:
+        t = "t_cool"
+
+    if humidity is None:
+        h = "h_na"
+    elif humidity >= 65:
+        h = "h_humid"
+    elif humidity < 40:
+        h = "h_dry"
+    else:
+        h = "h_mid"
+
+    if uv_index is None:
+        u = "uv_na"
+    elif uv_index >= 6:
+        u = "uv_high"
+    else:
+        u = "uv_low"
+
+    cond = "".join(
+        ch for ch in (weather_condition or "").strip().lower() if ch.isalnum() or ch in " _-"
+    )[:24] or "cond_na"
+    return f"{t}|{h}|{u}|{cond}"
+
+
 def _build_weather_context(
     temperature: float | None = None,
     humidity: float | None = None,
@@ -558,7 +635,22 @@ def generate_daily_tip(
     """
     lang = _normalize_language(language)
     lang_label = _response_language_label(lang)
-    tone_block = _dialect_tone_block(lang, country_code, user_name=user_name)
+    country = _normalize_country_code(country_code) or "XX"
+    phase = (current_phase or "normal").strip().lower()
+    skin = (skin_type or "").strip().lower()
+    bucket = weather_bucket(temperature, humidity, uv_index, weather_condition)
+    day_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    cache_key = f"tip|{day_key}|{lang}|{country}|{skin}|{phase}|{bucket}"
+
+    cached = daily_tip_cache.get(cache_key)
+    if cached is not None:
+        print(f"[content_cache] hit op=daily_tip key={cache_key}")
+        return _personalize_cached_text(cached, user_name)
+
+    # Generate once with placeholder so the same tip can be shared across users.
+    tone_block = _dialect_tone_block(
+        lang, country_code, user_name=NAME_PLACEHOLDER
+    )
     weather_context = _build_weather_context(
         temperature,
         humidity,
@@ -602,13 +694,18 @@ Instructions:
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
             response_schema=DailyTipResult,
+            max_output_tokens=220,
         ),
     )
 
     if response.parsed is not None:
-        return response.parsed.tip
+        tip = response.parsed.tip
+    else:
+        tip = DailyTipResult.model_validate(json.loads(response.text)).tip
 
-    return DailyTipResult.model_validate(json.loads(response.text)).tip
+    daily_tip_cache.set(cache_key, tip)
+    print(f"[content_cache] store op=daily_tip key={cache_key}")
+    return _personalize_cached_text(tip, user_name)
 
 
 class SkinRoutineResult(BaseModel):
@@ -648,7 +745,19 @@ def generate_skin_routine(
     """
     lang = _normalize_language(language)
     lang_label = _response_language_label(lang)
-    tone_block = _dialect_tone_block(lang, country_code, user_name=user_name)
+    country = _normalize_country_code(country_code) or "XX"
+    skin = (skin_type or "").strip().lower()
+    concern = (skin_concern or "").strip().lower()
+    cache_key = f"routine|{lang}|{country}|{skin}|{concern}"
+
+    cached = skin_routine_cache.get(cache_key)
+    if cached is not None:
+        print(f"[content_cache] hit op=routine_generate key={cache_key}")
+        return _personalize_routine_dict(cached, user_name)
+
+    tone_block = _dialect_tone_block(
+        lang, country_code, user_name=NAME_PLACEHOLDER
+    )
 
     prompt = f"""You are "Ciloria", an expert dermatology pharmacist creating a personalized skincare routine.
 
@@ -668,7 +777,10 @@ Instructions:
 - Do not recommend specific brand names. Focus on product categories and active ingredients when helpful.
 - Return ONLY valid JSON matching the required schema. Field names must stay in English."""
 
-    return _generate_skin_routine_with_fallback(prompt)
+    routine = _generate_skin_routine_with_fallback(prompt)
+    skin_routine_cache.set(cache_key, routine)
+    print(f"[content_cache] store op=routine_generate key={cache_key}")
+    return _personalize_routine_dict(routine, user_name)
 
 
 def _generate_skin_routine_with_fallback(prompt: str) -> dict:
@@ -683,6 +795,7 @@ def _generate_skin_routine_with_fallback(prompt: str) -> dict:
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
                     response_schema=SkinRoutineResult,
+                    max_output_tokens=700,
                 ),
             )
             if response.parsed is not None:
@@ -762,6 +875,7 @@ Instructions:
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
                     response_schema=SkinRoutineFromProductsResult,
+                    max_output_tokens=800,
                 ),
             )
             if response.parsed is not None:
@@ -941,6 +1055,7 @@ def _generate_chat_with_cache(
                     contents=user_message,
                     config=types.GenerateContentConfig(
                         cached_content=cache_name,
+                        max_output_tokens=_CHAT_MAX_OUTPUT_TOKENS,
                     ),
                 )
             else:
@@ -962,6 +1077,7 @@ def _generate_chat_with_cache(
                     contents=user_message,
                     config=types.GenerateContentConfig(
                         system_instruction=merged,
+                        max_output_tokens=_CHAT_MAX_OUTPUT_TOKENS,
                     ),
                 )
             return (response.text or "").strip()
@@ -974,6 +1090,13 @@ def _generate_chat_with_cache(
     if last_error is not None:
         raise last_error
     raise RuntimeError("No models available for chat generation.")
+
+
+def _truncate_chat_context(app_context: str) -> str:
+    text = (app_context or "").strip()
+    if len(text) <= _CHAT_CONTEXT_MAX_CHARS:
+        return text
+    return text[: _CHAT_CONTEXT_MAX_CHARS - 1].rstrip() + "…"
 
 
 def chat_with_assistant(
@@ -990,7 +1113,13 @@ def chat_with_assistant(
     Static persona/rules + profile/routine are stored in Gemini explicit
     context cache when possible so repeated turns avoid re-billing the full
     system prompt at normal input rates.
+
+    Uses Lite-first (MODEL_FALLBACK_CHAIN); 3.5 Flash only on retry.
     """
+    message = (user_message or "").strip()
+    if len(message) > _CHAT_USER_MESSAGE_MAX_CHARS:
+        message = message[: _CHAT_USER_MESSAGE_MAX_CHARS - 1].rstrip() + "…"
+
     # System instruction WITHOUT per-turn app_context — that block is cached.
     system_instruction = _build_chat_system_instruction(
         skin_type,
@@ -1000,9 +1129,9 @@ def chat_with_assistant(
         user_name=user_name,
     )
     return _generate_chat_with_cache(
-        user_message,
+        message,
         system_instruction=system_instruction,
-        app_context=app_context,
+        app_context=_truncate_chat_context(app_context),
     )
 
 
