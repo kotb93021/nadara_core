@@ -37,6 +37,12 @@ FEATURE_POLICIES: dict[str, dict[str, dict[str, Any]]] = {
         "standard": {"monthly_limit": 1},
         "vip": {"monthly_limit": 60},
     },
+    # Face-shape attribute (mostly one-shot); separate from progress face_scan quota.
+    "face_shape": {
+        "free": {"forbidden": True, "required_tier": "standard"},
+        "standard": {"lifetime_limit": 3},
+        "vip": {"monthly_limit": 20},
+    },
     # 15-day VIP treatment course suggested after a low face-scan score.
     "treatment_course": {
         "free": {"forbidden": True, "required_tier": "vip"},

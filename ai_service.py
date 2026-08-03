@@ -1,7 +1,7 @@
 import json
 import os
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 from dotenv import load_dotenv
 from google import genai
@@ -966,6 +966,103 @@ Return JSON matching the schema.
     products = list(data.get("products") or [])[:2]
     data["products"] = products
     return data
+
+
+FACE_SHAPE_IDS = (
+    "oval",
+    "round",
+    "square",
+    "heart",
+    "diamond",
+    "oblong",
+)
+
+
+class CompactFaceShapeResult(BaseModel):
+    """Minimal Gemini output — friendly copy is assembled on the Flutter client."""
+
+    shape: Literal["oval", "round", "square", "heart", "diamond", "oblong"] = Field(
+        description="Primary face-shape class"
+    )
+    confidence: int = Field(
+        description="Confidence percentage from 0 to 100"
+    )
+    note: str = Field(
+        description="Max 15 words, one short clause naming the key visual cue"
+    )
+
+    @field_validator("confidence")
+    @classmethod
+    def _clamp_confidence(cls, value: int) -> int:
+        try:
+            n = int(value)
+        except Exception:
+            n = 0
+        return max(0, min(100, n))
+
+    @field_validator("note")
+    @classmethod
+    def _trim_note(cls, value: str) -> str:
+        text = " ".join((value or "").split())
+        words = text.split()
+        if len(words) > 15:
+            text = " ".join(words[:15])
+        return text
+
+
+def analyze_face_shape(
+    image_bytes: bytes,
+    mime_type: str,
+    language: str = "ar",
+) -> dict:
+    """Classify face shape from a clear selfie — compact JSON only."""
+    lang = _normalize_language(language)
+    note_lang = "English" if lang == "en" else "Arabic"
+
+    prompt = f"""You are classifying face shape from a clear front-facing selfie.
+
+Return ONLY compact JSON (no prose paragraphs):
+- shape: exactly one of oval, round, square, heart, diamond, oblong
+- confidence: integer 0-100
+- note: max 15 words in {note_lang}, one short clause about the main visual cue
+  (e.g. jawline width, forehead vs chin, cheekbone width, face length)
+
+Rules:
+1) Prefer the single best-matching class; do not invent other shape names.
+2) If the photo is unclear / not a face, still pick the closest shape and set
+   confidence low (under 40) with a short note that the photo was unclear.
+3) Field names stay English. Do NOT write long style advice — Flutter templates
+   own the friendly copy.
+"""
+
+    response = _generate_content_logged(
+        operation="face_shape",
+        model=PREMIUM_MODEL_NAME,
+        contents=[
+            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+            prompt,
+        ],
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=CompactFaceShapeResult,
+        ),
+    )
+
+    if response.parsed is not None:
+        parsed = response.parsed
+        if not isinstance(parsed, CompactFaceShapeResult):
+            parsed = CompactFaceShapeResult.model_validate(parsed)
+    else:
+        parsed = CompactFaceShapeResult.model_validate_json(response.text or "{}")
+
+    shape = str(parsed.shape).strip().lower()
+    if shape not in FACE_SHAPE_IDS:
+        shape = "oval"
+    return {
+        "shape": shape,
+        "confidence": int(parsed.confidence),
+        "note": (parsed.note or "").strip(),
+    }
 
 
 def analyze_face_skin(

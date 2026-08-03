@@ -34,6 +34,8 @@ class SkinProfile(SQLModel, table=True):
     skin_type: str  # دهنية، جافة، مختلطة
     sensitivity_level: str  # حساسة، عادية
     age_range: str = Field(default="")  # under_18, 18_24, 25_34, 35_44, 45_plus
+    # oval | round | square | heart | diamond | oblong
+    face_shape: str = Field(default="")
 
     # الربط العكسي
     user: User = Relationship(back_populates="skin_profile")

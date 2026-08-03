@@ -19,6 +19,7 @@ from ai_service import (
     RecommendedAlternative,
     _normalize_country_code,
     _normalize_language,
+    analyze_face_shape,
     analyze_face_skin,
     analyze_ingredients,
     extract_package_from_image,
@@ -38,6 +39,7 @@ from lib.services.paymob_service import (
     normalize_plan_type,
     paymob_service,
 )
+from lib.services.progress_service import award_first_face_shape_bonus
 from lib.services.tier_gate import (
     FEATURE_LOCKED_CODE,
     can_access_feature,
@@ -271,6 +273,7 @@ class ProfileResponse(BaseModel):
     skin_type: str
     sensitivity_level: str
     age_range: str = ""
+    face_shape: str = ""
     birth_date: date | None = None
     cycle_length: int
     period_length: int
@@ -300,6 +303,7 @@ def _build_profile_response(
         skin_type=skin_profile.skin_type,
         sensitivity_level=skin_profile.sensitivity_level,
         age_range=skin_profile.age_range or "",
+        face_shape=(getattr(skin_profile, "face_shape", None) or "").strip(),
         birth_date=birth_date,
         cycle_length=cycle.cycle_length,
         period_length=cycle.period_length,
@@ -1271,6 +1275,110 @@ def generate_routine(
         missing_essential_steps=[],
     )
 
+
+
+# Tunable: reject face-shape results below this Gemini confidence (%).
+FACE_SHAPE_MIN_CONFIDENCE = 65
+
+
+class FaceShapeResponse(BaseModel):
+    shape: str
+    confidence: int
+    note: str = ""
+    coins_awarded: int = 0
+    first_time: bool = False
+    accepted: bool = True
+
+
+@app.post("/face-shape", response_model=FaceShapeResponse)
+async def analyze_face_shape_endpoint(
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+    image: UploadFile = File(...),
+    language: str = Form(default="ar"),
+):
+    """Classify face shape from a clear selfie; store on SkinProfile."""
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+    enforce_feature_access(session, user, "face_shape", consume=False)
+
+    skin_profile = _require_skin_profile(session, user_id)
+    image_bytes = await image.read()
+    if not image_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="الصورة المرسلة فارغة.",
+        )
+    _enforce_max_image_size(image_bytes)
+
+    mime_type = image.content_type or "image/jpeg"
+    try:
+        analysis = await asyncio.to_thread(
+            analyze_face_shape,
+            image_bytes,
+            mime_type,
+            language,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"فشل تحليل شكل الوجه: {exc}",
+        )
+
+    shape = str(analysis.get("shape") or "").strip().lower()
+    confidence = int(analysis.get("confidence") or 0)
+    note = str(analysis.get("note") or "").strip()
+
+    # Low-confidence: do not persist, award coins, or burn quota.
+    if confidence < FACE_SHAPE_MIN_CONFIDENCE:
+        return FaceShapeResponse(
+            shape="",
+            confidence=confidence,
+            note=note,
+            coins_awarded=0,
+            first_time=False,
+            accepted=False,
+        )
+
+    had_shape_before = bool((getattr(skin_profile, "face_shape", None) or "").strip())
+
+    skin_profile.face_shape = shape
+    session.add(skin_profile)
+    session.commit()
+
+    coins_awarded = 0
+    first_time = False
+    if not had_shape_before:
+        if award_first_face_shape_bonus(session, user_id):
+            first_time = True
+            coins_awarded = 20
+
+    # Count successful uses for tier limits (Standard lifetime / VIP monthly).
+    tier = effective_tier(user)
+    if tier == "standard":
+        increment_usage(
+            session,
+            user_id=user_id,
+            feature="face_shape",
+            period="lifetime",
+        )
+    elif tier == "vip":
+        increment_usage(
+            session,
+            user_id=user_id,
+            feature="face_shape",
+            period="monthly",
+        )
+
+    return FaceShapeResponse(
+        shape=shape,
+        confidence=confidence,
+        note=note,
+        coins_awarded=coins_awarded,
+        first_time=first_time,
+        accepted=True,
+    )
 
 
 class FaceScanResponse(BaseModel):

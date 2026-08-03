@@ -58,6 +58,7 @@ def _apply_lightweight_migrations() -> None:
 
     statements = [
         "ALTER TABLE skinprofile ADD COLUMN IF NOT EXISTS age_range VARCHAR DEFAULT ''",
+        "ALTER TABLE skinprofile ADD COLUMN IF NOT EXISTS face_shape VARCHAR DEFAULT ''",
         "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS recommended_alternatives JSON",
         "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS natural_tip VARCHAR DEFAULT ''",
         "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS is_premium BOOLEAN DEFAULT FALSE",
@@ -68,6 +69,7 @@ def _apply_lightweight_migrations() -> None:
     if IS_SQLITE:
         statements = [
             "ALTER TABLE skinprofile ADD COLUMN age_range VARCHAR DEFAULT ''",
+            "ALTER TABLE skinprofile ADD COLUMN face_shape VARCHAR DEFAULT ''",
             "ALTER TABLE scanhistory ADD COLUMN recommended_alternatives JSON",
             "ALTER TABLE scanhistory ADD COLUMN natural_tip VARCHAR DEFAULT ''",
             "ALTER TABLE user ADD COLUMN is_premium BOOLEAN DEFAULT 0",
