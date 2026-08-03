@@ -43,6 +43,12 @@ FEATURE_POLICIES: dict[str, dict[str, dict[str, Any]]] = {
         "standard": {"lifetime_limit": 3},
         "vip": {"monthly_limit": 20},
     },
+    # Personal color analysis (undertone + season). Detailed 12-season is VIP-only in API.
+    "color_analysis": {
+        "free": {"forbidden": True, "required_tier": "standard"},
+        "standard": {"lifetime_limit": 3},
+        "vip": {"monthly_limit": 20},
+    },
     # 15-day VIP treatment course suggested after a low face-scan score.
     "treatment_course": {
         "free": {"forbidden": True, "required_tier": "vip"},

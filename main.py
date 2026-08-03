@@ -22,6 +22,7 @@ from ai_service import (
     analyze_face_shape,
     analyze_face_skin,
     analyze_ingredients,
+    analyze_personal_color,
     extract_package_from_image,
     first_name,
     generate_daily_tip,
@@ -39,7 +40,10 @@ from lib.services.paymob_service import (
     normalize_plan_type,
     paymob_service,
 )
-from lib.services.progress_service import award_first_face_shape_bonus
+from lib.services.progress_service import (
+    award_first_color_analysis_bonus,
+    award_first_face_shape_bonus,
+)
 from lib.services.tier_gate import (
     FEATURE_LOCKED_CODE,
     can_access_feature,
@@ -274,6 +278,9 @@ class ProfileResponse(BaseModel):
     sensitivity_level: str
     age_range: str = ""
     face_shape: str = ""
+    undertone: str = ""
+    season_basic: str = ""
+    season_detailed: str = ""
     birth_date: date | None = None
     cycle_length: int
     period_length: int
@@ -304,6 +311,11 @@ def _build_profile_response(
         sensitivity_level=skin_profile.sensitivity_level,
         age_range=skin_profile.age_range or "",
         face_shape=(getattr(skin_profile, "face_shape", None) or "").strip(),
+        undertone=(getattr(skin_profile, "undertone", None) or "").strip(),
+        season_basic=(getattr(skin_profile, "season_basic", None) or "").strip(),
+        season_detailed=(
+            getattr(skin_profile, "season_detailed", None) or ""
+        ).strip(),
         birth_date=birth_date,
         cycle_length=cycle.cycle_length,
         period_length=cycle.period_length,
@@ -403,6 +415,14 @@ def get_profile(
             skin_type=skin_profile.skin_type,
             sensitivity_level=skin_profile.sensitivity_level,
             age_range=skin_profile.age_range or "",
+            face_shape=(getattr(skin_profile, "face_shape", None) or "").strip(),
+            undertone=(getattr(skin_profile, "undertone", None) or "").strip(),
+            season_basic=(
+                getattr(skin_profile, "season_basic", None) or ""
+            ).strip(),
+            season_detailed=(
+                getattr(skin_profile, "season_detailed", None) or ""
+            ).strip(),
             birth_date=birth,
             cycle_length=28,
             period_length=5,
@@ -1378,6 +1398,122 @@ async def analyze_face_shape_endpoint(
         coins_awarded=coins_awarded,
         first_time=first_time,
         accepted=True,
+    )
+
+
+# Tunable: reject color-analysis results below this Gemini confidence (%).
+COLOR_ANALYSIS_MIN_CONFIDENCE = 65
+
+
+class ColorAnalysisResponse(BaseModel):
+    undertone: str = ""
+    season_basic: str = ""
+    season_detailed: str = ""
+    confidence: int = 0
+    coins_awarded: int = 0
+    first_time: bool = False
+    accepted: bool = True
+    vip_details_locked: bool = False
+
+
+@app.post("/color-analysis", response_model=ColorAnalysisResponse)
+async def analyze_color_endpoint(
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+    image: UploadFile = File(...),
+    language: str = Form(default="ar"),  # kept for client form parity
+):
+    """Classify undertone + seasonal color type; store on SkinProfile."""
+    _ = language
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+    enforce_feature_access(session, user, "color_analysis", consume=False)
+
+    skin_profile = _require_skin_profile(session, user_id)
+    image_bytes = await image.read()
+    if not image_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="الصورة المرسلة فارغة.",
+        )
+    _enforce_max_image_size(image_bytes)
+
+    mime_type = image.content_type or "image/jpeg"
+    try:
+        analysis = await asyncio.to_thread(
+            analyze_personal_color,
+            image_bytes,
+            mime_type,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"فشل تحليل الألوان الشخصية: {exc}",
+        )
+
+    undertone = str(analysis.get("undertone") or "").strip().lower()
+    season_basic = str(analysis.get("season_basic") or "").strip().lower()
+    season_detailed = str(analysis.get("season_detailed") or "").strip().lower()
+    confidence = int(analysis.get("confidence") or 0)
+    is_vip = effective_tier(user) == "vip"
+
+    # Low-confidence: do not persist, award coins, or burn quota.
+    if confidence < COLOR_ANALYSIS_MIN_CONFIDENCE:
+        return ColorAnalysisResponse(
+            undertone="",
+            season_basic="",
+            season_detailed="",
+            confidence=confidence,
+            coins_awarded=0,
+            first_time=False,
+            accepted=False,
+            vip_details_locked=not is_vip,
+        )
+
+    had_color_before = bool(
+        (getattr(skin_profile, "undertone", None) or "").strip()
+        or (getattr(skin_profile, "season_basic", None) or "").strip()
+    )
+
+    skin_profile.undertone = undertone
+    skin_profile.season_basic = season_basic
+    skin_profile.season_detailed = season_detailed
+    session.add(skin_profile)
+    session.commit()
+
+    coins_awarded = 0
+    first_time = False
+    if not had_color_before:
+        if award_first_color_analysis_bonus(session, user_id):
+            first_time = True
+            coins_awarded = 20
+
+    tier = effective_tier(user)
+    if tier == "standard":
+        increment_usage(
+            session,
+            user_id=user_id,
+            feature="color_analysis",
+            period="lifetime",
+        )
+    elif tier == "vip":
+        increment_usage(
+            session,
+            user_id=user_id,
+            feature="color_analysis",
+            period="monthly",
+        )
+
+    return ColorAnalysisResponse(
+        undertone=undertone,
+        season_basic=season_basic,
+        season_detailed=season_detailed if is_vip else "",
+        confidence=confidence,
+        coins_awarded=coins_awarded,
+        first_time=first_time,
+        accepted=True,
+        vip_details_locked=not is_vip,
     )
 
 

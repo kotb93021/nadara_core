@@ -1065,6 +1065,153 @@ Rules:
     }
 
 
+UNDERTONE_IDS = ("warm", "cool", "neutral")
+SEASON_BASIC_IDS = ("spring", "summer", "autumn", "winter")
+SEASON_DETAILED_IDS = (
+    "light_spring",
+    "true_spring",
+    "bright_spring",
+    "light_summer",
+    "true_summer",
+    "soft_summer",
+    "soft_autumn",
+    "true_autumn",
+    "deep_autumn",
+    "deep_winter",
+    "true_winter",
+    "bright_winter",
+)
+
+
+class CompactColorAnalysisResult(BaseModel):
+    """Minimal Gemini output — palettes/copy live in Flutter templates."""
+
+    undertone: Literal["warm", "cool", "neutral"] = Field(
+        description="Skin undertone class"
+    )
+    season_basic: Literal["spring", "summer", "autumn", "winter"] = Field(
+        description="4-season color type"
+    )
+    season_detailed: Literal[
+        "light_spring",
+        "true_spring",
+        "bright_spring",
+        "light_summer",
+        "true_summer",
+        "soft_summer",
+        "soft_autumn",
+        "true_autumn",
+        "deep_autumn",
+        "deep_winter",
+        "true_winter",
+        "bright_winter",
+    ] = Field(description="12-season subtype id")
+    confidence: int = Field(description="Confidence percentage from 0 to 100")
+
+    @field_validator("confidence")
+    @classmethod
+    def _clamp_confidence(cls, value: int) -> int:
+        try:
+            n = int(value)
+        except Exception:
+            n = 0
+        return max(0, min(100, n))
+
+
+def analyze_personal_color(
+    image_bytes: bytes,
+    mime_type: str,
+) -> dict:
+    """Classify undertone + seasonal color type from a clear selfie."""
+    prompt = """You are classifying personal color type from a clear front-facing selfie
+in natural daylight when possible.
+
+Return ONLY compact JSON (no prose, no hex color codes, no palette lists):
+- undertone: exactly one of warm, cool, neutral
+- season_basic: exactly one of spring, summer, autumn, winter
+- season_detailed: exactly one of
+  light_spring, true_spring, bright_spring,
+  light_summer, true_summer, soft_summer,
+  soft_autumn, true_autumn, deep_autumn,
+  deep_winter, true_winter, bright_winter
+- confidence: integer 0-100
+
+Rules:
+1) Infer from visible skin undertone, hair/eye contrast, and overall coloring —
+   not from makeup or clothing alone.
+2) season_detailed MUST be a subtype of season_basic
+   (e.g. soft_autumn only if season_basic=autumn).
+3) If lighting is artificial / yellow / harsh or the photo is unclear, still
+   pick best-effort classes but set confidence low (under 40).
+4) NEVER invent hex codes or color swatches — Flutter owns the palette.
+5) Field names stay English.
+"""
+
+    response = _generate_content_logged(
+        operation="color_analysis",
+        model=PREMIUM_MODEL_NAME,
+        contents=[
+            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+            prompt,
+        ],
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=CompactColorAnalysisResult,
+        ),
+    )
+
+    if response.parsed is not None:
+        parsed = response.parsed
+        if not isinstance(parsed, CompactColorAnalysisResult):
+            parsed = CompactColorAnalysisResult.model_validate(parsed)
+    else:
+        parsed = CompactColorAnalysisResult.model_validate_json(
+            response.text or "{}"
+        )
+
+    undertone = str(parsed.undertone).strip().lower()
+    season_basic = str(parsed.season_basic).strip().lower()
+    season_detailed = str(parsed.season_detailed).strip().lower()
+
+    detailed_to_basic = {
+        "light_spring": "spring",
+        "true_spring": "spring",
+        "bright_spring": "spring",
+        "light_summer": "summer",
+        "true_summer": "summer",
+        "soft_summer": "summer",
+        "soft_autumn": "autumn",
+        "true_autumn": "autumn",
+        "deep_autumn": "autumn",
+        "deep_winter": "winter",
+        "true_winter": "winter",
+        "bright_winter": "winter",
+    }
+    default_detailed = {
+        "spring": "true_spring",
+        "summer": "true_summer",
+        "autumn": "true_autumn",
+        "winter": "true_winter",
+    }
+
+    if undertone not in UNDERTONE_IDS:
+        undertone = "neutral"
+    if season_basic not in SEASON_BASIC_IDS:
+        season_basic = "autumn"
+    if season_detailed not in SEASON_DETAILED_IDS:
+        season_detailed = default_detailed[season_basic]
+    elif detailed_to_basic[season_detailed] != season_basic:
+        # Prefer the detailed subtype and align basic with it.
+        season_basic = detailed_to_basic[season_detailed]
+
+    return {
+        "undertone": undertone,
+        "season_basic": season_basic,
+        "season_detailed": season_detailed,
+        "confidence": int(parsed.confidence),
+    }
+
+
 def analyze_face_skin(
     image_bytes: bytes,
     mime_type: str,

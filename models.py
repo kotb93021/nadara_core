@@ -36,6 +36,12 @@ class SkinProfile(SQLModel, table=True):
     age_range: str = Field(default="")  # under_18, 18_24, 25_34, 35_44, 45_plus
     # oval | round | square | heart | diamond | oblong
     face_shape: str = Field(default="")
+    # warm | cool | neutral
+    undertone: str = Field(default="")
+    # spring | summer | autumn | winter
+    season_basic: str = Field(default="")
+    # e.g. true_autumn | soft_summer (12-season id)
+    season_detailed: str = Field(default="")
 
     # الربط العكسي
     user: User = Relationship(back_populates="skin_profile")
