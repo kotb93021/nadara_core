@@ -136,7 +136,7 @@ class FeatureUsage(SQLModel, table=True):
 
     usage_id: Optional[int] = Field(default=None, primary_key=True)
     user_id: int = Field(foreign_key="user.user_id", index=True)
-    feature_key: str = Field(index=True)  # ai_chat | face_scan | ...
+    feature_key: str = Field(index=True)  # face_scan | product_scan | ...
     period_key: str = Field(index=True)  # lifetime | YYYY-MM-DD | YYYY-MM
     count: int = Field(default=0)
 
@@ -193,3 +193,43 @@ class PromoRedemption(SQLModel, table=True):
     user_id: int = Field(foreign_key="user.user_id", index=True)
     code: str = Field(index=True)
     redeemed_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+# ==========================================
+# 10. تقدّم المستخدمة / العملات (USER_PROGRESS)
+# ==========================================
+class UserProgress(SQLModel, table=True):
+    """Progression state for coins, stages, streaks, and unlocked cosmetics.
+
+    Tables only for Phase 1 — no API/UI yet. Row is created lazily when the
+    progression feature starts awarding coins.
+    """
+
+    __tablename__ = "user_progress"
+
+    progress_id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.user_id", unique=True, index=True)
+    coins_balance: int = Field(default=0)
+    current_stage: int = Field(default=1)
+    streak_count: int = Field(default=0)
+    last_active_date: Optional[date] = Field(default=None)
+    unlocked_items: list = Field(default_factory=list, sa_column=Column(JSON))
+
+
+# ==========================================
+# 11. سجل كسب العملات (COIN_TRANSACTIONS)
+# ==========================================
+class CoinTransaction(SQLModel, table=True):
+    """Append-only ledger of coin earnings for audit / balancing later."""
+
+    __tablename__ = "coin_transactions"
+    __table_args__ = (
+        Index("ix_coin_transactions_user_id_created_at", "user_id", "created_at"),
+    )
+
+    transaction_id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.user_id", index=True)
+    # product_scan | routine_step | face_scan | new_test_first_time | streak_bonus
+    action_type: str = Field(index=True)
+    coins_earned: int = Field(default=0)
+    created_at: datetime = Field(default_factory=datetime.utcnow)

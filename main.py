@@ -21,7 +21,6 @@ from ai_service import (
     _normalize_language,
     analyze_face_skin,
     analyze_ingredients,
-    chat_with_assistant,
     extract_package_from_image,
     first_name,
     generate_daily_tip,
@@ -1059,112 +1058,6 @@ def get_scan_history_item(
     return _history_item_from_scan(scan, user_name)
 
 
-class ChatClientContext(BaseModel):
-    skin_type: str = ""
-    sensitivity_level: str = ""
-    age_range: str = ""
-    current_phase: str = ""
-    morning_routine: list[str] = []
-    evening_routine: list[str] = []
-    routine_expert_advice: str = ""
-    missing_essential_steps: list[str] = []
-    routine_skin_concern: str = ""
-    recent_scanned_products: list[str] = []
-    has_active_routine: bool = False
-
-
-class ChatRequest(BaseModel):
-    user_message: str
-    language: str = "ar"
-    response_guidelines: str | None = None
-    app_context: ChatClientContext | None = None
-
-
-class ChatResponse(BaseModel):
-    reply: str
-
-
-def _build_chat_context_text(
-    skin_profile: SkinProfile,
-    client: ChatClientContext | None,
-    session: Session,
-    user_id: int,
-) -> str:
-    ctx = client or ChatClientContext()
-    skin_type = ctx.skin_type or skin_profile.skin_type
-    sensitivity = ctx.sensitivity_level or skin_profile.sensitivity_level
-    age_range = ctx.age_range or (skin_profile.age_range or "")
-    phase = ctx.current_phase or ""
-
-    if not phase:
-        latest_cycle = session.exec(
-            select(MenstrualCycle)
-            .where(MenstrualCycle.user_id == user_id)
-            .order_by(MenstrualCycle.cycle_start_date.desc())
-        ).first()
-        phase = latest_cycle.current_phase if latest_cycle else "normal"
-
-    db_scans = session.exec(
-        select(ScanHistory)
-        .where(ScanHistory.user_id == user_id)
-        .order_by(ScanHistory.scan_date.desc())
-        .limit(5)
-    ).all()
-    db_product_labels = [_scan_product_label(s.ingredients_text) for s in db_scans]
-    scan_labels = (ctx.recent_scanned_products or db_product_labels)[:5]
-
-    def _short(text: str, limit: int = 120) -> str:
-        value = (text or "").strip()
-        if len(value) <= limit:
-            return value
-        return value[: limit - 1].rstrip() + "…"
-
-    lines = [
-        "=== Ciloria app context (use for personalized answers) ===",
-        f"Skin type: {skin_type}",
-        f"Sensitivity: {sensitivity}",
-        f"Age range: {age_range}",
-        f"Hormonal phase: {phase}",
-    ]
-
-    if ctx.has_active_routine or ctx.morning_routine or ctx.evening_routine:
-        lines.append("Active routine from the app:")
-        if ctx.morning_routine:
-            lines.append(
-                "Morning steps: "
-                + " | ".join(_short(s) for s in ctx.morning_routine[:3])
-            )
-        if ctx.evening_routine:
-            lines.append(
-                "Evening steps: "
-                + " | ".join(_short(s) for s in ctx.evening_routine[:3])
-            )
-        if ctx.routine_expert_advice:
-            lines.append(f"Routine note: {_short(ctx.routine_expert_advice, 220)}")
-        if ctx.routine_skin_concern:
-            lines.append(
-                f"Routine concern/source: {_short(ctx.routine_skin_concern, 80)}"
-            )
-    else:
-        lines.append("No synced routine in the app session yet.")
-
-    if ctx.missing_essential_steps:
-        lines.append(
-            "Missing essential steps/products in her shelf routine: "
-            + "; ".join(_short(s, 80) for s in ctx.missing_essential_steps[:5])
-        )
-        lines.append(
-            "If she asks about gaps or shopping, suggest specific product "
-            "categories and offer tailored picks for her skin profile."
-        )
-
-    if scan_labels:
-        lines.append("Recently scanned products: " + ", ".join(scan_labels))
-
-    lines.append("=== End context ===")
-    return "\n".join(lines)
-
-
 class TodayInsightResponse(BaseModel):
     skin_type: str
     current_phase: str
@@ -1378,64 +1271,6 @@ def generate_routine(
         missing_essential_steps=[],
     )
 
-
-@app.post("/chat", response_model=ChatResponse)
-@limiter.limit("20/minute")
-def chat(
-    request: Request,
-    payload: ChatRequest,
-    user_id: int = Depends(get_current_user_id),
-    session: Session = Depends(get_session),
-):
-    user = session.get(User, user_id)
-    if user is None:
-        raise HTTPException(status_code=401, detail="User not found.")
-    enforce_feature_access(session, user, "ai_chat", consume=False)
-
-    skin_profile = _require_skin_profile(session, user_id)
-
-    if not payload.user_message.strip():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="يرجى كتابة رسالة قبل إرسالها.",
-        )
-
-    try:
-        context_text = _build_chat_context_text(
-            skin_profile,
-            payload.app_context,
-            session,
-            user_id,
-        )
-        reply = chat_with_assistant(
-            payload.user_message,
-            skin_profile.skin_type,
-            payload.language,
-            context_text,
-            country_code=getattr(user, "country", None) or "EG",
-            user_name=first_name(user.full_name),
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"فشل الرد على الرسالة: {exc}",
-        )
-
-    # Count only successful Standard daily chat usage.
-    if effective_tier(user) == "standard":
-        increment_usage(
-            session,
-            user_id=user_id,
-            feature="ai_chat",
-            period="daily",
-        )
-
-    return ChatResponse(reply=reply)
-
-
-# ---------------------------------------------------------------------------
-# Face scan & skin progress
-# ---------------------------------------------------------------------------
 
 
 class FaceScanResponse(BaseModel):

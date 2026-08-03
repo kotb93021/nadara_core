@@ -4,6 +4,7 @@ from typing import Generator
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from models import (
+    CoinTransaction,
     FaceScan,
     FeatureUsage,
     MenstrualCycle,
@@ -13,6 +14,7 @@ from models import (
     ScanHistory,
     SkinProfile,
     User,
+    UserProgress,
 )
 
 DEFAULT_SQLITE_URL = "sqlite:///nadara.db"
@@ -123,6 +125,8 @@ def _apply_index_and_constraint_migrations() -> None:
             "ON scanhistory (user_id, scan_date)",
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_feature_usage_period "
             "ON featureusage (user_id, feature_key, period_key)",
+            "CREATE INDEX IF NOT EXISTS ix_coin_transactions_user_id_created_at "
+            "ON coin_transactions (user_id, created_at)",
         ]
     else:
         statements = [
@@ -130,6 +134,8 @@ def _apply_index_and_constraint_migrations() -> None:
             "ON scanhistory (user_id, scan_date)",
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_feature_usage_period "
             "ON featureusage (user_id, feature_key, period_key)",
+            "CREATE INDEX IF NOT EXISTS ix_coin_transactions_user_id_created_at "
+            "ON coin_transactions (user_id, created_at)",
         ]
 
     with engine.begin() as conn:

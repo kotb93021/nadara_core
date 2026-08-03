@@ -32,11 +32,6 @@ FEATURE_POLICIES: dict[str, dict[str, dict[str, Any]]] = {
         "standard": {},
         "vip": {"daily_limit": 100},
     },
-    "ai_chat": {
-        "free": {"forbidden": True, "required_tier": "standard"},
-        "standard": {"daily_limit": 10},
-        "vip": {"daily_limit": 300},
-    },
     "face_scan": {
         "free": {"forbidden": True, "required_tier": "standard"},
         "standard": {"monthly_limit": 1},
@@ -374,7 +369,7 @@ def require_tier(
     """
     FastAPI dependency factory (decorator-style usage):
 
-        user: User = require_tier("standard", feature="ai_chat", daily_limit=10)
+        user: User = require_tier("standard", feature="face_scan", daily_limit=10)
     """
 
     def _dependency(
