@@ -68,6 +68,14 @@ def _apply_lightweight_migrations() -> None:
         "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS subscription_tier VARCHAR DEFAULT 'free'",
         "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS subscription_expires_at TIMESTAMP",
         "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS country VARCHAR DEFAULT 'EG'",
+        "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS email_verified BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS verification_token VARCHAR",
+        "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS verification_token_expiry TIMESTAMP",
+        "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS reset_password_token VARCHAR",
+        "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS reset_password_token_expiry TIMESTAMP",
+        # Grandfather existing accounts so the verify banner only targets new signups.
+        "UPDATE \"user\" SET email_verified = TRUE WHERE email_verified IS DISTINCT FROM TRUE "
+        "AND verification_token IS NULL",
     ]
     if IS_SQLITE:
         statements = [
@@ -82,6 +90,12 @@ def _apply_lightweight_migrations() -> None:
             "ALTER TABLE user ADD COLUMN subscription_tier VARCHAR DEFAULT 'free'",
             "ALTER TABLE user ADD COLUMN subscription_expires_at DATETIME",
             "ALTER TABLE user ADD COLUMN country VARCHAR DEFAULT 'EG'",
+            "ALTER TABLE user ADD COLUMN email_verified BOOLEAN DEFAULT 0",
+            "ALTER TABLE user ADD COLUMN verification_token VARCHAR",
+            "ALTER TABLE user ADD COLUMN verification_token_expiry DATETIME",
+            "ALTER TABLE user ADD COLUMN reset_password_token VARCHAR",
+            "ALTER TABLE user ADD COLUMN reset_password_token_expiry DATETIME",
+            "UPDATE user SET email_verified = 1 WHERE email_verified = 0 AND verification_token IS NULL",
         ]
 
     with engine.begin() as conn:

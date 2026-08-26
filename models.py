@@ -19,6 +19,13 @@ class User(SQLModel, table=True):
     subscription_tier: str = Field(default="free")  # free | standard | vip (legacy: luxury)
     subscription_expires_at: Optional[datetime] = Field(default=None)
 
+    # Email verification + password reset
+    email_verified: bool = Field(default=False)
+    verification_token: Optional[str] = Field(default=None, index=True)
+    verification_token_expiry: Optional[datetime] = Field(default=None)
+    reset_password_token: Optional[str] = Field(default=None, index=True)
+    reset_password_token_expiry: Optional[datetime] = Field(default=None)
+
     # العلاقات (الخيوط السحرية المترابطة)
     skin_profile: Optional["SkinProfile"] = Relationship(back_populates="user")
     menstrual_cycles: List["MenstrualCycle"] = Relationship(back_populates="user")

@@ -64,6 +64,8 @@ from models import (
 )
 from scan_cache import build_ingredients_hash, normalize_ingredients
 from security import create_access_token, get_current_user_id, hash_password, verify_password
+from lib.auth_email_routes import issue_and_send_verification, router as auth_email_router
+from lib.services.email_service import build_reset_password_landing_html
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +101,25 @@ limiter = Limiter(key_func=_client_ip_key)
 app = FastAPI(title="Nadara Core | صيدلي البشرة الذكي", lifespan=lifespan)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.include_router(auth_email_router)
+
+
+@app.get("/reset-password", response_class=HTMLResponse, include_in_schema=False)
+def web_reset_password_landing(token: str | None = Query(default=None, min_length=10)):
+    """Public HTTPS fallback for email clients — map https://ciloria.com/reset-password here."""
+    return HTMLResponse(content=build_reset_password_landing_html(token or ""))
+
+
+@app.get("/verify-email", response_class=HTMLResponse, include_in_schema=False)
+def web_verify_email_landing(
+    token: str = Query(min_length=10),
+    session: Session = Depends(get_session),
+):
+    """Public HTTPS verify page — map https://ciloria.com/verify-email here."""
+    from lib.auth_email_routes import verify_email as _verify_email
+
+    return _verify_email(token=token, session=session)
+
 
 # 1. طلب التسجيل (إضافة حقل الباسورد الحقيقي)
 class RegisterRequest(BaseModel):
@@ -122,11 +143,13 @@ class RegisterResponse(BaseModel):
     country: str = "EG"
     skin_type: str | None = None
     sensitivity_level: str | None = None
+    email_verified: bool = False
 
 
-@app.post("/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
-def register(payload: RegisterRequest, session: Session = Depends(get_session)):
-    # التأكد من عدم تكرار الإيميل
+async def _register_user(
+    payload: RegisterRequest,
+    session: Session,
+) -> RegisterResponse:
     existing_user = session.exec(select(User).where(User.email == payload.email)).first()
     if existing_user:
         raise HTTPException(
@@ -134,7 +157,6 @@ def register(payload: RegisterRequest, session: Session = Depends(get_session)):
             detail="البريد الإلكتروني مسجّل مسبقًا",
         )
 
-    # 3. السحر الأمني: تشفير الباسورد القادم من البنت قبل الحفظ
     encrypted_pass = hash_password(payload.password)
     resolved_birth_date = payload.birth_date or date(2000, 1, 1)
     resolved_city = payload.city.strip() or "—"
@@ -149,6 +171,7 @@ def register(payload: RegisterRequest, session: Session = Depends(get_session)):
         city=resolved_city,
         country=resolved_country,
         birth_date=resolved_birth_date,
+        email_verified=False,
     )
     session.add(user)
     session.flush()
@@ -163,10 +186,15 @@ def register(payload: RegisterRequest, session: Session = Depends(get_session)):
         session.add(skin_profile)
 
     session.commit()
-
     session.refresh(user)
     if skin_profile is not None:
         session.refresh(skin_profile)
+
+    try:
+        await issue_and_send_verification(user, session)
+        session.refresh(user)
+    except Exception:
+        logger.exception("Failed to send verification email to %s", user.email)
 
     return RegisterResponse(
         user_id=user.user_id,
@@ -177,7 +205,18 @@ def register(payload: RegisterRequest, session: Session = Depends(get_session)):
         country=getattr(user, "country", None) or resolved_country,
         skin_type=skin_profile.skin_type if skin_profile else None,
         sensitivity_level=skin_profile.sensitivity_level if skin_profile else None,
+        email_verified=bool(user.email_verified),
     )
+
+
+@app.post("/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
+async def register(payload: RegisterRequest, session: Session = Depends(get_session)):
+    return await _register_user(payload, session)
+
+
+@app.post("/auth/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
+async def auth_register(payload: RegisterRequest, session: Session = Depends(get_session)):
+    return await _register_user(payload, session)
 
 
 class LoginRequest(BaseModel):
@@ -190,6 +229,7 @@ class LoginResponse(BaseModel):
     token_type: str = "bearer"
     full_name: str = ""
     user_id: int | None = None
+    email_verified: bool = False
 
 
 @app.post("/login", response_model=LoginResponse)
@@ -211,6 +251,7 @@ def login(
         access_token=access_token,
         full_name=user.full_name or "",
         user_id=user.user_id,
+        email_verified=bool(getattr(user, "email_verified", False)),
     )
 
 
