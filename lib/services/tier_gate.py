@@ -49,6 +49,12 @@ FEATURE_POLICIES: dict[str, dict[str, dict[str, Any]]] = {
         "standard": {"lifetime_limit": 3},
         "vip": {"monthly_limit": 20},
     },
+    # Visual skin-type + sensitivity classify (selfie). Quiz path is client-only.
+    "skin_type_detect": {
+        "free": {"forbidden": True, "required_tier": "standard"},
+        "standard": {"lifetime_limit": 5},
+        "vip": {"monthly_limit": 30},
+    },
     # 15-day VIP treatment course suggested after a low face-scan score.
     "treatment_course": {
         "free": {"forbidden": True, "required_tier": "vip"},

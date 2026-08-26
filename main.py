@@ -17,12 +17,15 @@ from ai_service import (
     NAME_PLACEHOLDER,
     HarmfulIngredient,
     RecommendedAlternative,
+    SKIN_TYPE_IDS,
+    SENSITIVITY_LEVEL_IDS,
     _normalize_country_code,
     _normalize_language,
     analyze_face_shape,
     analyze_face_skin,
     analyze_ingredients,
     analyze_personal_color,
+    analyze_skin_type,
     extract_package_from_image,
     first_name,
     generate_daily_tip,
@@ -1439,6 +1442,162 @@ async def analyze_face_shape_endpoint(
         coins_awarded=coins_awarded,
         first_time=first_time,
         accepted=True,
+    )
+
+
+# Tunable: reject visual skin-type results below this Gemini confidence (%).
+SKIN_TYPE_MIN_CONFIDENCE = 60
+
+
+class SkinTypeAnalyzeResponse(BaseModel):
+    skin_type: str = ""
+    sensitivity_level: str = ""
+    confidence: int = 0
+    note: str = ""
+    accepted: bool = True
+    source: str = "visual"
+
+
+class SkinAttributesUpdate(BaseModel):
+    skin_type: str
+    sensitivity_level: str
+
+
+@app.post("/skin-type/analyze", response_model=SkinTypeAnalyzeResponse)
+async def analyze_skin_type_endpoint(
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+    image: UploadFile = File(...),
+    language: str = Form(default="ar"),
+):
+    """Classify skin type + sensitivity from a selfie (does not overwrite profile)."""
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+    enforce_feature_access(session, user, "skin_type_detect", consume=False)
+
+    _require_skin_profile(session, user_id)
+    image_bytes = await image.read()
+    if not image_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="الصورة المرسلة فارغة.",
+        )
+    _enforce_max_image_size(image_bytes)
+
+    mime_type = image.content_type or "image/jpeg"
+    try:
+        analysis = await asyncio.to_thread(
+            analyze_skin_type,
+            image_bytes,
+            mime_type,
+            language,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"فشل تحليل نوع البشرة: {exc}",
+        )
+
+    skin_type = str(analysis.get("skin_type") or "").strip().lower()
+    sensitivity = str(analysis.get("sensitivity_level") or "").strip().lower()
+    confidence = int(analysis.get("confidence") or 0)
+    note = str(analysis.get("note") or "").strip()
+
+    if confidence < SKIN_TYPE_MIN_CONFIDENCE:
+        return SkinTypeAnalyzeResponse(
+            skin_type="",
+            sensitivity_level="",
+            confidence=confidence,
+            note=note,
+            accepted=False,
+            source="visual",
+        )
+
+    if skin_type not in SKIN_TYPE_IDS:
+        skin_type = "normal"
+    if sensitivity not in SENSITIVITY_LEVEL_IDS:
+        sensitivity = "medium"
+
+    tier = effective_tier(user)
+    if tier == "standard":
+        increment_usage(
+            session,
+            user_id=user_id,
+            feature="skin_type_detect",
+            period="lifetime",
+        )
+    elif tier == "vip":
+        increment_usage(
+            session,
+            user_id=user_id,
+            feature="skin_type_detect",
+            period="monthly",
+        )
+
+    return SkinTypeAnalyzeResponse(
+        skin_type=skin_type,
+        sensitivity_level=sensitivity,
+        confidence=confidence,
+        note=note,
+        accepted=True,
+        source="visual",
+    )
+
+
+@app.patch("/profile/skin-attributes", response_model=ProfileSaveResponse)
+def update_skin_attributes(
+    payload: SkinAttributesUpdate,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    """Update only skin_type + sensitivity_level (keeps cycle / age intact)."""
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+
+    skin_type = payload.skin_type.strip().lower()
+    sensitivity = payload.sensitivity_level.strip().lower()
+    if skin_type not in SKIN_TYPE_IDS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="نوع بشرة غير صالح.",
+        )
+    if sensitivity not in SENSITIVITY_LEVEL_IDS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="مستوى حساسية غير صالح.",
+        )
+
+    skin_profile = session.exec(
+        select(SkinProfile).where(SkinProfile.user_id == user_id)
+    ).first()
+    if skin_profile is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="ملف البشرة غير موجود",
+        )
+
+    skin_profile.skin_type = skin_type
+    skin_profile.sensitivity_level = sensitivity
+    session.add(skin_profile)
+    session.commit()
+    session.refresh(skin_profile)
+
+    cycle = _get_latest_cycle(session, user_id)
+    if cycle is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="بيانات الدورة غير موجودة",
+        )
+
+    return ProfileSaveResponse(
+        message="تم تحديث نوع البشرة والحساسية",
+        profile=_build_profile_response(
+            skin_profile,
+            cycle,
+            birth_date=user.birth_date,
+        ),
     )
 
 

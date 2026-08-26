@@ -1065,6 +1065,111 @@ Rules:
     }
 
 
+SKIN_TYPE_IDS = ("oily", "dry", "combination", "normal")
+SENSITIVITY_LEVEL_IDS = ("low", "medium", "high")
+
+
+class CompactSkinTypeResult(BaseModel):
+    """Classify skin type + sensitivity from a clear selfie — compact JSON only."""
+
+    skin_type: Literal["oily", "dry", "combination", "normal"] = Field(
+        description="Primary skin-type class from visible cues"
+    )
+    sensitivity_level: Literal["low", "medium", "high"] = Field(
+        description="Apparent sensitivity level from redness/reactivity cues"
+    )
+    confidence: int = Field(description="Confidence percentage from 0 to 100")
+    note: str = Field(
+        description="Max 15 words, one short clause naming the key visual cue"
+    )
+
+    @field_validator("confidence")
+    @classmethod
+    def _clamp_confidence(cls, value: int) -> int:
+        try:
+            n = int(value)
+        except Exception:
+            n = 0
+        return max(0, min(100, n))
+
+    @field_validator("note")
+    @classmethod
+    def _trim_note(cls, value: str) -> str:
+        text = " ".join((value or "").split())
+        words = text.split()
+        if len(words) > 15:
+            text = " ".join(words[:15])
+        return text
+
+
+def analyze_skin_type(
+    image_bytes: bytes,
+    mime_type: str,
+    language: str = "ar",
+) -> dict:
+    """Classify skin type + sensitivity from a clear selfie — not condition scores."""
+    lang = _normalize_language(language)
+    note_lang = "English" if lang == "en" else "Arabic"
+
+    prompt = f"""You are classifying skin type and sensitivity from a clear front-facing selfie.
+
+Return ONLY compact JSON (no prose paragraphs):
+- skin_type: exactly one of oily, dry, combination, normal
+- sensitivity_level: exactly one of low, medium, high
+- confidence: integer 0-100
+- note: max 15 words in {note_lang}, one short clause about the main visual cue
+  (e.g. T-zone shine, flaky patches, visible pores, redness)
+
+Visual cues (best effort, not a medical diagnosis):
+- oily: widespread shine / enlarged pores across the face
+- dry: tight-looking / dull / flaky patches, pores less visible
+- combination: shine mainly on T-zone (forehead/nose), drier cheeks
+- normal: balanced, neither very shiny nor very dry
+- sensitivity high: noticeable redness, irritation, reactive look
+- sensitivity medium: mild redness or uneven tone
+- sensitivity low: calm even tone without reactive signs
+
+Rules:
+1) Prefer the single best-matching class; do not invent other type names.
+2) If the photo is unclear / not a face, still pick closest values and set
+   confidence low (under 40) with a short note that the photo was unclear.
+3) Field names stay English. Do NOT write long skincare advice — Flutter owns copy.
+"""
+
+    response = _generate_content_logged(
+        operation="skin_type",
+        model=PREMIUM_MODEL_NAME,
+        contents=[
+            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+            prompt,
+        ],
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=CompactSkinTypeResult,
+        ),
+    )
+
+    if response.parsed is not None:
+        parsed = response.parsed
+        if not isinstance(parsed, CompactSkinTypeResult):
+            parsed = CompactSkinTypeResult.model_validate(parsed)
+    else:
+        parsed = CompactSkinTypeResult.model_validate_json(response.text or "{}")
+
+    skin_type = str(parsed.skin_type).strip().lower()
+    if skin_type not in SKIN_TYPE_IDS:
+        skin_type = "normal"
+    sensitivity = str(parsed.sensitivity_level).strip().lower()
+    if sensitivity not in SENSITIVITY_LEVEL_IDS:
+        sensitivity = "medium"
+    return {
+        "skin_type": skin_type,
+        "sensitivity_level": sensitivity,
+        "confidence": int(parsed.confidence),
+        "note": (parsed.note or "").strip(),
+    }
+
+
 UNDERTONE_IDS = ("warm", "cool", "neutral")
 SEASON_BASIC_IDS = ("spring", "summer", "autumn", "winter")
 SEASON_DETAILED_IDS = (
