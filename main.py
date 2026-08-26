@@ -1520,7 +1520,7 @@ async def analyze_skin_type_endpoint(
         sensitivity = "medium"
 
     tier = effective_tier(user)
-    if tier == "standard":
+    if tier in ("free", "standard"):
         increment_usage(
             session,
             user_id=user_id,

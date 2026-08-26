@@ -49,10 +49,11 @@ FEATURE_POLICIES: dict[str, dict[str, dict[str, Any]]] = {
         "standard": {"lifetime_limit": 3},
         "vip": {"monthly_limit": 20},
     },
-    # Visual skin-type + sensitivity classify (selfie). Quiz path is client-only.
+    # Visual skin-type + sensitivity classify — basic profile attribute (free+).
+    # Light lifetime cap only to curb Gemini abuse, not a paywall.
     "skin_type_detect": {
-        "free": {"forbidden": True, "required_tier": "standard"},
-        "standard": {"lifetime_limit": 5},
+        "free": {"lifetime_limit": 5},
+        "standard": {"lifetime_limit": 10},
         "vip": {"monthly_limit": 30},
     },
     # 15-day VIP treatment course suggested after a low face-scan score.
