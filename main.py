@@ -1216,6 +1216,11 @@ def _user_cycle_phase(session: Session, user_id: int) -> str:
     return _normalize_cycle_phase(cycle.current_phase)
 
 
+def _routine_cycle_adjusted(phase: str) -> bool:
+    """True only when the routine is actually frequency-tuned for the phase."""
+    return phase in {"menstrual", "follicular", "luteal"}
+
+
 class RoutineFromProductsRequest(BaseModel):
     products: list[str]
     language: str = "ar"
@@ -1306,7 +1311,7 @@ def generate_routine_from_products(
         missing_essential_steps=routine.get("missing_essential_steps") or [],
         ingredient_conflicts=conflicts,
         cycle_phase=cycle_phase,
-        cycle_adjusted=cycle_phase != "normal",
+        cycle_adjusted=_routine_cycle_adjusted(cycle_phase),
     )
 
 
@@ -1355,7 +1360,7 @@ def generate_routine(
         expert_advice=routine["expert_advice"],
         missing_essential_steps=[],
         cycle_phase=cycle_phase,
-        cycle_adjusted=cycle_phase != "normal",
+        cycle_adjusted=_routine_cycle_adjusted(cycle_phase),
     )
 
 
