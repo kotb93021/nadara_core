@@ -11,6 +11,7 @@ from models import (
     PaymentOrder,
     Product,
     PromoRedemption,
+    RoutineDailyCompletion,
     ScanHistory,
     SkinProfile,
     User,

@@ -62,6 +62,7 @@ from models import (
     PaymentOrder,
     Product,
     PromoRedemption,
+    RoutineDailyCompletion,
     ScanHistory,
     SkinProfile,
     User,
@@ -1363,6 +1364,95 @@ def generate_routine(
         cycle_adjusted=_routine_cycle_adjusted(cycle_phase),
     )
 
+
+class RoutineDailyCompletionResponse(BaseModel):
+    date: str
+    morning_completed: bool = False
+    evening_completed: bool = False
+
+
+class RoutineDailyCompletionUpdate(BaseModel):
+    slot: str  # morning | evening
+    completed: bool
+    date: str | None = None  # YYYY-MM-DD; defaults to today
+
+
+@app.get("/routine/daily-completion", response_model=RoutineDailyCompletionResponse)
+def get_routine_daily_completion(
+    date_str: str | None = Query(default=None, alias="date"),
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    """Return today's (or given day's) morning/evening completion flags."""
+    day = _parse_routine_day(date_str)
+    row = session.exec(
+        select(RoutineDailyCompletion).where(
+            RoutineDailyCompletion.user_id == user_id,
+            RoutineDailyCompletion.completion_date == day,
+        )
+    ).first()
+    return RoutineDailyCompletionResponse(
+        date=day.isoformat(),
+        morning_completed=bool(row and row.morning_completed),
+        evening_completed=bool(row and row.evening_completed),
+    )
+
+
+@app.post("/routine/daily-completion", response_model=RoutineDailyCompletionResponse)
+def upsert_routine_daily_completion(
+    payload: RoutineDailyCompletionUpdate,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    """Upsert morning/evening completed boolean for a calendar day (no coins)."""
+    slot = (payload.slot or "").strip().lower()
+    if slot not in {"morning", "evening"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="slot يجب أن يكون morning أو evening.",
+        )
+    day = _parse_routine_day(payload.date)
+    row = session.exec(
+        select(RoutineDailyCompletion).where(
+            RoutineDailyCompletion.user_id == user_id,
+            RoutineDailyCompletion.completion_date == day,
+        )
+    ).first()
+    if row is None:
+        row = RoutineDailyCompletion(
+            user_id=user_id,
+            completion_date=day,
+            morning_completed=False,
+            evening_completed=False,
+        )
+        session.add(row)
+
+    if slot == "morning":
+        row.morning_completed = bool(payload.completed)
+    else:
+        row.evening_completed = bool(payload.completed)
+    row.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+
+    return RoutineDailyCompletionResponse(
+        date=day.isoformat(),
+        morning_completed=bool(row.morning_completed),
+        evening_completed=bool(row.evening_completed),
+    )
+
+
+def _parse_routine_day(raw: str | None) -> date:
+    if not raw or not str(raw).strip():
+        return date.today()
+    try:
+        return date.fromisoformat(str(raw).strip()[:10])
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="تاريخ غير صالح. استخدمي YYYY-MM-DD.",
+        ) from exc
 
 
 # Tunable: reject face-shape results below this Gemini confidence (%).

@@ -248,3 +248,35 @@ class CoinTransaction(SQLModel, table=True):
     action_type: str = Field(index=True)
     coins_earned: int = Field(default=0)
     created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+# ==========================================
+# 12. إكمال روتين اليوم (صباح/مساء) — إحصائيات لاحقًا
+# ==========================================
+class RoutineDailyCompletion(SQLModel, table=True):
+    """One row per user per calendar day: morning/evening completion flags only.
+
+    No coins/points — visual accomplishment lives on the client. Stored so we
+    can compute continuity stats later (e.g. days completed this month).
+    """
+
+    __tablename__ = "routine_daily_completion"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "completion_date",
+            name="uq_routine_daily_completion_user_date",
+        ),
+        Index(
+            "ix_routine_daily_completion_user_date",
+            "user_id",
+            "completion_date",
+        ),
+    )
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.user_id", index=True)
+    completion_date: date = Field(index=True)
+    morning_completed: bool = Field(default=False)
+    evening_completed: bool = Field(default=False)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
