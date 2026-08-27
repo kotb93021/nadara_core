@@ -20,6 +20,7 @@ from ai_service import (
     SKIN_TYPE_IDS,
     SENSITIVITY_LEVEL_IDS,
     _normalize_country_code,
+    _normalize_cycle_phase,
     _normalize_language,
     analyze_face_shape,
     analyze_face_skin,
@@ -1204,6 +1205,15 @@ class RoutineGenerateResponse(BaseModel):
     expert_advice: str
     missing_essential_steps: list[str] = []
     ingredient_conflicts: list[IngredientConflictWarning] = []
+    cycle_phase: str = "normal"
+    cycle_adjusted: bool = False
+
+
+def _user_cycle_phase(session: Session, user_id: int) -> str:
+    cycle = _get_latest_cycle(session, user_id)
+    if cycle is None:
+        return "normal"
+    return _normalize_cycle_phase(cycle.current_phase)
 
 
 class RoutineFromProductsRequest(BaseModel):
@@ -1240,6 +1250,8 @@ def generate_routine_from_products(
             detail="أضيفي منتجاً واحداً على الأقل.",
         )
 
+    cycle_phase = _user_cycle_phase(session, user_id)
+
     try:
         routine = generate_routine_from_owned_products(
             skin_profile.skin_type,
@@ -1247,6 +1259,7 @@ def generate_routine_from_products(
             payload.language,
             country_code=getattr(user, "country", None) or "EG",
             user_name=first_name(user.full_name),
+            current_phase=cycle_phase,
         )
     except Exception as exc:
         raise HTTPException(
@@ -1292,6 +1305,8 @@ def generate_routine_from_products(
         expert_advice=routine["expert_advice"],
         missing_essential_steps=routine.get("missing_essential_steps") or [],
         ingredient_conflicts=conflicts,
+        cycle_phase=cycle_phase,
+        cycle_adjusted=cycle_phase != "normal",
     )
 
 
@@ -1315,6 +1330,7 @@ def generate_routine(
     )
 
     skin_profile = _require_skin_profile(session, user_id)
+    cycle_phase = _user_cycle_phase(session, user_id)
 
     try:
         routine = generate_skin_routine(
@@ -1323,6 +1339,7 @@ def generate_routine(
             payload.language,
             country_code=getattr(user, "country", None) or "EG",
             user_name=first_name(user.full_name),
+            current_phase=cycle_phase,
         )
     except Exception as exc:
         raise HTTPException(
@@ -1337,6 +1354,8 @@ def generate_routine(
         night_steps=routine["night_steps"],
         expert_advice=routine["expert_advice"],
         missing_essential_steps=[],
+        cycle_phase=cycle_phase,
+        cycle_adjusted=cycle_phase != "normal",
     )
 
 

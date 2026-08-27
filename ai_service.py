@@ -712,6 +712,7 @@ def generate_skin_routine(
     language: str = "ar",
     country_code: str = "",
     user_name: str = "",
+    current_phase: str = "normal",
 ) -> dict:
     """
     توليد روتين عناية كامل مخصص بناءً على نوع البشرة والمشكلة الحالية.
@@ -725,6 +726,7 @@ def generate_skin_routine(
         skin_type: نوع بشرة المستخدمة (مثل: دهنية، جافة، مختلطة).
         skin_concern: المشكلة البشرية الحالية (مثل: حب شباب، تصبغات، جفاف).
         user_name: اسم المستخدمة الأول لمخاطبتها به بدل الألقاب العامة.
+        current_phase: menstrual | follicular | ovulation | luteal | normal
 
     Returns:
         dict يحتوي على: morning_steps, night_steps, expert_advice
@@ -734,7 +736,8 @@ def generate_skin_routine(
     country = _normalize_country_code(country_code) or "XX"
     skin = (skin_type or "").strip().lower()
     concern = (skin_concern or "").strip().lower()
-    cache_key = f"routine|{lang}|{country}|{skin}|{concern}"
+    phase = _normalize_cycle_phase(current_phase)
+    cache_key = f"routine|{lang}|{country}|{skin}|{concern}|{phase}"
 
     cached = skin_routine_cache.get(cache_key)
     if cached is not None:
@@ -744,22 +747,27 @@ def generate_skin_routine(
     tone_block = _dialect_tone_block(
         lang, country_code, user_name=NAME_PLACEHOLDER
     )
+    phase_block = _routine_cycle_phase_prompt(phase)
 
     prompt = f"""You are "Ciloria", an expert dermatology pharmacist creating a personalized skincare routine.
 
 User profile:
 - Skin type: {skin_type}
 - Current skin concern: {skin_concern}
+- Current menstrual-cycle phase: {phase}
 
 Tone for every text field below ({lang_label}):
 {tone_block}
 
+Cycle-phase frequency guidance (IMPORTANT — adjust USAGE FREQUENCY / EMPHASIS of product types already appropriate for her, do NOT invent new shopping lists or brand names):
+{phase_block}
+
 Instructions:
-- Create a complete AM and PM skincare routine tailored to this skin type and concern.
+- Create a complete AM and PM skincare routine tailored to this skin type, concern, and cycle phase.
 - morning_steps must be an ordered list of exactly 3 short, friendly steps in {lang_label} for the morning routine (product type only, one line each, use " -> " style phrasing is OK inside each step).
 - night_steps must be an ordered list of exactly 3 short, friendly steps in {lang_label} for the evening routine.
-- Each step should be one concise sentence describing the product type and how to use it.
-- expert_advice must be a warm, friendly general tip in {lang_label} from a pharmacy expert (2-3 sentences).
+- Each step should be one concise sentence describing the product type and how to use it (include gentle frequency cues when phase requires dialing actives up/down).
+- expert_advice must be a warm, friendly general tip in {lang_label} from a pharmacy expert (2-3 sentences). If the phase changes how often to use actives, mention that softly.
 - Do not recommend specific brand names. Focus on product categories and active ingredients when helpful.
 - Return ONLY valid JSON matching the required schema. Field names must stay in English."""
 
@@ -767,6 +775,44 @@ Instructions:
     skin_routine_cache.set(cache_key, routine)
     print(f"[content_cache] store op=routine_generate key={cache_key}")
     return _personalize_routine_dict(routine, user_name)
+
+
+def _normalize_cycle_phase(value: str | None) -> str:
+    phase = (value or "normal").strip().lower()
+    if phase in {"menstrual", "follicular", "ovulation", "luteal", "normal"}:
+        return phase
+    return "normal"
+
+
+def _routine_cycle_phase_prompt(phase: str) -> str:
+    """Guidance for adjusting frequency/emphasis of existing routine categories."""
+    if phase == "menstrual":
+        return (
+            "MENSTRUAL (period days): Skin is often more sensitive. "
+            "Reduce frequency/emphasis of strong actives (retinoids, strong AHAs/BHAs) "
+            "if they would normally appear — use them sparingly or pause. "
+            "Prioritize gentle cleansing and soothing hydration/barrier care."
+        )
+    if phase == "follicular":
+        return (
+            "FOLLICULAR (after period): Skin usually tolerates more. "
+            "If active ingredients fit her baseline routine, you may gradually "
+            "increase their frequency/emphasis (still keep the routine to 3+3 steps)."
+        )
+    if phase == "ovulation":
+        return (
+            "OVULATION: Keep her baseline routine essentially as usual — "
+            "no major frequency changes. Maintain balance and consistency."
+        )
+    if phase == "luteal":
+        return (
+            "LUTEAL (pre-period): Lean slightly deeper cleansing and oil-balance "
+            "steps if they fit her categories. Avoid heavy/occlusive or pore-clogging "
+            "emphasis. Keep strong actives measured, not aggressive."
+        )
+    return (
+        "No reliable cycle phase — use a balanced baseline routine for her skin type."
+    )
 
 
 def _generate_skin_routine_with_fallback(prompt: str) -> dict:
@@ -820,6 +866,7 @@ def generate_routine_from_owned_products(
     language: str = "ar",
     country_code: str = "",
     user_name: str = "",
+    current_phase: str = "normal",
 ) -> dict:
     """Build AM/PM routine from products the user already owns."""
     lang = _normalize_language(language)
@@ -828,6 +875,8 @@ def generate_routine_from_owned_products(
     cleaned = [p.strip() for p in product_names if p and p.strip()]
     if not cleaned:
         raise ValueError("At least one product name is required.")
+    phase = _normalize_cycle_phase(current_phase)
+    phase_block = _routine_cycle_phase_prompt(phase)
 
     products_block = "\n".join(f"- {name}" for name in cleaned)
 
@@ -835,6 +884,7 @@ def generate_routine_from_owned_products(
 
 User profile:
 - Skin type: {skin_type}
+- Current menstrual-cycle phase: {phase}
 
 Products the user currently owns (names as entered):
 {products_block}
@@ -842,13 +892,20 @@ Products the user currently owns (names as entered):
 Tone for every text field below ({lang_label}):
 {tone_block}
 
+Cycle-phase frequency guidance (IMPORTANT — adjust WHEN/HOW OFTEN to use her OWN products; do NOT suggest buying new products):
+{phase_block}
+
 Instructions:
 - Assign these owned products into a SAFE morning and evening routine (exactly 3 steps each).
 - Prevent ingredient conflicts (e.g., do not combine strong retinoids with acids in the same routine without spacing).
+- During menstrual phase, lower frequency of strong retinoids/acids among owned products; favor gentle/hydrating owned items.
+- During follicular phase, you may schedule actives a bit more often if she owns them.
+- During ovulation, keep the usual owned-product schedule with minimal change.
+- During luteal phase, prefer slightly deeper cleanse / oil-balance owned products; avoid heavy/clogging emphasis.
 - Use the user's product names when they fit a step; if a step needs a category they lack, describe the gap in missing_essential_steps.
-- morning_steps and night_steps: exactly 3 concise steps in {lang_label}. Each step names the product or product type and brief usage.
+- morning_steps and night_steps: exactly 3 concise steps in {lang_label}. Each step names the product or product type and brief usage (include frequency cues when phase matters).
 - missing_essential_steps: list in {lang_label} any essential steps not covered by owned products (e.g., sunscreen AM). Empty list if complete.
-- expert_advice: 2-3 warm sentences in {lang_label} explaining the schedule and safety notes.
+- expert_advice: 2-3 warm sentences in {lang_label} explaining the schedule, safety notes, and any cycle-phase frequency tweak.
 - Return ONLY valid JSON matching the required schema. Field names must stay in English."""
 
     last_error: Exception | None = None
