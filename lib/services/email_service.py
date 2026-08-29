@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -29,6 +30,7 @@ class EmailSettings(BaseSettings):
     sendgrid_api_key: str = ""
     sendgrid_from_email: str = "hello@ciloria.com"
     sendgrid_from_name: str = "Ciloria"
+    support_inbox_email: str = "support@ciloria.com"
     public_api_base_url: str = "https://nadara-core-production.up.railway.app"
     # Public marketing/app site — used for HTTPS email links (Gmail-safe fallback).
     public_web_base_url: str = "https://ciloria.com"
@@ -285,7 +287,13 @@ def build_reset_password_email_html(*, first_name: str, token: str) -> str:
     return _wrap_email(title="إعادة تعيين كلمة السر | Ciloria", body_html=body)
 
 
-async def send_email(*, to_email: str, subject: str, html_content: str) -> bool:
+async def send_email(
+    *,
+    to_email: str,
+    subject: str,
+    html_content: str,
+    reply_to: str | None = None,
+) -> bool:
     """Send via SendGrid. Returns False (and logs) when misconfigured or API fails —
     callers should not leak whether an email exists based on this alone."""
     api_key = (email_settings.sendgrid_api_key or "").strip()
@@ -293,7 +301,7 @@ async def send_email(*, to_email: str, subject: str, html_content: str) -> bool:
         logger.warning("SENDGRID_API_KEY missing — skipping email to %s", to_email)
         return False
 
-    payload = {
+    payload: dict = {
         "personalizations": [{"to": [{"email": to_email}]}],
         "from": {
             "email": email_settings.sendgrid_from_email,
@@ -302,6 +310,9 @@ async def send_email(*, to_email: str, subject: str, html_content: str) -> bool:
         "subject": subject,
         "content": [{"type": "text/html", "value": html_content}],
     }
+    reply = (reply_to or "").strip()
+    if reply:
+        payload["reply_to"] = {"email": reply}
 
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
@@ -324,6 +335,65 @@ async def send_email(*, to_email: str, subject: str, html_content: str) -> bool:
     except Exception:
         logger.exception("SendGrid request failed for %s", to_email)
         return False
+
+
+def build_support_request_email_html(
+    *,
+    subject: str,
+    body: str,
+    user_email: str,
+    subscription_tier: str,
+    app_version: str,
+    user_name: str = "",
+) -> str:
+    name = html.escape((user_name or "").strip() or "—")
+    safe_subject = html.escape((subject or "").strip() or "—")
+    safe_body = html.escape((body or "").strip() or "—").replace("\n", "<br/>")
+    safe_email = html.escape((user_email or "").strip() or "—")
+    tier = html.escape((subscription_tier or "free").strip() or "free")
+    version = html.escape((app_version or "").strip() or "—")
+    content = f"""
+      <h1 style="margin:0 0 12px 0;font-size:22px;color:{_SAGE};font-weight:700;">
+        رسالة دعم فني من التطبيق
+      </h1>
+      <p style="margin:0 0 10px 0;text-align:right;"><strong>الاسم:</strong> {name}</p>
+      <p style="margin:0 0 10px 0;text-align:right;"><strong>إيميل المستخدمة:</strong> {safe_email}</p>
+      <p style="margin:0 0 10px 0;text-align:right;"><strong>الاشتراك:</strong> {tier}</p>
+      <p style="margin:0 0 10px 0;text-align:right;"><strong>نسخة التطبيق:</strong> {version}</p>
+      <p style="margin:0 0 10px 0;text-align:right;"><strong>الموضوع:</strong> {safe_subject}</p>
+      <div style="margin:18px 0 0 0;padding:16px;background:{_CREAM};border-radius:14px;
+                  text-align:right;color:{_BODY};line-height:1.7;">
+        <strong>التفاصيل</strong><br/>{safe_body}
+      </div>
+    """
+    return _wrap_email(title="دعم فني | Ciloria", body_html=content)
+
+
+async def send_support_request_email(
+    *,
+    subject: str,
+    body: str,
+    user_email: str,
+    subscription_tier: str,
+    app_version: str,
+    user_name: str = "",
+) -> bool:
+    inbox = (email_settings.support_inbox_email or "support@ciloria.com").strip()
+    html = build_support_request_email_html(
+        subject=subject,
+        body=body,
+        user_email=user_email,
+        subscription_tier=subscription_tier,
+        app_version=app_version,
+        user_name=user_name,
+    )
+    mail_subject = f"[Ciloria Support] {(subject or '').strip()[:80] or 'رسالة جديدة'}"
+    return await send_email(
+        to_email=inbox,
+        subject=mail_subject,
+        html_content=html,
+        reply_to=user_email,
+    )
 
 
 async def send_verification_email(*, to_email: str, full_name: str, token: str) -> bool:

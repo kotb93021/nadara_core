@@ -1455,6 +1455,72 @@ def _parse_routine_day(raw: str | None) -> date:
         ) from exc
 
 
+class SupportRequestPayload(BaseModel):
+    subject: str
+    body: str
+    contact_email: str | None = None
+    app_version: str = ""
+
+
+class SupportRequestResponse(BaseModel):
+    message: str
+
+
+@app.post("/support/contact", response_model=SupportRequestResponse)
+@limiter.limit("5/hour")
+async def submit_support_request(
+    request: Request,
+    payload: SupportRequestPayload,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    """Forward in-app support form to support@ciloria.com via SendGrid (no Zoho)."""
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+
+    subject = (payload.subject or "").strip()
+    body = (payload.body or "").strip()
+    if len(subject) < 3:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="اكتبي موضوعًا أوضح شوية.",
+        )
+    if len(body) < 10:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="اكتبي تفاصيل أكتر عن المشكلة.",
+        )
+
+    contact = (payload.contact_email or user.email or "").strip()
+    if "@" not in contact:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="إيميل التواصل غير صالح.",
+        )
+
+    from lib.services.email_service import send_support_request_email
+
+    tier = effective_tier(user)
+    sent = await send_support_request_email(
+        subject=subject[:200],
+        body=body[:4000],
+        user_email=contact,
+        subscription_tier=tier,
+        app_version=(payload.app_version or "").strip()[:40],
+        user_name=user.full_name or "",
+    )
+    if not sent:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="تعذّر إرسال الرسالة دلوقتي. حاولي بعد شوية.",
+        )
+
+    return SupportRequestResponse(
+        message="وصلتنا رسالتك، هنرد عليكِ خلال 24-48 ساعة على إيميلك 🌸",
+    )
+
+
 # Tunable: reject face-shape results below this Gemini confidence (%).
 FACE_SHAPE_MIN_CONFIDENCE = 65
 
