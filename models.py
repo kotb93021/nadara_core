@@ -166,6 +166,7 @@ class FaceScan(SQLModel, table=True):
     pigmentation_score: int = Field(default=0)
     radiance_score: int = Field(default=0)
     overall_score: int = Field(default=0)
+    estimated_skin_age: int = Field(default=0)  # apparent skin age (years)
     summary: str = Field(default="")
     advice: str = Field(default="")
     concerns: list = Field(default_factory=list, sa_column=Column(JSON))

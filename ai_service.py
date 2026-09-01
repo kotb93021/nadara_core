@@ -944,11 +944,23 @@ class FaceSkinAnalysisResult(BaseModel):
     )
     radiance_score: int = Field(description="1-10, higher means more radiance/glow")
     overall_score: int = Field(description="1-10 overall skin wellness score")
+    estimated_skin_age: int = Field(
+        description="Approximate apparent skin age in whole years from visual cues only"
+    )
     summary: str = Field(description="Short friendly summary of skin condition")
     advice: str = Field(description="Actionable skincare advice for progress")
     concerns: list[str] = Field(
         description="Up to 5 short concern labels e.g. acne, pigmentation, dullness"
     )
+
+    @field_validator("estimated_skin_age")
+    @classmethod
+    def _clamp_skin_age(cls, value: int) -> int:
+        try:
+            n = int(value)
+        except Exception:
+            n = 25
+        return max(14, min(80, n))
 
 
 class TreatmentCourseProduct(BaseModel):
@@ -1399,6 +1411,11 @@ Score each dimension from 1 (needs attention) to 10 (excellent):
 - pigmentation_score (even tone)
 - radiance_score (glow / freshness)
 - overall_score
+
+Also estimate:
+- estimated_skin_age: integer apparent skin age in years from visible cues
+  (texture, firmness look, under-eye, radiance). Best-effort only — not a
+  medical age. Typical adult range ~16–70.
 
 Also provide:
 - summary: 1-2 short sentences

@@ -1903,6 +1903,7 @@ class FaceScanResponse(BaseModel):
     pigmentation_score: int
     radiance_score: int
     overall_score: int
+    estimated_skin_age: int = 0
     summary: str
     advice: str
     concerns: list[str] = []
@@ -1947,12 +1948,17 @@ async def analyze_face_scan(
             detail=f"فشل تحليل صورة الوجه: {exc}",
         )
 
+    estimated_age = int(analysis.get("estimated_skin_age") or 0)
+    if estimated_age < 14 or estimated_age > 80:
+        estimated_age = 0
+
     row = FaceScan(
         user_id=user_id,
         acne_score=int(analysis.get("acne_score") or 0),
         pigmentation_score=int(analysis.get("pigmentation_score") or 0),
         radiance_score=int(analysis.get("radiance_score") or 0),
         overall_score=int(analysis.get("overall_score") or 0),
+        estimated_skin_age=estimated_age,
         summary=str(analysis.get("summary") or ""),
         advice=str(analysis.get("advice") or ""),
         concerns=list(analysis.get("concerns") or []),
@@ -1975,6 +1981,7 @@ async def analyze_face_scan(
         pigmentation_score=row.pigmentation_score,
         radiance_score=row.radiance_score,
         overall_score=row.overall_score,
+        estimated_skin_age=int(getattr(row, "estimated_skin_age", 0) or 0),
         summary=row.summary,
         advice=row.advice,
         concerns=list(row.concerns or []),
@@ -2001,6 +2008,7 @@ def face_scan_history(
             pigmentation_score=row.pigmentation_score,
             radiance_score=row.radiance_score,
             overall_score=row.overall_score,
+            estimated_skin_age=int(getattr(row, "estimated_skin_age", 0) or 0),
             summary=row.summary,
             advice=row.advice,
             concerns=list(row.concerns or []),

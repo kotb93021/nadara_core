@@ -58,6 +58,7 @@ def _apply_lightweight_migrations() -> None:
     from sqlalchemy import text
 
     statements = [
+        "ALTER TABLE facescan ADD COLUMN IF NOT EXISTS estimated_skin_age INTEGER DEFAULT 0",
         "ALTER TABLE skinprofile ADD COLUMN IF NOT EXISTS age_range VARCHAR DEFAULT ''",
         "ALTER TABLE skinprofile ADD COLUMN IF NOT EXISTS face_shape VARCHAR DEFAULT ''",
         "ALTER TABLE skinprofile ADD COLUMN IF NOT EXISTS undertone VARCHAR DEFAULT ''",
@@ -96,6 +97,7 @@ def _apply_lightweight_migrations() -> None:
             "ALTER TABLE user ADD COLUMN verification_token_expiry DATETIME",
             "ALTER TABLE user ADD COLUMN reset_password_token VARCHAR",
             "ALTER TABLE user ADD COLUMN reset_password_token_expiry DATETIME",
+            "ALTER TABLE facescan ADD COLUMN estimated_skin_age INTEGER DEFAULT 0",
             "UPDATE user SET email_verified = 1 WHERE email_verified = 0 AND verification_token IS NULL",
         ]
 
