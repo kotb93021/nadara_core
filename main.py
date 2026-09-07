@@ -22,10 +22,8 @@ from ai_service import (
     _normalize_country_code,
     _normalize_cycle_phase,
     _normalize_language,
-    analyze_face_shape,
     analyze_face_skin,
     analyze_ingredients,
-    analyze_personal_color,
     analyze_skin_type,
     extract_package_from_image,
     first_name,
@@ -43,10 +41,6 @@ from lib.services.paymob_service import (
     PaymobServiceError,
     normalize_plan_type,
     paymob_service,
-)
-from lib.services.progress_service import (
-    award_first_color_analysis_bonus,
-    award_first_face_shape_bonus,
 )
 from lib.services.tier_gate import (
     FEATURE_LOCKED_CODE,
@@ -76,6 +70,19 @@ logger = logging.getLogger(__name__)
 
 # Prevents memory exhaustion from oversized uploads (product photos / selfies).
 MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB
+
+# Generic client-facing 502 — never include exception text in the response.
+_CLIENT_502_DETAIL = "حصل خطأ، حاولي تاني."
+
+
+def _http_502(exc: BaseException, *, context: str) -> HTTPException:
+    """Log the full exception server-side; return a safe generic detail."""
+    # Prefer active exception traceback when called from an `except` block.
+    logger.exception("%s (%s)", context, type(exc).__name__)
+    return HTTPException(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        detail=_CLIENT_502_DETAIL,
+    )
 
 
 def _enforce_max_image_size(image_bytes: bytes) -> None:
@@ -878,10 +885,7 @@ async def analyze_scan(
                 mime_type,
             )
         except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"فشل قراءة المكونات من الصورة: {exc}",
-            )
+            raise _http_502(exc, context="scan OCR extract_package_from_image") from exc
 
         detected_product_name = (ocr.product_name or "").strip()
         detected_brand = (ocr.brand or "").strip()
@@ -998,10 +1002,7 @@ async def analyze_scan(
             NAME_PLACEHOLDER,
         )
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"فشل تحليل المكونات: {exc}",
-        )
+        raise _http_502(exc, context="scan analyze_ingredients") from exc
 
     if not allow_alternatives:
         analysis["recommended_alternatives"] = []
@@ -1177,10 +1178,7 @@ def get_today_insight(
             user_name=first_name(user.full_name),
         )
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"فشل توليد النصيحة اليومية: {exc}",
-        )
+        raise _http_502(exc, context="insights generate_daily_tip") from exc
 
     return TodayInsightResponse(
         skin_type=skin_profile.skin_type,
@@ -1268,10 +1266,7 @@ def generate_routine_from_products(
             current_phase=cycle_phase,
         )
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"فشل بناء الروتين من منتجاتك: {exc}",
-        )
+        raise _http_502(exc, context="routine from_products") from exc
 
     conflicts: list[IngredientConflictWarning] = []
     if can_access_feature(user, "ingredient_conflict"):
@@ -1348,10 +1343,7 @@ def generate_routine(
             current_phase=cycle_phase,
         )
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"فشل توليد روتين العناية: {exc}",
-        )
+        raise _http_502(exc, context="routine generate") from exc
 
     return RoutineGenerateResponse(
         skin_type=skin_profile.skin_type,
@@ -1521,10 +1513,7 @@ async def submit_support_request(
     )
 
 
-# Tunable: reject face-shape results below this Gemini confidence (%).
-FACE_SHAPE_MIN_CONFIDENCE = 65
-
-
+# Face-shape feature retired — endpoint kept only to return 410 Gone.
 class FaceShapeResponse(BaseModel):
     shape: str
     confidence: int
@@ -1537,91 +1526,12 @@ class FaceShapeResponse(BaseModel):
 @app.post("/face-shape", response_model=FaceShapeResponse)
 async def analyze_face_shape_endpoint(
     user_id: int = Depends(get_current_user_id),
-    session: Session = Depends(get_session),
-    image: UploadFile = File(...),
-    language: str = Form(default="ar"),
 ):
-    """Classify face shape from a clear selfie; store on SkinProfile."""
-    user = session.get(User, user_id)
-    if user is None:
-        raise HTTPException(status_code=401, detail="User not found.")
-    enforce_feature_access(session, user, "face_shape", consume=False)
-
-    skin_profile = _require_skin_profile(session, user_id)
-    image_bytes = await image.read()
-    if not image_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="الصورة المرسلة فارغة.",
-        )
-    _enforce_max_image_size(image_bytes)
-
-    mime_type = image.content_type or "image/jpeg"
-    try:
-        analysis = await asyncio.to_thread(
-            analyze_face_shape,
-            image_bytes,
-            mime_type,
-            language,
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"فشل تحليل شكل الوجه: {exc}",
-        )
-
-    shape = str(analysis.get("shape") or "").strip().lower()
-    confidence = int(analysis.get("confidence") or 0)
-    note = str(analysis.get("note") or "").strip()
-
-    # Low-confidence: do not persist, award coins, or burn quota.
-    if confidence < FACE_SHAPE_MIN_CONFIDENCE:
-        return FaceShapeResponse(
-            shape="",
-            confidence=confidence,
-            note=note,
-            coins_awarded=0,
-            first_time=False,
-            accepted=False,
-        )
-
-    had_shape_before = bool((getattr(skin_profile, "face_shape", None) or "").strip())
-
-    skin_profile.face_shape = shape
-    session.add(skin_profile)
-    session.commit()
-
-    coins_awarded = 0
-    first_time = False
-    if not had_shape_before:
-        if award_first_face_shape_bonus(session, user_id):
-            first_time = True
-            coins_awarded = 20
-
-    # Count successful uses for tier limits (Standard lifetime / VIP monthly).
-    tier = effective_tier(user)
-    if tier == "standard":
-        increment_usage(
-            session,
-            user_id=user_id,
-            feature="face_shape",
-            period="lifetime",
-        )
-    elif tier == "vip":
-        increment_usage(
-            session,
-            user_id=user_id,
-            feature="face_shape",
-            period="monthly",
-        )
-
-    return FaceShapeResponse(
-        shape=shape,
-        confidence=confidence,
-        note=note,
-        coins_awarded=coins_awarded,
-        first_time=first_time,
-        accepted=True,
+    """Retired feature: no Gemini call and no database writes."""
+    _ = user_id
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail="فيتشر شكل الوجه لم يعد متاحًا.",
     )
 
 
@@ -1674,10 +1584,7 @@ async def analyze_skin_type_endpoint(
             language,
         )
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"فشل تحليل نوع البشرة: {exc}",
-        )
+        raise _http_502(exc, context="skin-type analyze_skin_type") from exc
 
     skin_type = str(analysis.get("skin_type") or "").strip().lower()
     sensitivity = str(analysis.get("sensitivity_level") or "").strip().lower()
@@ -1781,10 +1688,7 @@ def update_skin_attributes(
     )
 
 
-# Tunable: reject color-analysis results below this Gemini confidence (%).
-COLOR_ANALYSIS_MIN_CONFIDENCE = 65
-
-
+# Color-analysis feature retired — endpoint kept only to return 410 Gone.
 class ColorAnalysisResponse(BaseModel):
     undertone: str = ""
     season_basic: str = ""
@@ -1799,101 +1703,12 @@ class ColorAnalysisResponse(BaseModel):
 @app.post("/color-analysis", response_model=ColorAnalysisResponse)
 async def analyze_color_endpoint(
     user_id: int = Depends(get_current_user_id),
-    session: Session = Depends(get_session),
-    image: UploadFile = File(...),
-    language: str = Form(default="ar"),  # kept for client form parity
 ):
-    """Classify undertone + seasonal color type; store on SkinProfile."""
-    _ = language
-    user = session.get(User, user_id)
-    if user is None:
-        raise HTTPException(status_code=401, detail="User not found.")
-    enforce_feature_access(session, user, "color_analysis", consume=False)
-
-    skin_profile = _require_skin_profile(session, user_id)
-    image_bytes = await image.read()
-    if not image_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="الصورة المرسلة فارغة.",
-        )
-    _enforce_max_image_size(image_bytes)
-
-    mime_type = image.content_type or "image/jpeg"
-    try:
-        analysis = await asyncio.to_thread(
-            analyze_personal_color,
-            image_bytes,
-            mime_type,
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"فشل تحليل الألوان الشخصية: {exc}",
-        )
-
-    undertone = str(analysis.get("undertone") or "").strip().lower()
-    season_basic = str(analysis.get("season_basic") or "").strip().lower()
-    season_detailed = str(analysis.get("season_detailed") or "").strip().lower()
-    confidence = int(analysis.get("confidence") or 0)
-    is_vip = effective_tier(user) == "vip"
-
-    # Low-confidence: do not persist, award coins, or burn quota.
-    if confidence < COLOR_ANALYSIS_MIN_CONFIDENCE:
-        return ColorAnalysisResponse(
-            undertone="",
-            season_basic="",
-            season_detailed="",
-            confidence=confidence,
-            coins_awarded=0,
-            first_time=False,
-            accepted=False,
-            vip_details_locked=not is_vip,
-        )
-
-    had_color_before = bool(
-        (getattr(skin_profile, "undertone", None) or "").strip()
-        or (getattr(skin_profile, "season_basic", None) or "").strip()
-    )
-
-    skin_profile.undertone = undertone
-    skin_profile.season_basic = season_basic
-    skin_profile.season_detailed = season_detailed
-    session.add(skin_profile)
-    session.commit()
-
-    coins_awarded = 0
-    first_time = False
-    if not had_color_before:
-        if award_first_color_analysis_bonus(session, user_id):
-            first_time = True
-            coins_awarded = 20
-
-    tier = effective_tier(user)
-    if tier == "standard":
-        increment_usage(
-            session,
-            user_id=user_id,
-            feature="color_analysis",
-            period="lifetime",
-        )
-    elif tier == "vip":
-        increment_usage(
-            session,
-            user_id=user_id,
-            feature="color_analysis",
-            period="monthly",
-        )
-
-    return ColorAnalysisResponse(
-        undertone=undertone,
-        season_basic=season_basic,
-        season_detailed=season_detailed if is_vip else "",
-        confidence=confidence,
-        coins_awarded=coins_awarded,
-        first_time=first_time,
-        accepted=True,
-        vip_details_locked=not is_vip,
+    """Retired feature: no Gemini call and no database writes."""
+    _ = user_id
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail="فيتشر تحليل الألوان الشخصية لم يعد متاحًا.",
     )
 
 
@@ -1943,10 +1758,7 @@ async def analyze_face_scan(
             first_name(user.full_name),
         )
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"فشل تحليل صورة الوجه: {exc}",
-        )
+        raise _http_502(exc, context="face-scan analyze_face_skin") from exc
 
     estimated_age = int(analysis.get("estimated_skin_age") or 0)
     if estimated_age < 14 or estimated_age > 80:
@@ -2072,10 +1884,7 @@ async def treatment_course_recommend(
             user_name=first_name(user.full_name),
         )
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"فشل إنشاء الكورس العلاجي: {exc}",
-        )
+        raise _http_502(exc, context="treatment-course recommend") from exc
 
     products_raw = list(data.get("products") or [])[:2]
     products = [
@@ -2291,10 +2100,7 @@ def create_checkout(
             payment_method=payload.payment_method,
         )
     except PaymobServiceError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=str(exc),
-        ) from exc
+        raise _http_502(exc, context="paymob create_checkout") from exc
 
     # Persist the order server-side BEFORE redirecting to Paymob. The webhook
     # will only trust amount/plan/user_id from this row — never from the
