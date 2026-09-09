@@ -383,6 +383,7 @@ def _apply_high_sensitivity_guardrails(
         return compact
 
     existing_ids = {(f.id or "").casefold() for f in (compact.flags or [])}
+    existing_blob = " | ".join(sorted(existing_ids))
     extra: list[CompactFlag] = []
     why = (
         "مهيج محتمل للبشرة الحساسة جدًا"
@@ -392,7 +393,7 @@ def _apply_high_sensitivity_guardrails(
     for needle, flag_id, why_en in _HIGH_SENSITIVITY_IRRITANT_NEEDLES:
         if needle not in haystack:
             continue
-        if flag_id.casefold() in existing_ids:
+        if flag_id.casefold() in existing_ids or needle in existing_blob:
             continue
         # Avoid duplicate needles mapping to same id.
         if any(f.id.casefold() == flag_id.casefold() for f in extra):
@@ -400,6 +401,7 @@ def _apply_high_sensitivity_guardrails(
         reason = why if reason_lang == "Arabic" else why_en
         extra.append(CompactFlag(id=flag_id, why=reason))
         existing_ids.add(flag_id.casefold())
+        existing_blob = f"{existing_blob} | {flag_id.casefold()}"
 
     if not extra:
         # Still nudge score down if model already flagged irritants but scored high.
