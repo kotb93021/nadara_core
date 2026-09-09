@@ -163,9 +163,14 @@ async def forgot_password(
     payload: ForgotPasswordRequest,
     session: Session = Depends(get_session),
 ):
+    # Always return the same message to avoid email enumeration.
     generic = MessageResponse(
         message="لو الإيميل ده مسجل عندنا، هيوصلك رابط الاستعادة خلال دقايق.",
     )
+    user = session.exec(select(User).where(User.email == payload.email)).first()
+    if user is None:
+        return generic
+
     if was_issued_within(
         user.reset_password_token_expiry,
         ttl=_RESET_TTL,
