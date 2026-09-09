@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from datetime import datetime, timezone
 from typing import Any, Literal
 
@@ -501,6 +502,92 @@ class DailyTipResult(BaseModel):
     )
 
 
+# Canonical phase id → labels the model may use in tip prose (AR + EN).
+_PHASE_ALLOWED_LABELS: dict[str, tuple[str, ...]] = {
+    "menstrual": (
+        "menstrual",
+        "menstruation",
+        "period",
+        "الحيض",
+        "أيام الحيض",
+        "مرحلة الحيض",
+        "أيام الدورة",
+    ),
+    "follicular": (
+        "follicular",
+        "الجريبي",
+        "الطور الجريبي",
+        "مرحلة الجريبي",
+    ),
+    "ovulation": (
+        "ovulation",
+        "ovulatory",
+        "التبويض",
+        "مرحلة التبويض",
+        "يوم التبويض",
+    ),
+    "luteal": (
+        "luteal",
+        "الأصفري",
+        "الطور الأصفري",
+        "اللوتيال",
+        "مرحلة اللوتيال",
+        "قبل الدورة",
+    ),
+    "normal": (),
+}
+
+# Human-readable lock for the prompt (never leave phase as a vague free-form guess).
+_PHASE_PROMPT_LOCK: dict[str, str] = {
+    "menstrual": (
+        "menstrual (أيام الحيض / أيام الدورة). "
+        "Skin is often more sensitive — prioritize gentle care."
+    ),
+    "follicular": (
+        "follicular (الطور الجريبي بعد الحيض). "
+        "Skin usually tolerates actives a bit more."
+    ),
+    "ovulation": (
+        "ovulation (التبويض). "
+        "Keep her baseline routine steady — no major hormonal swing emphasis."
+    ),
+    "luteal": (
+        "luteal (الطور الأصفري / قبل الدورة). "
+        "Oil balance and clogged-pore risk often rise — keep textures light."
+    ),
+    "normal": (
+        "normal (no reliable cycle phase on file). "
+        "Do NOT name any cycle phase (حيض / جريبي / تبويض / أصفري / menstrual / "
+        "follicular / ovulation / luteal)."
+    ),
+}
+
+
+def _tip_mentions_wrong_phase(tip: str, current_phase: str) -> list[str]:
+    """Return foreign phase ids whose labels appear in tip (empty = OK)."""
+    phase = _normalize_cycle_phase(current_phase)
+    text = (tip or "").casefold()
+    if not text:
+        return []
+    offenders: list[str] = []
+    for other, labels in _PHASE_ALLOWED_LABELS.items():
+        if other == phase or other == "normal" or not labels:
+            continue
+        for label in labels:
+            needle = label.casefold()
+            if not needle:
+                continue
+            # ASCII tokens: whole-word match so "period" ≠ "periodic".
+            if re.fullmatch(r"[a-z0-9][a-z0-9 '\-]*", needle):
+                if re.search(rf"\b{re.escape(needle)}\b", text):
+                    offenders.append(other)
+                    break
+            elif needle in text:
+                offenders.append(other)
+                break
+    return offenders
+
+
 def _personalize_cached_text(text: str, user_name: str) -> str:
     """Swap NAME_PLACEHOLDER for the requesting user's first name."""
     raw = (text or "").strip()
@@ -622,18 +709,18 @@ def generate_daily_tip(
     lang = _normalize_language(language)
     lang_label = _response_language_label(lang)
     country = _normalize_country_code(country_code) or "XX"
-    phase = (current_phase or "normal").strip().lower()
-    skin = (skin_type or "").strip().lower()
+    phase = _normalize_cycle_phase(current_phase)
+    skin = (skin_type or "").strip().lower() or "unknown"
     bucket = weather_bucket(temperature, humidity, uv_index, weather_condition)
     day_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    cache_key = f"tip|{day_key}|{lang}|{country}|{skin}|{phase}|{bucket}"
+    # v2: phase-lock prompt + wrong-phase validation (invalidate older cache).
+    cache_key = f"tip|v2|{day_key}|{lang}|{country}|{skin}|{phase}|{bucket}"
 
     cached = daily_tip_cache.get(cache_key)
     if cached is not None:
         print(f"[content_cache] hit op=daily_tip key={cache_key}")
         return _personalize_cached_text(cached, user_name)
 
-    # Generate once with placeholder so the same tip can be shared across users.
     tone_block = _dialect_tone_block(
         lang, country_code, user_name=NAME_PLACEHOLDER
     )
@@ -643,10 +730,15 @@ def generate_daily_tip(
         uv_index,
         weather_condition,
     )
-    weather_instructions = ""
+    phase_lock = _PHASE_PROMPT_LOCK[phase]
+    forbidden_phases = ", ".join(
+        p for p in ("menstrual", "follicular", "ovulation", "luteal") if p != phase
+    ) or "(none — phase is normal; name no cycle phase at all)"
+
     if weather_context:
         weather_instructions = """
-- Weather data IS available: open with a warm, natural weather-aware beat that ties today's air/UV to skincare (then continue into phase + skin-type advice).
+- Weather data IS available and is authoritative for TODAY only.
+- Open with a warm, natural weather-aware beat that ties today's air/UV to skincare, then continue into THIS phase + skin-type advice.
 - If UV index is high (6+), strongly emphasize sunscreen reapplication / shade / timing outdoor exposure.
 - If humidity is high (65%+), lean toward light gel/watery hydration and avoiding heavy creams that trap heat/sweat.
 - If humidity is low or the air is dry, focus on deeper hydration and barrier repair.
@@ -656,38 +748,64 @@ def generate_daily_tip(
 - Never invent weather that was not provided."""
     else:
         weather_instructions = """
-- No live weather was provided: give an excellent general daily tip from phase + skin type only.
+- No live weather was provided: give an excellent general daily tip from THIS phase + skin type only.
 - Do NOT invent weather, UV, humidity, or temperature details."""
 
-    prompt = f"""You are "Ciloria", a friendly dermatology pharmacist giving a personalized daily skin tip.
-
-User profile:
-- Skin type: {skin_type}
-- Current hormonal phase: {current_phase}
+    def _build_prompt(*, retry_note: str = "") -> str:
+        retry_block = f"\n{retry_note}\n" if retry_note else ""
+        return f"""You are "Ciloria", a friendly dermatology pharmacist giving a personalized daily skin tip.
+{retry_block}
+LOCKED facts — use these exactly; do NOT infer, guess, or substitute another cycle phase:
+- Skin type (authoritative): {skin}
+- Current hormonal phase id (authoritative): {phase}
+- Phase meaning (authoritative): {phase_lock}
 {weather_context}
 Instructions:
 - Write ONE tip in {lang_label} following this tone:
 {tone_block}
-- The tip must combine hormonal phase effects on skin with practical skincare advice for this skin type.
+- The tip must reflect THIS skin type + THIS phase ({phase}) + the live weather above (if any).
+- If you name a cycle phase in the tip, you may ONLY refer to phase "{phase}". Never mention or imply these other phases: {forbidden_phases}.
+- Do NOT invent a different phase from weather, skin type, acne risk, or generic hormone knowledge.
 - Maximum two lines. No bullet points. No emojis. Be concise.
-- If the phase is "normal", give general balanced skincare advice for the skin type.{weather_instructions}
+- If the phase id is "normal", give general balanced skincare advice for the skin type and do not name any cycle phase.{weather_instructions}
 - Return ONLY valid JSON matching the required schema."""
 
-    response = _generate_content_logged(
-        operation="daily_tip",
-        model=MODEL_NAME,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=DailyTipResult,
-            max_output_tokens=220,
-        ),
-    )
+    def _call_model(prompt: str) -> str:
+        response = _generate_content_logged(
+            operation="daily_tip",
+            model=MODEL_NAME,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=DailyTipResult,
+                max_output_tokens=220,
+            ),
+        )
+        if response.parsed is not None:
+            return str(response.parsed.tip or "").strip()
+        return DailyTipResult.model_validate(json.loads(response.text)).tip.strip()
 
-    if response.parsed is not None:
-        tip = response.parsed.tip
-    else:
-        tip = DailyTipResult.model_validate(json.loads(response.text)).tip
+    tip = _call_model(_build_prompt())
+    offenders = _tip_mentions_wrong_phase(tip, phase)
+    if offenders:
+        print(
+            f"[daily_tip] wrong_phase tip rejected phase={phase} "
+            f"offenders={offenders} tip={tip!r}"
+        )
+        retry_note = (
+            f"PREVIOUS DRAFT WAS REJECTED: it mentioned the wrong cycle phase(s) "
+            f"{offenders} while the authoritative phase is '{phase}'. "
+            f"Rewrite from scratch. If you name a phase, it must be '{phase}' only."
+        )
+        tip = _call_model(_build_prompt(retry_note=retry_note))
+        offenders = _tip_mentions_wrong_phase(tip, phase)
+        if offenders:
+            print(
+                f"[daily_tip] wrong_phase tip still invalid after retry "
+                f"phase={phase} offenders={offenders} tip={tip!r}"
+            )
+            # Do not poison the shared day cache with a contradictory tip.
+            return _personalize_cached_text(tip, user_name)
 
     daily_tip_cache.set(cache_key, tip)
     print(f"[content_cache] store op=daily_tip key={cache_key}")
