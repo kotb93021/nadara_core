@@ -933,6 +933,7 @@ async def analyze_scan(
         )
 
     skin_type = skin_profile.skin_type.strip().lower()
+    sensitivity_level = (skin_profile.sensitivity_level or "").strip().lower()
     response_language = _normalize_language(language)
     user_country = getattr(user, "country", None) or "EG"
     # Keep Egyptian-dialect and MSA/English results in separate cache buckets so a
@@ -941,7 +942,10 @@ async def analyze_scan(
         "eg" if _normalize_country_code(user_country) == "EG" else "msa"
     ) if response_language == "ar" else "en"
     ingredients_hash = build_ingredients_hash(
-        resolved_ingredients, skin_type, dialect_bucket
+        resolved_ingredients,
+        skin_type,
+        dialect_bucket,
+        sensitivity_level,
     )
     allow_alternatives = can_access_feature(user, "smart_alternatives")
     allow_conflicts = can_access_feature(user, "ingredient_conflict")
@@ -1000,6 +1004,7 @@ async def analyze_scan(
             skin_profile.age_range or "",
             user_country,
             NAME_PLACEHOLDER,
+            skin_profile.sensitivity_level or "low",
         )
     except Exception as exc:
         raise _http_502(exc, context="scan analyze_ingredients") from exc

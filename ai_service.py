@@ -280,8 +280,17 @@ class CompactAlt(BaseModel):
 class CompactIngredientAnalysis(BaseModel):
     """Minimal Gemini output — friendly copy is assembled on the client."""
 
-    safety_score: int = Field(description="Overall safety score from 1 to 10")
-    skin_ok: bool = Field(description="Whether the formula suits the user's skin type")
+    safety_score: int = Field(
+        description=(
+            "Overall safety score from 1 to 10; lower for reactive/sensitive users "
+            "when irritants are present"
+        )
+    )
+    skin_ok: bool = Field(
+        description=(
+            "True only if the formula suits this skin type AND sensitivity level"
+        )
+    )
     flags: list[CompactFlag] = Field(
         default_factory=list,
         description="Concerning ingredients only; empty if none",
@@ -293,6 +302,123 @@ class CompactIngredientAnalysis(BaseModel):
 
 # Backward-compatible alias used by older tests / imports.
 IngredientAnalysisResult = CompactIngredientAnalysis
+
+# Common leave-on irritants that high-sensitivity users should see flagged
+# even when a low-sensitivity analysis might overlook them.
+_HIGH_SENSITIVITY_IRRITANT_NEEDLES: tuple[tuple[str, str, str], ...] = (
+    # needle (lowercase substring), flag id, why_ar / why_en chosen later
+    ("fragrance", "Fragrance", "irritant for reactive skin"),
+    ("parfum", "Parfum", "fragrance irritant for reactive skin"),
+    ("perfume", "Perfume", "fragrance irritant for reactive skin"),
+    ("alcohol denat", "Alcohol Denat", "drying irritant for sensitive skin"),
+    ("denatured alcohol", "Denatured Alcohol", "drying irritant for sensitive skin"),
+    ("limonene", "Limonene", "fragrance allergen risk"),
+    ("linalool", "Linalool", "fragrance allergen risk"),
+    ("citral", "Citral", "fragrance allergen risk"),
+    ("eugenol", "Eugenol", "fragrance allergen risk"),
+    ("geraniol", "Geraniol", "fragrance allergen risk"),
+    ("menthol", "Menthol", "sting risk on reactive skin"),
+    ("peppermint", "Peppermint", "cooling irritant for sensitive skin"),
+    ("eucalyptus", "Eucalyptus", "essential-oil irritant risk"),
+    ("witch hazel", "Witch Hazel", "astringent may sting sensitive skin"),
+    ("hamamelis", "Hamamelis", "astringent may sting sensitive skin"),
+    ("sodium lauryl sulfate", "Sodium Lauryl Sulfate", "harsh surfactant for sensitive skin"),
+    ("sodium laureth sulfate", "Sodium Laureth Sulfate", "surfactant may strip barrier"),
+    ("retinol", "Retinol", "potent active — patch-test if highly sensitive"),
+    ("retinal", "Retinal", "potent active — patch-test if highly sensitive"),
+    ("tretinoin", "Tretinoin", "prescription active — high irritation risk"),
+    ("glycolic acid", "Glycolic Acid", "AHA may sting highly sensitive skin"),
+    ("lactic acid", "Lactic Acid", "AHA may sting highly sensitive skin"),
+    ("salicylic acid", "Salicylic Acid", "BHA may sting highly sensitive skin"),
+    ("essential oil", "Essential Oil", "essential oils often irritate reactive skin"),
+)
+
+
+def _normalize_sensitivity_level(value: str | None) -> str:
+    raw = (value or "").strip().lower()
+    if raw in {"high", "حساسة", "sensitive", "very_sensitive", "very-sensitive"}:
+        return "high"
+    if raw in {"medium", "moderate", "متوسطة", "متوسط"}:
+        return "medium"
+    if raw in {"low", "عادية", "normal", "غير حساسة"}:
+        return "low"
+    return "low"
+
+
+def _sensitivity_prompt_block(sensitivity: str, reason_lang: str) -> str:
+    if sensitivity == "high":
+        return f"""
+SENSITIVITY RULES (authoritative — sensitivity_level=high):
+- Treat this user as highly reactive. Flag sensitizers that a normal/low-sensitivity
+  analysis might skip: Fragrance/Parfum, Alcohol Denat, essential oils, limonene/
+  linalool/citral-type allergens, menthol/witch hazel, SLS/SLES, strong AHAs/BHAs,
+  retinoids, and similar leave-on irritants WHEN present on the label.
+- Prefer lower safety_score when any of those are present (typically ≤6 if multiple).
+- Set skin_ok=false if several sensitizers appear together or the formula looks harsh
+  for a reactive barrier, even if skin_type alone might tolerate it.
+- Flag reasons must still be max 12 words in {reason_lang}."""
+    if sensitivity == "medium":
+        return f"""
+SENSITIVITY RULES (sensitivity_level=medium):
+- Apply moderate caution: flag clear irritants (strong fragrance, Alcohol Denat,
+  high-strength acids/retinoids) but do not over-flag every mild surfactant.
+- safety_score should reflect both skin_type fit and moderate reactivity.
+- Flag reasons in {reason_lang}, max 12 words."""
+    return f"""
+SENSITIVITY RULES (sensitivity_level=low):
+- Baseline analysis for non-reactive skin; focus on skin_type fit and truly
+  concerning ingredients. Do not invent sensitivity issues.
+- Flag reasons in {reason_lang}, max 12 words."""
+
+
+def _apply_high_sensitivity_guardrails(
+    compact: CompactIngredientAnalysis,
+    ingredients_text: str,
+    *,
+    reason_lang: str,
+) -> CompactIngredientAnalysis:
+    """Deterministic extras so high sensitivity actually tightens flags/score."""
+    haystack = (ingredients_text or "").casefold()
+    if not haystack:
+        return compact
+
+    existing_ids = {(f.id or "").casefold() for f in (compact.flags or [])}
+    extra: list[CompactFlag] = []
+    why = (
+        "مهيج محتمل للبشرة الحساسة جدًا"
+        if reason_lang == "Arabic"
+        else "irritant risk for highly sensitive skin"
+    )
+    for needle, flag_id, why_en in _HIGH_SENSITIVITY_IRRITANT_NEEDLES:
+        if needle not in haystack:
+            continue
+        if flag_id.casefold() in existing_ids:
+            continue
+        # Avoid duplicate needles mapping to same id.
+        if any(f.id.casefold() == flag_id.casefold() for f in extra):
+            continue
+        reason = why if reason_lang == "Arabic" else why_en
+        extra.append(CompactFlag(id=flag_id, why=reason))
+        existing_ids.add(flag_id.casefold())
+
+    if not extra:
+        # Still nudge score down if model already flagged irritants but scored high.
+        if compact.flags and compact.safety_score >= 8:
+            return compact.model_copy(update={"safety_score": min(compact.safety_score, 6)})
+        return compact
+
+    flags = list(compact.flags or []) + extra
+    score = min(int(compact.safety_score), 6)
+    if len(flags) >= 3:
+        score = min(score, 5)
+    skin_ok = bool(compact.skin_ok) and len(flags) < 2
+    return compact.model_copy(
+        update={
+            "flags": flags,
+            "safety_score": max(1, score),
+            "skin_ok": skin_ok,
+        }
+    )
 
 
 def _expand_compact_analysis(compact: CompactIngredientAnalysis) -> dict[str, Any]:
@@ -444,6 +570,7 @@ def analyze_ingredients(
     age_range: str = "",
     country_code: str = "",
     user_name: str = "",
+    sensitivity_level: str = "low",
 ) -> dict:
     """
     Compact Gemini analysis for product scans.
@@ -455,23 +582,32 @@ def analyze_ingredients(
     lang = _normalize_language(language)
     reason_lang = "English" if lang == "en" else "Arabic"
     age_context = age_range.strip() or "unknown"
+    sensitivity = _normalize_sensitivity_level(sensitivity_level)
+    skin = (skin_type or "").strip().lower() or "unknown"
     # Keep signature stable for callers/cache personalization; compact schema
     # does not ask the model to write named prose, so tone/name are unused.
     _ = (country_code, user_name)
+    sensitivity_block = _sensitivity_prompt_block(sensitivity, reason_lang)
 
     prompt = f"""You are Ciloria, an expert dermatology pharmacist.
-Analyze ingredients for skin_type="{skin_type}", age_range="{age_context}".
+Analyze ingredients using these LOCKED profile facts (do not invent different ones):
+- skin_type: "{skin}"
+- sensitivity_level: "{sensitivity}"
+- age_range: "{age_context}"
+{sensitivity_block}
 
 INGREDIENTS:
 {ingredients_text}
 
 Return ONLY compact JSON (no prose paragraphs):
-- safety_score: integer 1-10
-- skin_ok: boolean (true only if overall formula suits this skin type)
+- safety_score: integer 1-10 (must reflect sensitivity_level, not skin_type alone)
+- skin_ok: boolean (true only if formula suits this skin_type AND sensitivity_level)
 - flags: list of {{id, why}} for concerning ingredients only
   - id = INCI/name as on label
   - why = max 12 words in {reason_lang}, one short clause (NOT a paragraph)
   - empty list if none
+  - for sensitivity_level=high, include sensitizers present on the label even if
+    they are often tolerated by low-sensitivity skin
 - alts: exactly 3 items {{id, name, brand}} with ids best_overall, best_value, best_budget
   - name/brand must be realistic short strings; NO reason field
 Do NOT invent ingredients not present in the list. Field names stay English."""
@@ -492,6 +628,13 @@ Do NOT invent ingredients not present in the list. Field names stay English."""
             compact = CompactIngredientAnalysis.model_validate(compact)
     else:
         compact = CompactIngredientAnalysis.model_validate(json.loads(response.text))
+
+    if sensitivity == "high":
+        compact = _apply_high_sensitivity_guardrails(
+            compact,
+            ingredients_text,
+            reason_lang=reason_lang,
+        )
 
     return _expand_compact_analysis(compact)
 
