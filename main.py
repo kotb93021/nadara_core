@@ -1119,14 +1119,27 @@ class ScanHistoryItemResponse(BaseModel):
 def get_scan_history(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
+    limit: int = Query(default=50, ge=1, le=100, description="Max rows (newest first)"),
+    days: int | None = Query(
+        default=None,
+        ge=1,
+        le=365,
+        description="Optional: only scans from the last N days",
+    ),
 ):
     user = session.get(User, user_id)
     user_name = first_name(getattr(user, "full_name", None))
-    scans = session.exec(
+    query = (
         select(ScanHistory)
         .where(ScanHistory.user_id == user_id)
         .order_by(ScanHistory.scan_date.desc())
-    ).all()
+    )
+    if days is not None:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        # Naive DB timestamps: compare against UTC-wall equivalent.
+        cutoff_naive = cutoff.replace(tzinfo=None)
+        query = query.where(ScanHistory.scan_date >= cutoff_naive)
+    scans = session.exec(query.limit(limit)).all()
 
     return [_history_item_from_scan(scan, user_name) for scan in scans]
 
