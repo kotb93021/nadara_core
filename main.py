@@ -7,7 +7,7 @@ from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
@@ -321,8 +321,19 @@ class ProfileCreate(BaseModel):
     sensitivity_level: str
     age_range: str = ""
     birth_date: date | None = None
-    cycle_length: int = 28
-    period_length: int = 5
+    # Same bounds as mobile onboarding (cycle 20–45, period 2–10).
+    cycle_length: int = Field(
+        default=28,
+        ge=20,
+        le=45,
+        description="Cycle length in days (20–45), matching onboarding.",
+    )
+    period_length: int = Field(
+        default=5,
+        ge=2,
+        le=10,
+        description="Period length in days (2–10), matching onboarding.",
+    )
     cycle_start_date: date
 
 
@@ -492,7 +503,9 @@ def get_profile(
 
 class PeriodLogRequest(BaseModel):
     cycle_start_date: date
-    cycle_length: int
+    # Same bounds as mobile onboarding / ProfileCreate.
+    cycle_length: int = Field(default=28, ge=20, le=45)
+    period_length: int = Field(default=5, ge=2, le=10)
 
 
 class PeriodLogResponse(BaseModel):
@@ -520,6 +533,7 @@ def log_period(
         user_id=user_id,
         cycle_start_date=payload.cycle_start_date,
         cycle_length=payload.cycle_length,
+        period_length=payload.period_length,
     )
     session.add(cycle)
     session.commit()

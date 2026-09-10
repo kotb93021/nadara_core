@@ -91,8 +91,16 @@ class MenstrualCycle(SQLModel, table=True):
         هي مش نفس الحقل اللي بيتجمد Snapshot جوه Routine وقت التوليد -
         ده حقل تاني، وده اتفقتوا عليه إنت والـ CTO مسبقًا وهو صح.
         """
-        days_since_start = (date.today() - self.cycle_start_date).days % self.cycle_length
-        if days_since_start < self.period_length:
+        # Defensive: never % 0 even if a legacy DB row has cycle_length <= 0.
+        length = self.cycle_length if isinstance(self.cycle_length, int) else 28
+        if length <= 0:
+            length = 28
+        period = self.period_length if isinstance(self.period_length, int) else 5
+        if period <= 0:
+            period = 5
+
+        days_since_start = (date.today() - self.cycle_start_date).days % length
+        if days_since_start < period:
             return "menstrual"
         elif days_since_start < 13:
             return "follicular"
