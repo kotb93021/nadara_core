@@ -90,24 +90,46 @@ class MenstrualCycle(SQLModel, table=True):
         للقدم (Staleness) لو الـ Job اتأخر أو فشل يوم.
         هي مش نفس الحقل اللي بيتجمد Snapshot جوه Routine وقت التوليد -
         ده حقل تاني، وده اتفقتوا عليه إنت والـ CTO مسبقًا وهو صح.
-        """
-        # Defensive: never % 0 even if a legacy DB row has cycle_length <= 0.
-        length = self.cycle_length if isinstance(self.cycle_length, int) else 28
-        if length <= 0:
-            length = 28
-        period = self.period_length if isinstance(self.period_length, int) else 5
-        if period <= 0:
-            period = 5
 
-        days_since_start = (date.today() - self.cycle_start_date).days % length
-        if days_since_start < period:
-            return "menstrual"
-        elif days_since_start < 13:
-            return "follicular"
-        elif days_since_start < 16:
-            return "ovulation"
-        else:
-            return "luteal"
+        Canonical windows (0-based day-in-cycle = elapsed % length):
+          menstrual  [0, period_length)
+          follicular [period_length, 13)
+          ovulation  [13, 16)
+          luteal     [16, length)
+        Clients MUST display profile.current_phase from the API — not a
+        parallel formula (e.g. ovulation at cycle_length-14).
+        """
+        return compute_cycle_phase(
+            cycle_start_date=self.cycle_start_date,
+            cycle_length=self.cycle_length,
+            period_length=self.period_length,
+        )
+
+
+def compute_cycle_phase(
+    *,
+    cycle_start_date: date,
+    cycle_length: int | None,
+    period_length: int | None,
+    today: date | None = None,
+) -> str:
+    """Single source of truth for hormonal phase (matches MenstrualCycle.current_phase)."""
+    length = cycle_length if isinstance(cycle_length, int) else 28
+    if length <= 0:
+        length = 28
+    period = period_length if isinstance(period_length, int) else 5
+    if period <= 0:
+        period = 5
+
+    on = today or date.today()
+    days_since_start = (on - cycle_start_date).days % length
+    if days_since_start < period:
+        return "menstrual"
+    if days_since_start < 13:
+        return "follicular"
+    if days_since_start < 16:
+        return "ovulation"
+    return "luteal"
 
 
 # ==========================================
