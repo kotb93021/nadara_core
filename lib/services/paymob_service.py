@@ -199,7 +199,7 @@ class PaymobService:
         user_id: int,
         plan_type: str,
         billing_period: str = "monthly",
-        email: str = "customer@ciloria.app",
+        email: str = "customer@ciloria.com",
         full_name: str = "Ciloria User",
         phone: str = "01000000000",
         payment_method: str = "card",
@@ -222,7 +222,7 @@ class PaymobService:
         last_name = rest[0] if rest else "User"
         billing_data = {
             "apartment": "NA",
-            "email": email or "customer@ciloria.app",
+            "email": email or "customer@ciloria.com",
             "floor": "NA",
             "first_name": first_name[:50],
             "last_name": last_name[:50],
