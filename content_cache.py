@@ -42,6 +42,13 @@ class TtlLruCache(Generic[T]):
             while len(self._data) > self._max_items:
                 self._data.popitem(last=False)
 
+    def clear(self) -> None:
+        with self._lock:
+            self._data.clear()
+
+    def __contains__(self, key: str) -> bool:
+        return self.get(key) is not None
+
 
 # Shared across users with the same skin/phase/weather/lang bucket for the day.
 daily_tip_cache: TtlLruCache[str] = TtlLruCache(max_items=400, ttl_seconds=36 * 3600)

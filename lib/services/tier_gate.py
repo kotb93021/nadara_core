@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import Depends, HTTPException, status
@@ -79,9 +79,9 @@ FEATURE_POLICIES: dict[str, dict[str, dict[str, Any]]] = {
         "standard": {},
         "vip": {},
     },
-    # Free-tier core features stay wide open. The ONLY free-account numeric
-    # quota in the whole app is product_scan's monthly 3-scan camera limit
-    # above — do not re-introduce daily caps on tip/basic-routine for free.
+    # Free-tier core features stay wide open aside from product_scan's monthly
+    # 3-scan camera limit and ai_chat (locked). Do not re-introduce daily caps
+    # on tip/basic-routine for free.
     "daily_tip": {
         "free": {},
         "standard": {},
@@ -99,6 +99,14 @@ FEATURE_POLICIES: dict[str, dict[str, dict[str, Any]]] = {
         "free": {"forbidden": True, "required_tier": "standard"},
         "standard": {},
         "vip": {"daily_limit": 40},  # safety-net only
+    },
+    # AI chat v2 — Free locked; Standard 3/day; VIP 20/day (UTC calendar day,
+    # same FeatureUsage period_key as other daily_limit features). Quota is
+    # reserve-then-settle in chat routes (not consume=True here).
+    "ai_chat": {
+        "free": {"forbidden": True, "required_tier": "standard"},
+        "standard": {"daily_limit": 3},
+        "vip": {"daily_limit": 20},
     },
 }
 
@@ -222,6 +230,135 @@ def increment_usage(
             )
             session.commit()
 
+    row = session.exec(select(FeatureUsage).where(match)).first()
+    return int(row.count) if row else 0
+
+
+def daily_limit_for(user: User, feature: str) -> int | None:
+    """Return the numeric daily_limit for the user's effective tier, or None."""
+    tier = effective_tier(user)
+    policy = FEATURE_POLICIES.get(feature, {}).get(tier, {"forbidden": True})
+    if policy.get("forbidden"):
+        return None
+    limit = policy.get("daily_limit")
+    return int(limit) if limit is not None else None
+
+
+def utc_day_resets_at(now: datetime | None = None) -> datetime:
+    """Next UTC midnight after ``now`` (chat / FeatureUsage day boundary).
+
+    Chat quotas intentionally use UTC calendar days — the same clock as
+    ``_period_key_daily()`` / FeatureUsage — not the device-local checklist day.
+    Clients should display ``resets_at`` in the user's local timezone.
+    """
+    current = now or _utcnow()
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    else:
+        current = current.astimezone(timezone.utc)
+    next_midnight = datetime(
+        current.year, current.month, current.day, tzinfo=timezone.utc
+    ) + timedelta(days=1)
+    return next_midnight
+
+
+def get_daily_usage_count(
+    session: Session,
+    *,
+    user_id: int,
+    feature: str,
+) -> int:
+    return _get_usage_count(
+        session,
+        user_id=user_id,
+        feature=feature,
+        period_key=_period_key_daily(),
+    )
+
+
+def try_reserve_daily_usage(
+    session: Session,
+    *,
+    user_id: int,
+    feature: str,
+    limit: int,
+) -> tuple[bool, int]:
+    """Atomically reserve one daily slot if ``count < limit``.
+
+    Uses a short conditional UPDATE (no lock held across Gemini latency).
+    Returns ``(reserved, count_after)``. Callers must ``release_daily_usage``
+    if generation fails / is blocked / falls back.
+    """
+    if limit <= 0:
+        return False, get_daily_usage_count(
+            session, user_id=user_id, feature=feature
+        )
+
+    period_key = _period_key_daily()
+    match = (
+        (FeatureUsage.user_id == user_id)
+        & (FeatureUsage.feature_key == feature)
+        & (FeatureUsage.period_key == period_key)
+    )
+
+    result = session.execute(
+        update(FeatureUsage)
+        .where(match, FeatureUsage.count < int(limit))
+        .values(count=FeatureUsage.count + 1)
+    )
+    session.commit()
+    if result.rowcount == 1:
+        row = session.exec(select(FeatureUsage).where(match)).first()
+        return True, int(row.count) if row else 1
+
+    row = session.exec(select(FeatureUsage).where(match)).first()
+    if row is not None:
+        return False, int(row.count)
+
+    # No row yet — insert the first reservation.
+    try:
+        session.add(
+            FeatureUsage(
+                user_id=user_id,
+                feature_key=feature,
+                period_key=period_key,
+                count=1,
+            )
+        )
+        session.commit()
+        return True, 1
+    except IntegrityError:
+        session.rollback()
+        result = session.execute(
+            update(FeatureUsage)
+            .where(match, FeatureUsage.count < int(limit))
+            .values(count=FeatureUsage.count + 1)
+        )
+        session.commit()
+        row = session.exec(select(FeatureUsage).where(match)).first()
+        used = int(row.count) if row else 0
+        return result.rowcount == 1, used
+
+
+def release_daily_usage(
+    session: Session,
+    *,
+    user_id: int,
+    feature: str,
+) -> int:
+    """Release a previously reserved daily slot (floor at 0)."""
+    period_key = _period_key_daily()
+    match = (
+        (FeatureUsage.user_id == user_id)
+        & (FeatureUsage.feature_key == feature)
+        & (FeatureUsage.period_key == period_key)
+    )
+    session.execute(
+        update(FeatureUsage)
+        .where(match, FeatureUsage.count > 0)
+        .values(count=FeatureUsage.count - 1)
+    )
+    session.commit()
     row = session.exec(select(FeatureUsage).where(match)).first()
     return int(row.count) if row else 0
 

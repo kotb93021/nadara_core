@@ -106,6 +106,88 @@ def reset_password_fallback_url(token: str) -> str:
     return f"{base}/reset-password?token={token}"
 
 
+def build_delete_account_landing_html() -> str:
+    """Public instructions for in-app deletion + email request. No pricing links."""
+    support = html.escape(
+        (email_settings.support_inbox_email or "support@ciloria.com").strip()
+    )
+    return f"""<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>حذف الحساب | Ciloria</title>
+  <style>
+    body {{ margin:0; font-family: Georgia, 'Times New Roman', serif;
+           background:#FDF6F2; color:#5C5248; }}
+    .card {{ max-width:520px; margin:40px auto; padding:28px; background:#fff;
+             border-radius:24px; box-shadow:0 8px 24px rgba(232,156,139,0.15); }}
+    h1 {{ color:#4A5D3A; font-size:22px; margin:8px 0 16px 0; text-align:center; }}
+    h2 {{ color:#4A5D3A; font-size:17px; margin:22px 0 8px 0; }}
+    p, li {{ line-height:1.75; margin:0 0 10px 0; }}
+    .brand {{ font-size:20px; font-weight:700; color:#4A5D3A; text-align:center; }}
+    .en {{ direction:ltr; text-align:left; margin-top:28px; padding-top:20px;
+           border-top:1px solid #F0E6E0; }}
+    a.mail {{ color:#E89C8B; font-weight:700; word-break:break-all; }}
+    .note {{ font-size:13px; color:#8A7E76; background:#FDF6F2; border-radius:14px;
+             padding:14px; margin-top:16px; }}
+    ul {{ padding-right:18px; margin:0 0 12px 0; }}
+    .en ul {{ padding-left:18px; padding-right:0; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand">Ciloria</div>
+    <h1>حذف حسابكِ</h1>
+    <p>تقدري تحذفي حسابكِ وبياناتكِ الشخصية من التطبيق في أي وقت. الحذف نهائي ومش هينفع تتراجعي عنه.</p>
+    <h2>من داخل التطبيق</h2>
+    <ul>
+      <li>افتحي تطبيق <strong>Ciloria</strong> وسجّلي دخولكِ.</li>
+      <li>روحي لـ <strong>الملف الشخصي</strong>.</li>
+      <li>اضغطي <strong>حذف حسابي</strong>.</li>
+      <li>اقرئي التحذير، أكّدي، وأدخلي كلمة السر.</li>
+    </ul>
+    <p>هنحذف بيانات بشرتكِ، الروتين، الفحوصات، الشات، وسجل الاستخدام المرتبط بحسابكِ.</p>
+    <div class="note">
+      لو عندكِ اشتراك نشط من متجر التطبيقات، حذف الحساب من Ciloria
+      <strong>لا يلغي الاشتراك تلقائيًا</strong>. لازم تلغيه من إعدادات
+      الاشتراكات في جهازكِ (App Store أو Google Play) لو حابة توقفيه.
+    </div>
+    <h2>لو مش قادرة تفتحي التطبيق</h2>
+    <p>ابعتي طلب حذف من الإيميل المسجّل عندنا إلى
+      <a class="mail" href="mailto:{support}?subject=Delete%20my%20Ciloria%20account">
+        {support}
+      </a>
+      واكتبي فيه: طلب حذف حساب + الإيميل المرتبط بالحساب. هنرد عليكِ ونكمّل الطلب.
+    </p>
+
+    <div class="en" lang="en">
+      <h1 style="text-align:left;">Delete your account</h1>
+      <p>You can permanently delete your Ciloria account and personal data from the app at any time.</p>
+      <h2>In the app</h2>
+      <ul>
+        <li>Open <strong>Ciloria</strong> and sign in.</li>
+        <li>Go to <strong>Profile</strong>.</li>
+        <li>Tap <strong>Delete my account</strong>.</li>
+        <li>Read the warning, confirm, and re-enter your password.</li>
+      </ul>
+      <p>We delete your skin profile, routines, scans, chat, and usage data tied to your account.</p>
+      <div class="note">
+        If you have an active app-store subscription, deleting your Ciloria account
+        <strong>does not cancel that subscription</strong>. Cancel it in your device’s
+        App Store or Google Play subscription settings if you want billing to stop.
+      </div>
+      <h2>If you can’t open the app</h2>
+      <p>Email us from your registered address at
+        <a class="mail" href="mailto:{support}?subject=Delete%20my%20Ciloria%20account">{support}</a>
+        with subject “Delete my account” and we’ll help complete the request.
+      </p>
+    </div>
+  </div>
+</body>
+</html>"""
+
+
 def build_reset_password_landing_html(token: str) -> str:
     """Fallback page: try custom scheme, then clear manual instructions."""
     if not (token or "").strip():

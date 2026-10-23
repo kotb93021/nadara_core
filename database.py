@@ -4,6 +4,7 @@ from typing import Generator
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from models import (
+    ChatMessage,
     CoinTransaction,
     FaceScan,
     FeatureUsage,
@@ -75,6 +76,9 @@ def _apply_lightweight_migrations() -> None:
         "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS verification_token_expiry TIMESTAMP",
         "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS reset_password_token VARCHAR",
         "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS reset_password_token_expiry TIMESTAMP",
+        # Account deletion de-identifies PaymentOrder rows (user_id -> NULL).
+        # Additive safety: DROP NOT NULL only; never drops the column or table.
+        "ALTER TABLE paymentorder ALTER COLUMN user_id DROP NOT NULL",
         # Grandfather existing accounts so the verify banner only targets new signups.
         "UPDATE \"user\" SET email_verified = TRUE WHERE email_verified IS DISTINCT FROM TRUE "
         "AND verification_token IS NULL",
@@ -152,6 +156,8 @@ def _apply_index_and_constraint_migrations() -> None:
             "ON featureusage (user_id, feature_key, period_key)",
             "CREATE INDEX IF NOT EXISTS ix_coin_transactions_user_id_created_at "
             "ON coin_transactions (user_id, created_at)",
+            "CREATE INDEX IF NOT EXISTS ix_chat_messages_user_id_created_at "
+            "ON chat_messages (user_id, created_at)",
         ]
     else:
         statements = [
@@ -161,6 +167,8 @@ def _apply_index_and_constraint_migrations() -> None:
             "ON featureusage (user_id, feature_key, period_key)",
             "CREATE INDEX IF NOT EXISTS ix_coin_transactions_user_id_created_at "
             "ON coin_transactions (user_id, created_at)",
+            "CREATE INDEX IF NOT EXISTS ix_chat_messages_user_id_created_at "
+            "ON chat_messages (user_id, created_at)",
         ]
 
     with engine.begin() as conn:

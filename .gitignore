@@ -1,6 +1,14 @@
 # Secrets & local database
 .env
+.env.*
+!.env.example
 nadara.db
+*.db
+*.sqlite
+
+# Scratch API dumps / local probes (keep on disk)
+/*.json
+!package.json
 
 # Python
 __pycache__/
@@ -10,9 +18,10 @@ __pycache__/
 .venv/
 venv/
 
-# IDE & OS
+# IDE & OS / Cursor
 .vscode/
 .idea/
+.cursor/
 *.swp
 .DS_Store
 Thumbs.db

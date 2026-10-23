@@ -216,7 +216,11 @@ class PaymentOrder(SQLModel, table=True):
     """
 
     order_pk: Optional[int] = Field(default=None, primary_key=True)
-    user_id: int = Field(foreign_key="user.user_id", index=True)
+    # Nullable so account deletion can de-identify payment rows for accounting
+    # while dropping the link to the person (amounts/dates/txn ids retained).
+    user_id: Optional[int] = Field(
+        default=None, foreign_key="user.user_id", index=True
+    )
     merchant_order_id: str = Field(index=True, unique=True)
     paymob_order_id: str = Field(default="")
     plan_type: str
@@ -311,3 +315,28 @@ class RoutineDailyCompletion(SQLModel, table=True):
     morning_completed: bool = Field(default=False)
     evening_completed: bool = Field(default=False)
     updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+# ==========================================
+# 13. رسائل شات Ciloria (CHAT_MESSAGES)
+# ==========================================
+class ChatMessage(SQLModel, table=True):
+    """Persisted chat turns for Ciloria AI chat v2.
+
+    Retention: 30 days (purged by retention job). Deleted with account purge.
+    Day quotas for chat live in FeatureUsage (UTC), not on this table.
+    """
+
+    __tablename__ = "chat_messages"
+    __table_args__ = (
+        Index("ix_chat_messages_user_id_created_at", "user_id", "created_at"),
+    )
+
+    message_id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.user_id", index=True)
+    # user | assistant
+    role: str = Field(index=True)
+    text: str = Field(default="")
+    # home | owned_routine | face_scan | product_scan | daily_tip | treatment
+    source: str = Field(default="home", index=True)
+    created_at: datetime = Field(default_factory=datetime.utcnow)

@@ -5,6 +5,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from passlib.context import CryptContext
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlmodel import Session
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
@@ -28,6 +29,9 @@ ALGORITHM = settings.algorithm
 ACCESS_TOKEN_EXPIRE_DAYS = settings.access_token_expire_days
 
 security_scheme = HTTPBearer()
+# Optional bearer for idempotent delete (still requires a token).
+security_scheme_optional = HTTPBearer(auto_error=True)
+
 
 def hash_password(password: str) -> str:
     """تشفير كلمة المرور قبل تخزينها في قاعدة البيانات."""
@@ -46,11 +50,8 @@ def create_access_token(user_id: int) -> str:
     return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
 
-def get_current_user_id(
-    credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
-) -> int:
-    """استخراج وفك التوكن من الـ Header والتحقق من صلاحيته."""
-    token = credentials.credentials
+def decode_access_token_user_id(token: str) -> int:
+    """Decode JWT user_id without checking whether the user row still exists."""
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         user_id = payload.get("user_id")
@@ -59,14 +60,39 @@ def get_current_user_id(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="توكن غير صالح",
             )
-        return user_id
+        return int(user_id)
     except jwt.ExpiredSignatureError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="انتهت صلاحية التوكن",
-        )
+        ) from None
     except jwt.InvalidTokenError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="توكن غير صالح",
-        )
+        ) from None
+
+
+def get_token_user_id(
+    credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
+) -> int:
+    """JWT signature/expiry only — used by account deletion (idempotent)."""
+    return decode_access_token_user_id(credentials.credentials)
+
+
+def get_current_user_id(
+    credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
+) -> int:
+    """Valid JWT whose user still exists. Deleted accounts → 401 (tokens invalid)."""
+    from database import engine
+    from models import User
+
+    user_id = decode_access_token_user_id(credentials.credentials)
+    with Session(engine) as session:
+        user = session.get(User, user_id)
+        if user is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="توكن غير صالح",
+            )
+    return user_id

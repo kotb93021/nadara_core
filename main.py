@@ -6,7 +6,7 @@ import os
 from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, EmailStr, Field
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -43,14 +43,21 @@ from lib.services.paymob_service import (
     paymob_service,
 )
 from lib.services.tier_gate import (
+    FEATURE_LIMIT_CODE,
     FEATURE_LOCKED_CODE,
     can_access_feature,
+    daily_limit_for,
     effective_tier,
     enforce_feature_access,
+    get_daily_usage_count,
     increment_usage,
+    release_daily_usage,
     require_tier,
+    try_reserve_daily_usage,
+    utc_day_resets_at,
 )
 from models import (
+    ChatMessage,
     FaceScan,
     MenstrualCycle,
     PaymentOrder,
@@ -61,10 +68,35 @@ from models import (
     SkinProfile,
     User,
 )
+from lib.services.chat_service import (
+    CHAT_FEATURE,
+    CHAT_MAX_INPUT_CHARS,
+    ChatInFlightError,
+    ChatRateLimitError,
+    acquire_chat_inflight,
+    detect_distress,
+    generate_settled_reply,
+    load_chat_history,
+    persist_exchange,
+    purge_expired_chat_messages,
+    release_chat_inflight,
+    resolve_context_id,
+    validate_source,
+)
 from scan_cache import build_ingredients_hash, normalize_ingredients
-from security import create_access_token, get_current_user_id, hash_password, verify_password
+from security import (
+    create_access_token,
+    get_current_user_id,
+    get_token_user_id,
+    hash_password,
+    verify_password,
+)
 from lib.auth_email_routes import issue_and_send_verification, router as auth_email_router
-from lib.services.email_service import build_reset_password_landing_html
+from lib.services.email_service import (
+    build_delete_account_landing_html,
+    build_reset_password_landing_html,
+)
+from lib.services.user_data_purge import purge_user_data
 
 logger = logging.getLogger(__name__)
 
@@ -93,10 +125,34 @@ def _enforce_max_image_size(image_bytes: bytes) -> None:
         )
 
 
+async def _chat_retention_loop() -> None:
+    """Purge chat rows older than 30 days. Day boundary for quotas is UTC
+    (FeatureUsage); retention uses created_at wall clock (~UTC on Railway)."""
+    while True:
+        try:
+            from database import engine
+
+            with Session(engine) as session:
+                deleted = purge_expired_chat_messages(session)
+                if deleted:
+                    logger.info("chat retention purged %s messages", deleted)
+        except Exception:
+            logger.exception("chat retention job failed")
+        await asyncio.sleep(6 * 3600)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     create_db_and_tables()
-    yield
+    retention_task = asyncio.create_task(_chat_retention_loop())
+    try:
+        yield
+    finally:
+        retention_task.cancel()
+        try:
+            await retention_task
+        except asyncio.CancelledError:
+            pass
 
 
 def _client_ip_key(request: Request) -> str:
@@ -120,6 +176,12 @@ app.include_router(auth_email_router)
 def web_reset_password_landing(token: str | None = Query(default=None, min_length=10)):
     """Public HTTPS fallback for email clients — map https://ciloria.com/reset-password here."""
     return HTMLResponse(content=build_reset_password_landing_html(token or ""))
+
+
+@app.get("/delete-account", response_class=HTMLResponse, include_in_schema=False)
+def web_delete_account_landing():
+    """Public Apple/Google account-deletion instructions — no subscribe/pricing links."""
+    return HTMLResponse(content=build_delete_account_landing_html())
 
 
 @app.get("/verify-email", response_class=HTMLResponse, include_in_schema=False)
@@ -2361,6 +2423,15 @@ async def paymob_callback(
         )
         return {"ok": True, "activated": False, "reason": "amount_mismatch"}
 
+    # Account deletion de-identifies payment rows (user_id=NULL). Do not
+    # attempt to activate a subscription for a purged account.
+    if order.user_id is None:
+        return {
+            "ok": True,
+            "activated": False,
+            "reason": "order_deidentified",
+        }
+
     user = _activate_user_subscription(
         session,
         user_id=order.user_id,
@@ -2382,6 +2453,335 @@ async def paymob_callback(
         "subscription_expires_at": user.subscription_expires_at,
         "is_premium": user.is_premium,
     }
+
+
+# ---------------------------------------------------------------------------
+# Account deletion (Apple / Google requirement)
+# ---------------------------------------------------------------------------
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str = Field(..., min_length=1)
+    confirm: bool = False
+
+
+@app.delete("/api/v1/account", status_code=status.HTTP_204_NO_CONTENT)
+def delete_account(
+    payload: DeleteAccountRequest,
+    user_id: int = Depends(get_token_user_id),
+    session: Session = Depends(get_session),
+):
+    """Permanently delete the authenticated account.
+
+    Requires password re-entry and ``confirm=true``. Idempotent: if the user
+    row is already gone, returns 204. After purge, JWTs fail on other routes
+    because ``get_current_user_id`` requires the user row to exist.
+
+    Store subscriptions (future billing) are NOT cancelled here — UI must warn.
+    """
+    if payload.confirm is not True:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="confirm_required",
+        )
+
+    user = session.get(User, user_id)
+    if user is None:
+        # Already deleted — idempotent success (token still decodes).
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    if not verify_password(payload.password, user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="wrong_password",
+        )
+
+    try:
+        purge_user_data(session, user_id, commit=False)
+        session.commit()
+    except Exception:
+        session.rollback()
+        logger.exception("account deletion failed user_id=%s", user_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="deletion_failed",
+        ) from None
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ---------------------------------------------------------------------------
+# Chat v2 — AI replies (UTC daily quota via FeatureUsage + reserve-then-settle)
+# ---------------------------------------------------------------------------
+# Day boundary: UTC midnight (same as FeatureUsage._period_key_daily).
+# Client should show resets_at in the user's local timezone.
+# Free = locked; Standard = 3/day; VIP = 20/day (FEATURE_POLICIES["ai_chat"]).
+# A "reply" that consumes quota = one successful assistant answer after reserve.
+# Errors / timeouts / safety blocks / fallbacks / distress support release or
+# never reserve — they do not consume.
+
+
+class ChatStatusResponse(BaseModel):
+    allowed: bool
+    tier: str
+    daily_limit: int
+    used: int
+    remaining: int
+    resets_at: str  # ISO-8601 UTC
+    required_tier: str | None = None
+    # Documented for clients: quota day is UTC, not device-local checklist day.
+    day_boundary: str = "utc"
+
+
+class ChatSendRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=CHAT_MAX_INPUT_CHARS)
+    language: str = "ar"
+    source: str = "home"
+    # Optional id that MUST belong to the auth user for face_scan/product_scan/
+    # treatment. Free-form client_context is intentionally not accepted.
+    context_id: int | None = None
+
+
+class ChatSendResponse(BaseModel):
+    reply: str
+    remaining: int
+    daily_limit: int
+    message_id: int | None = None
+    phase: str = "normal"
+    consumed: bool = True
+    kind: str = "chat"  # chat | distress_support
+
+
+class ChatHistoryItem(BaseModel):
+    message_id: int
+    role: str
+    text: str
+    source: str
+    created_at: datetime
+
+
+def _chat_quota_snapshot(session: Session, user: User) -> ChatStatusResponse:
+    """Quota status without consuming. Limit-reached ≠ tier-locked."""
+    tier = effective_tier(user)
+    resets = utc_day_resets_at().isoformat().replace("+00:00", "Z")
+    limit = daily_limit_for(user, CHAT_FEATURE)
+
+    # Free (or unknown) tier: forbidden policy → no numeric daily_limit.
+    if limit is None:
+        return ChatStatusResponse(
+            allowed=False,
+            tier=tier,
+            daily_limit=0,
+            used=0,
+            remaining=0,
+            resets_at=resets,
+            required_tier="standard",
+        )
+
+    daily_limit = int(limit)
+    used = get_daily_usage_count(
+        session, user_id=user.user_id or 0, feature=CHAT_FEATURE
+    )
+    remaining = max(0, daily_limit - used)
+    return ChatStatusResponse(
+        allowed=remaining > 0,
+        tier=tier,
+        daily_limit=daily_limit,
+        used=used,
+        remaining=remaining,
+        resets_at=resets,
+        required_tier=None,
+    )
+
+
+@app.get("/api/v1/chat/status", response_model=ChatStatusResponse)
+def chat_status(
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+    return _chat_quota_snapshot(session, user)
+
+
+@app.get("/api/v1/chat/history", response_model=list[ChatHistoryItem])
+def chat_history(
+    limit: int = Query(default=12, ge=1, le=40),
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    rows = load_chat_history(session, user_id=user_id, limit=limit)
+    return [
+        ChatHistoryItem(
+            message_id=row.message_id or 0,
+            role=row.role,
+            text=row.text,
+            source=row.source,
+            created_at=row.created_at,
+        )
+        for row in rows
+    ]
+
+
+@app.post("/api/v1/chat/messages", response_model=ChatSendResponse)
+def chat_send(
+    payload: ChatSendRequest,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+
+    message = (payload.message or "").strip()
+    if not message:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="message_required",
+        )
+    if len(message) > CHAT_MAX_INPUT_CHARS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="message_too_long",
+        )
+
+    try:
+        source = validate_source(payload.source)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="invalid_source",
+        ) from None
+
+    try:
+        resolve_context_id(
+            session,
+            user_id=user_id,
+            source=source,
+            context_id=payload.context_id,
+        )
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc.args[0] if exc.args else "context_id_forbidden"),
+        ) from None
+
+    # Distress / self-harm / disordered-eating: kind canned reply, NO quota.
+    distress = detect_distress(message)
+    if distress is not None:
+        snap = _chat_quota_snapshot(session, user)
+        assistant = persist_exchange(
+            session,
+            user_id=user_id,
+            source=source,
+            user_text=message,
+            assistant_text=distress.reply,
+        )
+        return ChatSendResponse(
+            reply=distress.reply,
+            remaining=snap.remaining,
+            daily_limit=snap.daily_limit,
+            message_id=assistant.message_id,
+            phase=_user_cycle_phase(session, user_id),
+            consumed=False,
+            kind=distress.kind,
+        )
+
+    # Tier gate (Free → 403 FEATURE_LOCKED) without consuming.
+    enforce_feature_access(session, user, CHAT_FEATURE, consume=False)
+
+    limit = daily_limit_for(user, CHAT_FEATURE)
+    if limit is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": FEATURE_LOCKED_CODE,
+                "feature": CHAT_FEATURE,
+                "required_tier": "standard",
+                "message": FEATURE_LOCKED_CODE,
+            },
+        )
+
+    try:
+        acquire_chat_inflight(user_id)
+    except ChatInFlightError:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="chat_in_flight",
+        ) from None
+    except ChatRateLimitError:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="chat_min_interval",
+        ) from None
+
+    reserved = False
+    settled = False
+    try:
+        ok, used_after = try_reserve_daily_usage(
+            session,
+            user_id=user_id,
+            feature=CHAT_FEATURE,
+            limit=int(limit),
+        )
+        if not ok:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": FEATURE_LIMIT_CODE,
+                    "feature": CHAT_FEATURE,
+                    "required_tier": "vip",
+                    "limit": int(limit),
+                    "message": FEATURE_LIMIT_CODE,
+                },
+            )
+        reserved = True
+
+        try:
+            reply = generate_settled_reply(
+                session,
+                user,
+                message=message,
+                language=payload.language,
+                source=source,
+                context_id=payload.context_id,
+            )
+        except Exception as exc:
+            # Release reservation on Gemini failure / phase fallback / empty.
+            release_daily_usage(
+                session, user_id=user_id, feature=CHAT_FEATURE
+            )
+            reserved = False
+            raise _http_502(exc, context="chat generate_settled_reply") from exc
+
+        assistant = persist_exchange(
+            session,
+            user_id=user_id,
+            source=source,
+            user_text=message,
+            assistant_text=reply,
+        )
+        settled = True
+        remaining = max(0, int(limit) - int(used_after))
+        return ChatSendResponse(
+            reply=reply,
+            remaining=remaining,
+            daily_limit=int(limit),
+            message_id=assistant.message_id,
+            phase=_user_cycle_phase(session, user_id),
+            consumed=True,
+            kind="chat",
+        )
+    finally:
+        if reserved and not settled:
+            try:
+                release_daily_usage(
+                    session, user_id=user_id, feature=CHAT_FEATURE
+                )
+            except Exception:
+                logger.exception("chat quota release failed user_id=%s", user_id)
+        release_chat_inflight(user_id, mark_sent=settled)
 
 
 # ---------------------------------------------------------------------------
