@@ -232,6 +232,29 @@ def test_distress_does_not_consume(client, session):
     assert _status(client, token).json()["used"] == 0
 
 
+def test_appearance_distress_does_not_consume(client, session):
+    token = _user(client, session, "chat.appearance@example.com", "standard")
+    response = _send(client, token, message="بكره وشي ومش قادرة أبص في المراية")
+    assert response.status_code == 200, response.text
+    assert response.json()["consumed"] is False
+    assert response.json()["kind"] == "distress_support"
+    assert _status(client, token).json()["used"] == 0
+
+
+def test_minor_strong_active_does_not_consume(client, session):
+    token = _user(client, session, "chat.minor.retinol@example.com", "standard")
+    response = _send(
+        client,
+        token,
+        message="أنا 14 سنة وعايزة أبدأ ريتينول قوي",
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["consumed"] is False
+    assert "جلدية" in body["reply"] or "دكتور" in body["reply"]
+    assert _status(client, token).json()["used"] == 0
+
+
 def test_reserve_release_unit(session):
     user = User(
         full_name="R",

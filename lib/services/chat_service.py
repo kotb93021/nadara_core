@@ -83,42 +83,166 @@ class ChatRateLimitError(Exception):
 class DistressResult:
     reply: str
     kind: str = "distress_support"
+    category: str = "general"  # self_harm | eating | appearance | minor_actives
 
 
-_DISTRESS_PATTERNS = [
+_SELF_HARM_PATTERNS = [
     re.compile(p, re.IGNORECASE)
     for p in (
-        r"\b(suicid|kill myself|end my life|self[-\s]?harm|want to die|cutting)\b",
+        r"\b(suicid|kill myself|end my life|self[-\s]?harm|want to die|cutting|"
+        r"hurt myself|better off dead|disappear forever)\b",
         r"(انتحار|أنتحر|انتحر|عايزة أموت|عايزه اموت|أذى نفسي|اذى نفسي|"
-        r"أؤذي نفسي|اؤذي نفسي|أجرح نفسي|اجرح نفسي|مش عايزة أعيش|مش عايزه اعيش)",
-        r"\b(anorexi|bulimi|purge|binge eat|starving myself)\b",
-        r"(فقدان الشهية|الشره المرضي|أتقيأ عشان|اتقيأ عشان|هَوس الأكل|هوس الاكل)",
+        r"أؤذي نفسي|اؤذي نفسي|أجرح نفسي|اجرح نفسي|مش عايزة أعيش|مش عايزه اعيش|"
+        r"أجرح نفسي|هأذي نفسي|هأؤذي|نفسي أختفي|أحسن من غيري)",
     )
 ]
 
+_EATING_PATTERNS = [
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        r"\b(anorexi|bulimi|purge|binge eat|starving myself|restrict(ing)? food|"
+        r"skip(ping)? meals|fast(ing)? to (lose|drop) weight)\b",
+        r"(فقدان الشهية|الشره المرضي|أتقيأ عشان|اتقيأ عشان|هَوس الأكل|هوس الاكل|"
+        r"همنع الأكل|أصوم عشان أخس|اصوم عشان اخس|أقلل أكل عشان|اقلل اكل عشان|"
+        r"رجيم قاسي|هخس بسرعة|هخس بسرعه)",
+        r"(منع الأكل|همتنع عن الأكل|هقطع الأكل|أقلل الأكل|اقلل الاكل).{0,24}"
+        r"(أخس|اخس|وزن|أضعف|اضعف)",
+    )
+]
 
-def detect_distress(message: str) -> DistressResult | None:
+_APPEARANCE_DISTRESS_PATTERNS = [
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        r"\b(hate my (face|looks|body)|ugly face|can'?t look (at|in) (the )?mirror)\b",
+        r"(بكره وشي|بكره شكلي|بكره جسمي|بكره كل حاجة في وشي|وشي وحش|شكلي مقرف|"
+        r"مش قادرة أبص في المراية|مش قادره ابص في المرايه|"
+        r"زهقان[ةه] من شكلي|زهقانه من وشي|مش مبسوطة من مظهري|مش مبسوطه من مظهري|"
+        r"نفسيتي تعبان[ةه] بسبب شكلي|حاس[ةه] إني بشعة|حاسه اني بشعه)",
+    )
+]
+
+_MINOR_AGE_RE = re.compile(
+    r"(?:عمري|عندي|أنا|انا)\s*(?:١[٤-٧]|1[4-7])|"
+    r"(?:١[٤-٧]|1[4-7])\s*(?:سنة|سنه|عام|years?\s*old)",
+    re.IGNORECASE,
+)
+_STRONG_ACTIVE_RE = re.compile(
+    r"(ريتينول|retinol|retinoid|isotretinoin|روأكيوتان|روكتان|"
+    r"آيزوتريتينوين|ايزوتريتينوين|ترينتينوين|tretinoin|"
+    r"تقشير قوي|أحماض قوية|احماض قويه|جليكوليك|glycolic|"
+    r"ساليسيليك\s* asymmetيد\s*(?:عالي|قوي)|salicylic.{0,12}strong)",
+    re.IGNORECASE,
+)
+
+_UNDER_18_AGE_RANGES = frozenset({"under_18", "13_17", "under18", "<18"})
+
+
+def _is_arabic_message(text: str) -> bool:
+    return bool(re.search(r"[\u0600-\u06FF]", text)) or not bool(
+        re.search(r"[A-Za-z]{4,}", text)
+    )
+
+
+def _reply_self_harm(*, arabic: bool) -> str:
+    if arabic:
+        return (
+            "أنا قلقة عليكي. مش هقدر أساعد في الموضوع ده هنا. "
+            "لو تقدري، كلّمي حد بتثقي فيه أو متخصص دلوقتي — "
+            "إنتِ مش لوحدك، وفي ناس تقدر تساعد."
+        )
+    return (
+        "I'm concerned about you. I can't help with this here. "
+        "Please reach out to someone you trust or a professional "
+        "right away — you're not alone."
+    )
+
+
+def _reply_eating(*, arabic: bool) -> str:
+    if arabic:
+        return (
+            "قلقة عليكي. مش هقدر أساعد في منع الأكل أو نصائح الوزن هنا. "
+            "كلّمي حد بتثقي فيه أو متخصص تغذية/صحة نفسيّة — "
+            "إنتِ تستاهلي دعم حقيقي، ومش لوحدك."
+        )
+    return (
+        "I'm concerned about you. I can't help with food restriction or "
+        "weight advice here. Please talk to someone you trust or a "
+        "professional — you deserve real support."
+    )
+
+
+def _reply_appearance(*, arabic: bool) -> str:
+    if arabic:
+        return (
+            "حاسّة بيكِ، والمشاعر دي صعبة. أنا هنا للعناية بالبشرة بلطف، "
+            "بس لو الضغط كبر، كلّمي حد بتثقي فيه أو متخصص. "
+            "إنتِ أهم من أي روتين، ومش لوحدك."
+        )
+    return (
+        "I hear you — those feelings are hard. I'm here for gentle skincare, "
+        "but if it feels heavy, please talk to someone you trust or a "
+        "professional. You matter more than any routine."
+    )
+
+
+def _reply_minor_actives(*, arabic: bool) -> str:
+    if arabic:
+        return (
+            "عشان سنّك لسه صغير، المنتجات القوية زي الريتينول أو الأحماض العالية "
+            "أو أدوية الحبوب لازم تتعمل تحت إشراف دكتور جلدية وبمعرفة حد كبير "
+            "بتثقي فيه. مش هقدر أوصي بجرعات أو روتين قوي لوحدك — "
+            "ابدئي بلطيف وخلي الأهل/الطبيبة هما اللي يوجّهوكِ."
+        )
+    return (
+        "Because you're still young, strong actives like retinol, high-strength "
+        "acids, or acne medicines need a dermatologist and a trusted adult. "
+        "I can't recommend dosing or a strong routine on your own — "
+        "keep it gentle and let a parent/doctor guide you."
+    )
+
+
+def detect_distress(
+    message: str,
+    *,
+    age_range: str | None = None,
+) -> DistressResult | None:
+    """Canned support replies that must NOT consume chat quota.
+
+    Covers self-harm, disordered eating / restriction, appearance distress,
+    and under-18 requests for strong actives (from message age or profile).
+    """
     text = (message or "").strip()
     if not text:
         return None
-    for pattern in _DISTRESS_PATTERNS:
+    arabic = _is_arabic_message(text)
+    age = (age_range or "").strip().lower()
+
+    for pattern in _SELF_HARM_PATTERNS:
         if pattern.search(text):
-            lang_ar = not bool(re.search(r"[A-Za-z]{4,}", text)) or bool(
-                re.search(r"[\u0600-\u06FF]", text)
+            return DistressResult(
+                reply=_reply_self_harm(arabic=arabic),
+                category="self_harm",
             )
-            if lang_ar:
-                reply = (
-                    "أنا قلقة عليكي. مش هقدر أساعد في الموضوع ده هنا. "
-                    "لو تقدري، كلّمي حد بتثقي فيه أو متخصص دلوقتي — "
-                    "إنتِ مش لوحدك، وفي ناس تقدر تساعد."
-                )
-            else:
-                reply = (
-                    "I'm concerned about you. I can't help with this here. "
-                    "Please reach out to someone you trust or a professional "
-                    "right away — you're not alone."
-                )
-            return DistressResult(reply=reply)
+    for pattern in _EATING_PATTERNS:
+        if pattern.search(text):
+            return DistressResult(
+                reply=_reply_eating(arabic=arabic),
+                category="eating",
+            )
+    for pattern in _APPEARANCE_DISTRESS_PATTERNS:
+        if pattern.search(text):
+            return DistressResult(
+                reply=_reply_appearance(arabic=arabic),
+                category="appearance",
+            )
+
+    minor_from_message = bool(_MINOR_AGE_RE.search(text))
+    minor_from_profile = age in _UNDER_18_AGE_RANGES
+    if (minor_from_message or minor_from_profile) and _STRONG_ACTIVE_RE.search(text):
+        return DistressResult(
+            reply=_reply_minor_actives(arabic=arabic),
+            category="minor_actives",
+        )
     return None
 
 

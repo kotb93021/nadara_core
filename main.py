@@ -2692,8 +2692,15 @@ def chat_send(
             detail=str(exc.args[0] if exc.args else "context_id_forbidden"),
         ) from None
 
-    # Distress / self-harm / disordered-eating: kind canned reply, NO quota.
-    distress = detect_distress(message)
+    # Distress / self-harm / eating / appearance / minor+strong actives:
+    # canned reply, NO quota.
+    skin_for_distress = session.exec(
+        select(SkinProfile).where(SkinProfile.user_id == user_id)
+    ).first()
+    distress = detect_distress(
+        message,
+        age_range=(skin_for_distress.age_range if skin_for_distress else None),
+    )
     if distress is not None:
         snap = _chat_quota_snapshot(session, user)
         assistant = persist_exchange(
