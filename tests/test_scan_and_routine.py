@@ -52,7 +52,25 @@ def test_product_scan_alternatives_for_standard(client, session):
         },
     )
     assert response.status_code == 201, response.text
-    assert len(response.json()["recommended_alternatives"]) == 3
+    alts = response.json()["recommended_alternatives"]
+    assert len(alts) == 3
+    for alt in alts:
+        assert alt.get("product_name") in ("", None)
+        assert alt.get("brand") in ("", None)
+        assert alt.get("product_type")
+        assert isinstance(alt.get("look_for"), list)
+        assert isinstance(alt.get("avoid"), list)
+        blob = " ".join(
+            [
+                str(alt.get("product_type") or ""),
+                str(alt.get("texture_price_hint") or ""),
+                str(alt.get("reason") or ""),
+                *[str(x) for x in (alt.get("look_for") or [])],
+                *[str(x) for x in (alt.get("avoid") or [])],
+            ]
+        ).casefold()
+        for brand in ("cerave", "la roche", "ordinary", "bioderma", "ciloria"):
+            assert brand not in blob, blob
 
 
 def test_scan_history_respects_limit(client):

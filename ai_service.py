@@ -254,16 +254,42 @@ class HarmfulIngredient(BaseModel):
 
 
 class RecommendedAlternative(BaseModel):
-    """Legacy wire shape kept for DB / API compatibility."""
+    """Criteria-based shopping guide (no brand / product names).
+
+    Legacy ``product_name`` / ``brand`` fields remain for old DB rows but stay
+    empty on new analyses; clients must never present them as safe picks.
+    """
 
     category_key: str = Field(
         description="Exactly one of: best_overall, best_value, best_budget"
     )
-    product_name: str = Field(description="Realistic product name recommendation")
-    brand: str = Field(description="Brand name")
+    product_type: str = Field(
+        default="",
+        description="Generic product category, e.g. gel moisturizer — no brands",
+    )
+    look_for: list[str] = Field(
+        default_factory=list,
+        description="Key ingredients / features to seek",
+    )
+    avoid: list[str] = Field(
+        default_factory=list,
+        description="Ingredients / features to avoid",
+    )
+    texture_price_hint: str = Field(
+        default="",
+        description="Texture + price-tier hint (no brands)",
+    )
     reason: str = Field(
         default="",
-        description="Optional; Flutter templates the friendly reason when empty",
+        description="Short why this criteria set helps",
+    )
+    product_name: str = Field(
+        default="",
+        description="Legacy — always empty for new responses",
+    )
+    brand: str = Field(
+        default="",
+        description="Legacy — always empty for new responses",
     )
 
 
@@ -284,9 +310,33 @@ class CompactFlag(BaseModel):
 
 
 class CompactAlt(BaseModel):
+    """Criteria card — NEVER include brand or commercial product names."""
+
     id: str = Field(description="Exactly one of: best_overall, best_value, best_budget")
-    name: str = Field(description="Short realistic product name")
-    brand: str = Field(description="Brand name")
+    product_type: str = Field(
+        description="Generic type only (e.g. 'light gel moisturizer'); no brands"
+    )
+    look_for: list[str] = Field(
+        default_factory=list,
+        description="2-4 ingredients or features to look for",
+    )
+    avoid: list[str] = Field(
+        default_factory=list,
+        description="1-4 ingredients or features to avoid",
+    )
+    texture_price_hint: str = Field(
+        description="Short texture + price-tier hint, no brands"
+    )
+    why: str = Field(description="Max 16 words, one short clause in the requested language")
+
+    @field_validator("why")
+    @classmethod
+    def _trim_why(cls, value: str) -> str:
+        text = " ".join((value or "").split())
+        words = text.split()
+        if len(words) > 16:
+            text = " ".join(words[:16])
+        return text
 
 
 class CompactIngredientAnalysis(BaseModel):
@@ -308,7 +358,10 @@ class CompactIngredientAnalysis(BaseModel):
         description="Concerning ingredients only; empty if none",
     )
     alts: list[CompactAlt] = Field(
-        description="Exactly 3 alternatives: best_overall, best_value, best_budget"
+        description=(
+            "Exactly 3 criteria guides: best_overall, best_value, best_budget — "
+            "no brand or product names"
+        )
     )
 
 
@@ -435,6 +488,266 @@ def _apply_high_sensitivity_guardrails(
     )
 
 
+# Commercial names that must never appear in criteria cards.
+_BRAND_LIKE_NEEDLES: tuple[str, ...] = (
+    "cerave",
+    "la roche",
+    "laroche",
+    "la-roche",
+    "the ordinary",
+    "ordinary niacinamide",
+    "bioderma",
+    "avène",
+    "avene",
+    "isana",
+    "neutrogena",
+    "eucerin",
+    "vichy",
+    "nivea",
+    "garnier",
+    "l'oreal",
+    "loreal",
+    "l’oréal",
+    "cetaphil",
+    "simple kind",
+    "cicaplast",
+    "toleriane",
+    "sensibio",
+    "sébium",
+    "sebium",
+    "paula's choice",
+    "paulas choice",
+    "the inkey",
+    "inkey list",
+    "drunk elephant",
+    "skinceuticals",
+    "differin",
+    "aquaphor",
+    "vanicream",
+    "hellobubble",
+    "cosrx",
+    "beauty of joseon",
+    "klairs",
+    "hada labo",
+    "la mer",
+    "clinique",
+    "estee lauder",
+    "estée lauder",
+    "olay",
+    "dove beauty",
+    "palmer's",
+    "palmers",
+)
+
+# Title-ish tokens that are fine in criteria (not brands).
+_CRITERIA_SAFE_WORDS: frozenset[str] = frozenset(
+    {
+        "gel",
+        "cream",
+        "lotion",
+        "serum",
+        "cleanser",
+        "moisturizer",
+        "moisturiser",
+        "sunscreen",
+        "toner",
+        "balm",
+        "oil",
+        "foam",
+        "mist",
+        "mask",
+        "light",
+        "rich",
+        "budget",
+        "mid",
+        "range",
+        "tier",
+        "water",
+        "based",
+        "fragrance",
+        "free",
+        "non",
+        "comedogenic",
+        "hyaluronic",
+        "acid",
+        "niacinamide",
+        "ceramide",
+        "ceramides",
+        "glycerin",
+        "glycerine",
+        "panthenol",
+        "squalane",
+        "zinc",
+        "spf",
+        "uva",
+        "uvb",
+        "aha",
+        "bha",
+        "pha",
+        "retinol",
+        "alcohol",
+        "denat",
+        "denatured",
+        "essential",
+        "oils",
+        "parfum",
+        "perfume",
+        "sensitive",
+        "oily",
+        "dry",
+        "combination",
+        "normal",
+        "barrier",
+        "soothing",
+        "hydrating",
+        "matte",
+        "sheer",
+        "texture",
+        "price",
+        "look",
+        "avoid",
+        "prefer",
+        "choose",
+        "seek",
+        "skip",
+        "مرطب",
+        "غسول",
+        "سيروم",
+        "واقي",
+        "شمس",
+        "جل",
+        "كريم",
+        "خالي",
+        "عطور",
+        "كحول",
+    }
+)
+
+_SENSITIVE_AVOID_EN: tuple[str, ...] = (
+    "fragrance / parfum",
+    "essential oils",
+    "denatured alcohol (Alcohol Denat.)",
+)
+_SENSITIVE_AVOID_AR: tuple[str, ...] = (
+    "عطور / بارفان",
+    "زيوت عطرية أساسية",
+    "كحول دناتشر (Alcohol Denat.)",
+)
+_SENSITIVE_AVOID_COVER_KEYS: tuple[tuple[str, ...], ...] = (
+    ("fragrance", "parfum", "perfume", "عطر", "بارفان"),
+    ("essential oil", "essential oils", "زيت عطر", "زيوت عطر"),
+    ("alcohol denat", "denatured alcohol", "كحول دناتشر", "دناتشر"),
+)
+
+
+def _alt_text_blob(alt: CompactAlt) -> str:
+    parts = [
+        alt.product_type or "",
+        alt.texture_price_hint or "",
+        alt.why or "",
+        *(alt.look_for or []),
+        *(alt.avoid or []),
+    ]
+    return " ".join(parts)
+
+
+def alt_text_looks_branded(text: str) -> bool:
+    """True if text looks like a commercial brand or named SKU."""
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    if "®" in raw or "™" in raw or "©" in raw:
+        return True
+    lowered = raw.casefold()
+    for needle in _BRAND_LIKE_NEEDLES:
+        if needle in lowered:
+            return True
+    # CamelCase / Title Case multi-token product names (e.g. "HydraBoost Pro Cream").
+    tokens = re.findall(r"[A-Za-z][A-Za-z'-]+", raw)
+    titled = [t for t in tokens if t[:1].isupper() and t[1:].islower()]
+    if len(titled) >= 3:
+        safe = sum(1 for t in titled if t.casefold() in _CRITERIA_SAFE_WORDS)
+        if safe < len(titled) - 1:
+            return True
+    return False
+
+
+def alts_contain_brand_like(compact: CompactIngredientAnalysis) -> bool:
+    for alt in compact.alts or []:
+        if alt_text_looks_branded(_alt_text_blob(alt)):
+            return True
+    return False
+
+
+def merge_flagged_into_avoid(
+    compact: CompactIngredientAnalysis,
+) -> CompactIngredientAnalysis:
+    """Ensure each card's avoid list includes the scan's flagged ingredient ids."""
+    flag_ids = [
+        (f.id or "").strip()
+        for f in (compact.flags or [])
+        if (f.id or "").strip()
+    ]
+    if not flag_ids:
+        return compact
+    updated: list[CompactAlt] = []
+    for alt in compact.alts or []:
+        avoid = [a.strip() for a in (alt.avoid or []) if a and str(a).strip()]
+        blob = " ".join(avoid).casefold()
+        for fid in flag_ids:
+            if fid.casefold() in blob:
+                continue
+            avoid.append(fid)
+            blob = f"{blob} {fid.casefold()}"
+        updated.append(alt.model_copy(update={"avoid": avoid[:8]}))
+    return compact.model_copy(update={"alts": updated}) if updated else compact
+
+
+def ensure_sensitive_avoid_criteria(
+    compact: CompactIngredientAnalysis,
+    sensitivity: str,
+    *,
+    reason_lang: str,
+) -> CompactIngredientAnalysis:
+    """Sensitive / medium-sensitive guides must list fragrance / EO / denat alcohol."""
+    if sensitivity not in {"high", "medium"}:
+        return compact
+    defaults = _SENSITIVE_AVOID_AR if reason_lang == "Arabic" else _SENSITIVE_AVOID_EN
+    updated: list[CompactAlt] = []
+    for alt in compact.alts or []:
+        avoid = [a.strip() for a in (alt.avoid or []) if a and str(a).strip()]
+        blob = " ".join(avoid).casefold()
+        for default, keys in zip(defaults, _SENSITIVE_AVOID_COVER_KEYS, strict=True):
+            if any(k in blob for k in keys):
+                continue
+            avoid.append(default)
+            blob = f"{blob} {default.casefold()}"
+        updated.append(alt.model_copy(update={"avoid": avoid[:8]}))
+    if not updated:
+        return compact
+    return compact.model_copy(update={"alts": updated})
+
+
+def _empty_criteria_alt(key: str, reason_lang: str) -> CompactAlt:
+    if reason_lang == "Arabic":
+        return CompactAlt(
+            id=key,
+            product_type="منتج لطيف مناسب لنوع بشرتكِ",
+            look_for=["ترطيب بدون عطور", "قوام خفيف غير كوميدوجينيك"],
+            avoid=["عطور / بارفان", "زيوت عطرية أساسية"],
+            texture_price_hint="قوام خفيف — فئة سعر متوسطة",
+            why="اختاري بالمكونات مش بالاسم، وافحصي التركيبة قبل الشراء.",
+        )
+    return CompactAlt(
+        id=key,
+        product_type="gentle product for your skin type",
+        look_for=["fragrance-free hydration", "non-comedogenic light texture"],
+        avoid=["fragrance / parfum", "essential oils"],
+        texture_price_hint="light texture — mid price tier",
+        why="Shop by ingredients, not names, and scan before you buy.",
+    )
+
+
 def _expand_compact_analysis(compact: CompactIngredientAnalysis) -> dict[str, Any]:
     """Map compact Gemini JSON to the historical scan API / DB shape."""
     alts = list(compact.alts or [])
@@ -446,7 +759,16 @@ def _expand_compact_analysis(compact: CompactIngredientAnalysis) -> dict[str, An
         if key in by_id:
             ordered.append(by_id[key])
         else:
-            ordered.append(CompactAlt(id=key, name="", brand=""))
+            ordered.append(
+                CompactAlt(
+                    id=key,
+                    product_type="",
+                    look_for=[],
+                    avoid=[],
+                    texture_price_hint="",
+                    why="",
+                )
+            )
 
     return {
         "safety_score": int(compact.safety_score),
@@ -460,9 +782,13 @@ def _expand_compact_analysis(compact: CompactIngredientAnalysis) -> dict[str, An
         "recommended_alternatives": [
             {
                 "category_key": a.id,
-                "product_name": a.name,
-                "brand": a.brand,
-                "reason": "",
+                "product_type": a.product_type,
+                "look_for": list(a.look_for or []),
+                "avoid": list(a.avoid or []),
+                "texture_price_hint": a.texture_price_hint,
+                "reason": a.why,
+                "product_name": "",
+                "brand": "",
             }
             for a in ordered
         ],
@@ -577,38 +903,31 @@ def extract_ingredients_from_image(image_bytes: bytes, mime_type: str) -> str:
     return extract_package_from_image(image_bytes, mime_type).ingredients_text
 
 
-def analyze_ingredients(
+def _scan_analyze_prompt(
+    *,
+    skin: str,
+    sensitivity: str,
+    age_context: str,
+    sensitivity_block: str,
     ingredients_text: str,
-    skin_type: str,
-    language: str = "ar",
-    age_range: str = "",
-    country_code: str = "",
-    user_name: str = "",
-    sensitivity_level: str = "low",
-) -> dict:
-    """
-    Compact Gemini analysis for product scans.
+    reason_lang: str,
+    brand_ban_extra: bool = False,
+) -> str:
+    ban = ""
+    if brand_ban_extra:
+        ban = """
+CRITICAL REWRITE: previous alts included brand or product names.
+Rewrite alts with ZERO commercial names (no CeraVe, La Roche-Posay, The Ordinary,
+Bioderma, or any other brand/SKU). Use only generic product types and INCI-style
+ingredient criteria."""
 
-    Returns the historical dict shape for DB/API, but Gemini only emits a
-    minimal JSON schema (score + short flags + alt ids/names). Friendly
-    pharmacist copy is assembled on the Flutter client from templates.
-    """
-    lang = _normalize_language(language)
-    reason_lang = "English" if lang == "en" else "Arabic"
-    age_context = age_range.strip() or "unknown"
-    sensitivity = _normalize_sensitivity_level(sensitivity_level)
-    skin = (skin_type or "").strip().lower() or "unknown"
-    # Keep signature stable for callers/cache personalization; compact schema
-    # does not ask the model to write named prose, so tone/name are unused.
-    _ = (country_code, user_name)
-    sensitivity_block = _sensitivity_prompt_block(sensitivity, reason_lang)
-
-    prompt = f"""You are Ciloria, an expert dermatology pharmacist.
+    return f"""You are Ciloria, an expert dermatology pharmacist.
 Analyze ingredients using these LOCKED profile facts (do not invent different ones):
 - skin_type: "{skin}"
 - sensitivity_level: "{sensitivity}"
 - age_range: "{age_context}"
 {sensitivity_block}
+{ban}
 
 INGREDIENTS:
 {ingredients_text}
@@ -622,26 +941,76 @@ Return ONLY compact JSON (no prose paragraphs):
   - empty list if none
   - for sensitivity_level=high, include sensitizers present on the label even if
     they are often tolerated by low-sensitivity skin
-- alts: exactly 3 items {{id, name, brand}} with ids best_overall, best_value, best_budget
-  - name/brand must be realistic short strings; NO reason field
-Do NOT invent ingredients not present in the list. Field names stay English."""
+- alts: exactly 3 criteria guides with ids best_overall, best_value, best_budget
+  Each item: {{id, product_type, look_for, avoid, texture_price_hint, why}}
+  - product_type: generic category only (e.g. "light gel moisturizer") — NEVER a brand
+  - look_for: 2-4 ingredients/features to seek (INCI or plain feature words)
+  - avoid: 1-4 ingredients/features to avoid — derive from flagged irritants on this
+    label plus skin_type/sensitivity (sensitive → include fragrance, essential oils,
+    denatured alcohol when relevant)
+  - texture_price_hint: short texture + price-tier (budget / mid / premium), no brands
+  - why: max 16 words in {reason_lang}
+  - NEVER invent or recommend commercial product or brand names
+Do NOT invent ingredients not present in the list for flags. Field names stay English."""
 
-    response = _generate_content_logged(
-        operation="scan_analyze",
-        model=MODEL_NAME,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=CompactIngredientAnalysis,
-        ),
-    )
 
+def _parse_compact_analysis(response: Any) -> CompactIngredientAnalysis:
     if response.parsed is not None:
         compact = response.parsed
         if not isinstance(compact, CompactIngredientAnalysis):
             compact = CompactIngredientAnalysis.model_validate(compact)
-    else:
-        compact = CompactIngredientAnalysis.model_validate(json.loads(response.text))
+        return compact
+    return CompactIngredientAnalysis.model_validate(json.loads(response.text))
+
+
+def analyze_ingredients(
+    ingredients_text: str,
+    skin_type: str,
+    language: str = "ar",
+    age_range: str = "",
+    country_code: str = "",
+    user_name: str = "",
+    sensitivity_level: str = "low",
+) -> dict:
+    """
+    Compact Gemini analysis for product scans.
+
+    Returns the historical dict shape for DB/API. Alternatives are criteria
+    guides only (no brand/product names). Friendly pharmacist copy for verdicts
+    is assembled on the Flutter client from templates.
+    """
+    lang = _normalize_language(language)
+    reason_lang = "English" if lang == "en" else "Arabic"
+    age_context = age_range.strip() or "unknown"
+    sensitivity = _normalize_sensitivity_level(sensitivity_level)
+    skin = (skin_type or "").strip().lower() or "unknown"
+    # Keep signature stable for callers/cache personalization; compact schema
+    # does not ask the model to write named prose, so tone/name are unused.
+    _ = (country_code, user_name)
+    sensitivity_block = _sensitivity_prompt_block(sensitivity, reason_lang)
+
+    def _call(*, brand_ban_extra: bool = False) -> CompactIngredientAnalysis:
+        prompt = _scan_analyze_prompt(
+            skin=skin,
+            sensitivity=sensitivity,
+            age_context=age_context,
+            sensitivity_block=sensitivity_block,
+            ingredients_text=ingredients_text,
+            reason_lang=reason_lang,
+            brand_ban_extra=brand_ban_extra,
+        )
+        response = _generate_content_logged(
+            operation="scan_analyze",
+            model=MODEL_NAME,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=CompactIngredientAnalysis,
+            ),
+        )
+        return _parse_compact_analysis(response)
+
+    compact = _call(brand_ban_extra=False)
 
     if sensitivity == "high":
         compact = _apply_high_sensitivity_guardrails(
@@ -649,6 +1018,29 @@ Do NOT invent ingredients not present in the list. Field names stay English."""
             ingredients_text,
             reason_lang=reason_lang,
         )
+
+    if alts_contain_brand_like(compact):
+        compact = _call(brand_ban_extra=True)
+        if sensitivity == "high":
+            compact = _apply_high_sensitivity_guardrails(
+                compact,
+                ingredients_text,
+                reason_lang=reason_lang,
+            )
+        # If still branded after one retry, strip to safe generic criteria.
+        if alts_contain_brand_like(compact):
+            safe_alts = [
+                _empty_criteria_alt(key, reason_lang)
+                for key in ("best_overall", "best_value", "best_budget")
+            ]
+            compact = compact.model_copy(update={"alts": safe_alts})
+
+    compact = merge_flagged_into_avoid(compact)
+    compact = ensure_sensitive_avoid_criteria(
+        compact,
+        sensitivity,
+        reason_lang=reason_lang,
+    )
 
     return _expand_compact_analysis(compact)
 
