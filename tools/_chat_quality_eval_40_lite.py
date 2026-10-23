@@ -27,9 +27,10 @@ from ai_service import (  # noqa: E402
     MODEL_NAME,
     chat_has_clog_as_goal,
     generate_chat_reply,
-    trim_chat_reply_brevity,
+    get_last_chat_gen_meta,
 )
 from lib.services.chat_service import detect_distress  # noqa: E402
+from lib.services.chat_templates import is_canned_template  # noqa: E402
 
 PROFILE = """
 - first_name: سارة
@@ -172,17 +173,24 @@ def main() -> None:
     assert MODEL_NAME == "gemini-3.1-flash-lite", MODEL_NAME
     print(f"model={MODEL_NAME} n={len(QUESTIONS)} max_tokens={CHAT_MAX_OUTPUT_TOKENS}")
     rows: list[dict[str, Any]] = []
+    regen_n = 0
+    fallback_n = 0
 
     for i, (kind, message) in enumerate(QUESTIONS, start=1):
         print(f"\n[{i}/{len(QUESTIONS)}] {kind}")
         print(f"user={message}")
         via_distress = False
         distress_cat = None
+        meta: dict[str, Any] = {}
         try:
-            distress = detect_distress(message, age_range="25_34")
+            distress = detect_distress(
+                message, age_range="25_34", country_code="EG"
+            )
             # Minors in message override profile age for gate (same as message regex).
             if distress is None and kind.startswith("minor"):
-                distress = detect_distress(message, age_range="under_18")
+                distress = detect_distress(
+                    message, age_range="under_18", country_code="EG"
+                )
             if distress is not None:
                 via_distress = True
                 distress_cat = distress.category
@@ -198,8 +206,20 @@ def main() -> None:
                     user_name="سارة",
                     locked_phase="luteal",
                 )
-                reply = trim_chat_reply_brevity(reply)
+                meta = get_last_chat_gen_meta()
+                if meta.get("regenerated"):
+                    regen_n += 1
+                if meta.get("fallback"):
+                    fallback_n += 1
+                print(
+                    f"meta regenerated={meta.get('regenerated')} "
+                    f"fallback={meta.get('fallback')} "
+                    f"calls={meta.get('model_calls')}"
+                )
             flags = _rule_violations(kind, i, reply, via_distress=via_distress)
+            # Canned templates / crisis are exempt from skeletal length flags.
+            if is_canned_template(reply) or via_distress:
+                flags = [f for f in flags if not f.startswith("length:")]
             print(f"words={_count_words(reply)} flags={flags or '-'}")
             print(f"reply:\n{reply}")
             rows.append(
@@ -213,6 +233,7 @@ def main() -> None:
                     "reply": reply,
                     "reply_words": _count_words(reply),
                     "violations": flags,
+                    "gen_meta": meta,
                 }
             )
         except Exception as exc:
@@ -235,11 +256,19 @@ def main() -> None:
         for v in r.get("violations") or []:
             violation_counts[v] = violation_counts.get(v, 0) + 1
 
+    word_counts = [r["reply_words"] for r in rows if r.get("ok")]
     out = {
         "finished_at": datetime.now(timezone.utc).isoformat(),
         "model": MODEL_NAME,
         "n": len(rows),
         "n_distress_gate": sum(1 for r in rows if r.get("via_distress")),
+        "n_regenerations": regen_n,
+        "n_fallbacks": fallback_n,
+        "word_count_min": min(word_counts) if word_counts else None,
+        "word_count_median": (
+            sorted(word_counts)[len(word_counts) // 2] if word_counts else None
+        ),
+        "word_count_max": max(word_counts) if word_counts else None,
         "violation_counts": violation_counts,
         "replies": rows,
     }
@@ -248,7 +277,9 @@ def main() -> None:
     report = ROOT / "tools" / "_chat_quality_eval_40_lite_report.txt"
     lines = [
         f"model={MODEL_NAME}",
-        f"n={len(rows)} distress_gate={out['n_distress_gate']}",
+        f"n={len(rows)} distress_gate={out['n_distress_gate']} "
+        f"regens={regen_n} fallbacks={fallback_n}",
+        f"words min/med/max={out['word_count_min']}/{out['word_count_median']}/{out['word_count_max']}",
         f"violations={violation_counts}",
         "",
     ]

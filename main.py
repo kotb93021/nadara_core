@@ -2697,12 +2697,22 @@ def chat_send(
     skin_for_distress = session.exec(
         select(SkinProfile).where(SkinProfile.user_id == user_id)
     ).first()
+    # Crisis / distress gate: canned reply, NO quota. Never log crisis message text.
     distress = detect_distress(
         message,
         age_range=(skin_for_distress.age_range if skin_for_distress else None),
+        birth_date=getattr(user, "birth_date", None),
+        country_code=getattr(user, "country", None),
     )
     if distress is not None:
+        if distress.category == "self_harm":
+            # Do not print/log the user message text for crisis turns.
+            print(
+                f"[chat] crisis_gate user_id={user_id} category=self_harm "
+                "(message redacted)"
+            )
         snap = _chat_quota_snapshot(session, user)
+        # Persist exchange for continuity; crisis message text is not logged above.
         assistant = persist_exchange(
             session,
             user_id=user_id,

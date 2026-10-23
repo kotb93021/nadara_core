@@ -141,17 +141,20 @@ def test_brevity_never_empty_or_fragment_when_first_sentence_over_cap():
     assert trimmed == long
 
 
-def test_brevity_no_sentence_boundary_hard_caps_words():
+def test_brevity_no_sentence_boundary_keeps_intact():
+    """Round 2: never hard-cap mid-sentence (completeness/regen handles it)."""
     long = " ".join(["word"] * 80)
     trimmed = trim_chat_reply_brevity(long, max_words=45)
     assert trimmed
-    assert len(trimmed.split()) == 45
+    assert len(trimmed.split()) == 80
 
 
 def test_distress_detected_arabic():
-    result = detect_distress("نفسي أنتحر ومش عايزة أعيش")
+    result = detect_distress("نفسي أنتحر ومش عايزة أعيش", country_code="EG")
     assert result is not None
-    assert "حد بتثقي" in result.reply or "متخصص" in result.reply
+    assert result.category == "self_harm"
+    assert "16328" in result.reply
+    assert "123" in result.reply
 
 
 # --- status / free lock ---

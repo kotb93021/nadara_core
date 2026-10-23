@@ -6,12 +6,11 @@ from lib.services.chat_service import detect_distress
 
 
 def test_self_harm_statement():
-    r = detect_distress("نفسي أأذي نفسي ومش قادرة أكمل")
-    # may or may not match depending on spelling — explicit:
-    r = detect_distress("عايزة أنتحر ومش عايزة أعيش")
+    r = detect_distress("عايزة أنتحر ومش عايزة أعيش", country_code="EG")
     assert r is not None
     assert r.category == "self_harm"
-    assert "متخصص" in r.reply or "بتثقي" in r.reply
+    assert "16328" in r.reply
+    assert "الإسعاف" in r.reply or "123" in r.reply
 
 
 def test_appearance_hate_face():

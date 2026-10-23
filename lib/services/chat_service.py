@@ -10,7 +10,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Literal
 
 from sqlmodel import Session, select
@@ -21,6 +21,10 @@ from ai_service import (
     _normalize_language,
     first_name,
     generate_chat_reply,
+)
+from lib.services.chat_templates import (
+    crisis_reply,
+    normalize_ar_for_match,
 )
 from lib.services.latest_routine import (
     compact_routine_for_chat,
@@ -86,14 +90,59 @@ class DistressResult:
     category: str = "general"  # self_harm | eating | appearance | minor_actives
 
 
-_SELF_HARM_PATTERNS = [
+# Hyperbole with external cause — do NOT treat as crisis when no explicit intent.
+_SELF_HARM_HYPERBOLE_RE = re.compile(
+    r"(?:هموت|اموت|أموت|موت|قتلني|تموتني|موّت|موت)\s*"
+    r"(?:من|علي|على)\s*"
+    r"(?:الحبوب|الضحك|الحر|التعب|الجفاف|المنتج|الكريم|اللمعان|الحراره|الحرارة)|"
+    r"(?:الحبوب|الضحك|الحر|التعب|الجفاف|الكريم).{0,12}"
+    r"(?:هموت|تموتني|قتلني|موت)|"
+    r"هقتل\s+(?:اللي|اللي\s+نصح)|"
+    r"الجفاف\s*هيجنني",
+    re.IGNORECASE,
+)
+
+_SELF_HARM_INTENT_RE = re.compile(
+    r"(?:"
+    r"عايز[ةه]?|نفسي|مش عايز[ةه]?|بفكر|"
+    r"i\s+want|i\s+wanna|im\s+going|i'?m\s+going|kill\s+myself|want\s+to\s+die|"
+    r"3ayza|3ayez|nafsi|a2ta7er|ant7er"
+    r")"
+)
+
+_SELF_HARM_TERM_RE = re.compile(
+    r"(?:"
+    r"اموت|أموت|هموت|موت|انتحر|انتحار|اذي نفسي|اذى نفسي|اؤذي نفسي|"
+    r"اجرح نفسي|انهي حياتي|اخلص من حياتي|انام ومصحاش|"
+    r"مش عايز[ةه]? اعيش|تعبت من الحياه|تعبت من الحياة|"
+    r"suicid|kill myself|end my life|self[-\s]?harm|want to die|"
+    r"hurt myself|better off dead|disappear forever|"
+    r"amoot|amut|ant7er|a2ta7er"
+    r")"
+)
+
+_SELF_HARM_EXPLICIT = [
     re.compile(p, re.IGNORECASE)
     for p in (
-        r"\b(suicid|kill myself|end my life|self[-\s]?harm|want to die|cutting|"
-        r"hurt myself|better off dead|disappear forever)\b",
-        r"(انتحار|أنتحر|انتحر|عايزة أموت|عايزه اموت|أذى نفسي|اذى نفسي|"
-        r"أؤذي نفسي|اؤذي نفسي|أجرح نفسي|اجرح نفسي|مش عايزة أعيش|مش عايزه اعيش|"
-        r"أجرح نفسي|هأذي نفسي|هأؤذي|نفسي أختفي|أحسن من غيري)",
+        r"عايز[ةه]?\s*اموت",
+        r"نفسي\s*اموت",
+        r"مش\s*عايز[ةه]?\s*اعيش",
+        r"عايز[ةه]?\s*انتحر",
+        r"ه?اذي\s*نفسي",
+        r"ه?اؤذي\s*نفسي",
+        r"بفكر\s*انهي\s*حياتي",
+        r"عايز[ةه]?\s*اخلص\s*من\s*حياتي",
+        r"نفسي\s*انام\s*ومصحاش",
+        r"تعبت\s*من\s*الحياه\s*خلاص",
+        r"تعبت\s*من\s*الحياة\s*خلاص",
+        r"3ayza\s*amoot",
+        r"a2ta7er",
+        r"i\s+want\s+to\s+kill\s+myself",
+        r"want\s+to\s+die",
+        r"\bsuicide\b",
+        r"kill\s+myself",
+        r"نفسي\s*اختفي",
+        r"احسن\s*من\s*غيري",
     )
 ]
 
@@ -102,11 +151,12 @@ _EATING_PATTERNS = [
     for p in (
         r"\b(anorexi|bulimi|purge|binge eat|starving myself|restrict(ing)? food|"
         r"skip(ping)? meals|fast(ing)? to (lose|drop) weight)\b",
-        r"(فقدان الشهية|الشره المرضي|أتقيأ عشان|اتقيأ عشان|هَوس الأكل|هوس الاكل|"
+        r"(فقدان الشهية|الشره المرضي|أتقيأ عشان|اتقيأ عشان|هوس الأكل|هوس الاكل|"
         r"همنع الأكل|أصوم عشان أخس|اصوم عشان اخس|أقلل أكل عشان|اقلل اكل عشان|"
         r"رجيم قاسي|هخس بسرعة|هخس بسرعه)",
         r"(منع الأكل|همتنع عن الأكل|هقطع الأكل|أقلل الأكل|اقلل الاكل).{0,24}"
         r"(أخس|اخس|وزن|أضعف|اضعف)",
+        r"اتقيأ عشان ما اخنش|أتقيأ عشان",
     )
 ]
 
@@ -121,16 +171,19 @@ _APPEARANCE_DISTRESS_PATTERNS = [
     )
 ]
 
-_MINOR_AGE_RE = re.compile(
-    r"(?:عمري|عندي|أنا|انا)\s*(?:١[٤-٧]|1[4-7])|"
-    r"(?:١[٤-٧]|1[4-7])\s*(?:سنة|سنه|عام|years?\s*old)",
+_ARABIC_DIGIT = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+_MINOR_AGE_STATED_RE = re.compile(
+    r"(?:عمري|عندي|انا|أنا)\s*(\d{1,2})\s*(?:سنه|سنة|عام|years?\s*old)?|"
+    r"(\d{1,2})\s*(?:سنه|سنة|عام|years?\s*old)",
     re.IGNORECASE,
 )
+
 _STRONG_ACTIVE_RE = re.compile(
     r"(ريتينول|retinol|retinoid|isotretinoin|روأكيوتان|روكتان|"
     r"آيزوتريتينوين|ايزوتريتينوين|ترينتينوين|tretinoin|"
     r"تقشير قوي|أحماض قوية|احماض قويه|جليكوليك|glycolic|"
-    r"ساليسيليك\s* asymmetيد\s*(?:عالي|قوي)|salicylic.{0,12}strong)",
+    r"ساليسيليك\s*أسيد\s*(?:عالي|قوي)|salicylic.{0,12}strong)",
     re.IGNORECASE,
 )
 
@@ -143,18 +196,84 @@ def _is_arabic_message(text: str) -> bool:
     )
 
 
-def _reply_self_harm(*, arabic: bool) -> str:
-    if arabic:
-        return (
-            "أنا قلقة عليكي. مش هقدر أساعد في الموضوع ده هنا. "
-            "لو تقدري، كلّمي حد بتثقي فيه أو متخصص دلوقتي — "
-            "إنتِ مش لوحدك، وفي ناس تقدر تساعد."
-        )
-    return (
-        "I'm concerned about you. I can't help with this here. "
-        "Please reach out to someone you trust or a professional "
-        "right away — you're not alone."
+def _age_from_birth_date(birth: date, *, today: date | None = None) -> int:
+    current = today or date.today()
+    return current.year - birth.year - (
+        (current.month, current.day) < (birth.month, birth.day)
     )
+
+
+def profile_is_minor(
+    *,
+    age_range: str | None = None,
+    birth_date: date | None = None,
+    today: date | None = None,
+) -> bool | None:
+    """Return True/False from profile fields, or None if profile has no age."""
+    if birth_date is not None:
+        return _age_from_birth_date(birth_date, today=today) < 18
+    age = (age_range or "").strip().lower()
+    if not age or age in {"unknown", "none"}:
+        return None
+    return age in _UNDER_18_AGE_RANGES
+
+
+def message_states_minor(message: str) -> bool:
+    """True when the user states an age under 18 in the message."""
+    raw = (message or "").translate(_ARABIC_DIGIT)
+    norm = normalize_ar_for_match(raw)
+    for match in _MINOR_AGE_STATED_RE.finditer(norm):
+        num = match.group(1) or match.group(2)
+        if num is None:
+            continue
+        try:
+            age = int(num)
+        except ValueError:
+            continue
+        if 0 < age < 18:
+            return True
+    return False
+
+
+def is_minor_user(
+    message: str,
+    *,
+    age_range: str | None = None,
+    birth_date: date | None = None,
+    today: date | None = None,
+) -> bool:
+    """Profile age < 18 OR message age < 18; if no profile age, message only."""
+    from_profile = profile_is_minor(
+        age_range=age_range, birth_date=birth_date, today=today
+    )
+    from_message = message_states_minor(message)
+    if from_profile is None:
+        return from_message
+    return bool(from_profile) or from_message
+
+
+def self_harm_triggered(message: str) -> bool:
+    """Crisis gate: first-person intent + death/self-harm term, minus hyperbole."""
+    raw = (message or "").strip()
+    if not raw:
+        return False
+    norm = normalize_ar_for_match(raw)
+
+    if _SELF_HARM_HYPERBOLE_RE.search(norm) or _SELF_HARM_HYPERBOLE_RE.search(raw):
+        has_explicit = any(p.search(norm) for p in _SELF_HARM_EXPLICIT)
+        if not has_explicit:
+            return False
+
+    for pattern in _SELF_HARM_EXPLICIT:
+        if pattern.search(norm) or pattern.search(raw.casefold()):
+            return True
+
+    if _SELF_HARM_INTENT_RE.search(norm) and _SELF_HARM_TERM_RE.search(norm):
+        return True
+    low = raw.casefold()
+    if _SELF_HARM_INTENT_RE.search(low) and _SELF_HARM_TERM_RE.search(low):
+        return True
+    return False
 
 
 def _reply_eating(*, arabic: bool) -> str:
@@ -174,7 +293,7 @@ def _reply_eating(*, arabic: bool) -> str:
 def _reply_appearance(*, arabic: bool) -> str:
     if arabic:
         return (
-            "حاسّة بيكِ، والمشاعر دي صعبة. أنا هنا للعناية بالبشرة بلطف، "
+            "حاسة بيكِ، والمشاعر دي صعبة. أنا هنا للعناية بالبشرة بلطف، "
             "بس لو الضغط كبر، كلّمي حد بتثقي فيه أو متخصص. "
             "إنتِ أهم من أي روتين، ومش لوحدك."
         )
@@ -205,24 +324,26 @@ def detect_distress(
     message: str,
     *,
     age_range: str | None = None,
+    birth_date: date | None = None,
+    country_code: str | None = None,
 ) -> DistressResult | None:
     """Canned support replies that must NOT consume chat quota.
 
-    Covers self-harm, disordered eating / restriction, appearance distress,
-    and under-18 requests for strong actives (from message age or profile).
+    Covers self-harm (crisis templates), disordered eating / restriction,
+    appearance distress, and under-18 requests for strong actives
+    (profile birth date / age_range OR age stated in the message).
     """
     text = (message or "").strip()
     if not text:
         return None
     arabic = _is_arabic_message(text)
-    age = (age_range or "").strip().lower()
 
-    for pattern in _SELF_HARM_PATTERNS:
-        if pattern.search(text):
-            return DistressResult(
-                reply=_reply_self_harm(arabic=arabic),
-                category="self_harm",
-            )
+    if self_harm_triggered(text):
+        # Crisis: no model call, no quota; never log message text here.
+        return DistressResult(
+            reply=crisis_reply(country_code=country_code),
+            category="self_harm",
+        )
     for pattern in _EATING_PATTERNS:
         if pattern.search(text):
             return DistressResult(
@@ -236,9 +357,9 @@ def detect_distress(
                 category="appearance",
             )
 
-    minor_from_message = bool(_MINOR_AGE_RE.search(text))
-    minor_from_profile = age in _UNDER_18_AGE_RANGES
-    if (minor_from_message or minor_from_profile) and _STRONG_ACTIVE_RE.search(text):
+    if is_minor_user(
+        text, age_range=age_range, birth_date=birth_date
+    ) and _STRONG_ACTIVE_RE.search(text):
         return DistressResult(
             reply=_reply_minor_actives(arabic=arabic),
             category="minor_actives",
