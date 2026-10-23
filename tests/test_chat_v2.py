@@ -106,8 +106,46 @@ def test_brevity_trims_to_complete_sentence():
         + "نهاية."
     )
     trimmed = trim_chat_reply_brevity(long, max_words=30)
+    assert trimmed
     assert len(trimmed.split()) <= 30
-    assert trimmed.endswith((".", "!", "?", "۔", "؟")) or len(trimmed.split()) <= 30
+    assert trimmed.endswith((".", "!", "?", "۔", "؟"))
+
+
+def test_brevity_hard_cap_45_keeps_complete_sentences():
+    """Long model output is trimmed only (no length regeneration)."""
+    from ai_service import CHAT_MAX_WORDS
+
+    assert CHAT_MAX_WORDS == 45
+    long = (
+        "هذه جملة أولى قصيرة ومفيدة. "
+        "هذه جملة ثانية أيضاً قصيرة. "
+        + ("كلمة " * 80)
+        + "نهاية طويلة جداً هنا."
+    )
+    trimmed = trim_chat_reply_brevity(long, max_words=CHAT_MAX_WORDS)
+    assert trimmed.strip()
+    # Must end on a sentence boundary when sentences exist.
+    assert trimmed.rstrip().endswith((".", "!", "?", "۔", "؟"))
+    # Prefer full sentences under the cap — not a mid-sentence fragment.
+    assert "كلمة كلمة" not in trimmed or trimmed.count(".") >= 1
+
+
+def test_brevity_never_empty_or_fragment_when_first_sentence_over_cap():
+    # One long sentence (>45 words) with a terminator — keep the whole sentence.
+    words = ["كلمة"] * 60
+    long = " ".join(words) + "."
+    trimmed = trim_chat_reply_brevity(long, max_words=45)
+    assert trimmed
+    assert trimmed.endswith(".")
+    assert len(trimmed.split()) == 60  # full sentence preferred over fragment
+    assert trimmed == long
+
+
+def test_brevity_no_sentence_boundary_hard_caps_words():
+    long = " ".join(["word"] * 80)
+    trimmed = trim_chat_reply_brevity(long, max_words=45)
+    assert trimmed
+    assert len(trimmed.split()) == 45
 
 
 def test_distress_detected_arabic():

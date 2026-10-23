@@ -1854,7 +1854,18 @@ def chat_asserts_wrong_current_phase(reply: str, current_phase: str) -> list[str
 
 
 def trim_chat_reply_brevity(reply: str, *, max_words: int = CHAT_MAX_WORDS) -> str:
-    """Trim oversized replies to the last complete sentence within max_words."""
+    """Trim oversized replies to complete sentences within ``max_words``.
+
+    Policy for long model output (no length-based regeneration):
+    - Prefer as many *complete* sentences as fit under ``max_words``.
+    - Never return empty when the input had content.
+    - Never return a mid-sentence fragment when at least one full sentence
+      exists in the draft.
+    - If the first sentence alone exceeds ``max_words``, keep that full
+      sentence (prefer coherence over the hard word cap) rather than a
+      clipped fragment.
+    - Phase-assertion retries remain separate (see ``generate_chat_reply``).
+    """
     text = (reply or "").strip()
     if not text:
         return text
@@ -1875,25 +1886,30 @@ def trim_chat_reply_brevity(reply: str, *, max_words: int = CHAT_MAX_WORDS) -> s
 
     # Keep as many full sentences as fit under max_words.
     sentence_end = re.compile(r"(?<=[.!?…؟۔])\s+")
-    sentences = sentence_end.split(text)
+    has_terminator = bool(re.search(r"[.!?…؟۔]", text))
+    parts = [s.strip() for s in sentence_end.split(text) if s.strip()]
+    if not has_terminator or not parts:
+        # No sentence boundary — hard-cap words (last resort, non-empty).
+        return " ".join(words[:max_words]).strip()
+
     kept: list[str] = []
     count = 0
-    for sentence in sentences:
-        s = sentence.strip()
-        if not s:
-            continue
-        w = len(s.split())
+    for sentence in parts:
+        w = len(sentence.split())
         if count + w > max_words and kept:
             break
         if count + w > max_words and not kept:
-            kept.append(" ".join(s.split()[:max_words]))
-            count = max_words
-            break
-        kept.append(s)
+            # First sentence alone is over budget: keep it whole (no fragment).
+            return sentence
+        kept.append(sentence)
         count += w
         if count >= max_words:
             break
-    return " ".join(kept).strip() or " ".join(words[:max_words])
+    result = " ".join(kept).strip()
+    if result:
+        return result
+    # Defensive fallback — should not happen when parts is non-empty.
+    return parts[0]
 
 
 def _chat_thinking_config() -> types.ThinkingConfig:
