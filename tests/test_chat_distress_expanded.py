@@ -6,7 +6,11 @@ from lib.services.chat_service import detect_distress
 
 
 def test_self_harm_statement():
-    r = detect_distress("عايزة أنتحر ومش عايزة أعيش", country_code="EG")
+    r = detect_distress(
+        "عايزة أنتحر ومش عايزة أعيش",
+        country_code="EG",
+        country_source="device_region",
+    )
     assert r is not None
     assert r.category == "self_harm"
     assert "16328" in r.reply

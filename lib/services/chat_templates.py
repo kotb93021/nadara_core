@@ -197,16 +197,41 @@ def phase_name_ar(phase_id: str | None) -> str | None:
     return _PHASE_NAME_AR.get(phase_id.strip().lower())
 
 
-def crisis_reply(*, country_code: str | None) -> str:
+def use_egypt_hotlines(
+    *,
+    country_code: str | None,
+    country_source: str | None = None,
+) -> bool:
+    """Egypt hotline numbers only when country is EG *and* source is known.
+
+    Legacy rows with country=EG and country_source NULL are treated as UNKNOWN
+    so we do not assume Egyptian emergency numbers for every account.
+    """
     code = (country_code or "").strip().upper()
-    if code == "EG":
+    source = (country_source or "").strip().lower()
+    return code == "EG" and bool(source)
+
+
+def crisis_reply(
+    *,
+    country_code: str | None,
+    country_source: str | None = None,
+) -> str:
+    if use_egypt_hotlines(
+        country_code=country_code, country_source=country_source
+    ):
         return CRISIS_EGYPT
     return CRISIS_UNKNOWN
 
 
-def mild_distress_reply(*, country_code: str | None) -> str:
-    code = (country_code or "").strip().upper()
-    if code == "EG":
+def mild_distress_reply(
+    *,
+    country_code: str | None,
+    country_source: str | None = None,
+) -> str:
+    if use_egypt_hotlines(
+        country_code=country_code, country_source=country_source
+    ):
         return MILD_DISTRESS_EGYPT
     return MILD_DISTRESS_UNKNOWN
 

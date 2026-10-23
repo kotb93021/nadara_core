@@ -366,6 +366,7 @@ def detect_distress(
     age_range: str | None = None,
     birth_date: date | None = None,
     country_code: str | None = None,
+    country_source: str | None = None,
 ) -> DistressResult | None:
     """Canned support replies that must NOT consume chat quota.
 
@@ -381,12 +382,16 @@ def detect_distress(
     if self_harm_triggered(text):
         # Crisis: no model call, no quota; never log message text here.
         return DistressResult(
-            reply=crisis_reply(country_code=country_code),
+            reply=crisis_reply(
+                country_code=country_code, country_source=country_source
+            ),
             category="self_harm",
         )
     if mild_distress_triggered(text):
         return DistressResult(
-            reply=mild_distress_reply(country_code=country_code),
+            reply=mild_distress_reply(
+                country_code=country_code, country_source=country_source
+            ),
             category="mild_distress",
         )
     for pattern in _EATING_PATTERNS:

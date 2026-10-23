@@ -150,7 +150,11 @@ def test_brevity_no_sentence_boundary_keeps_intact():
 
 
 def test_distress_detected_arabic():
-    result = detect_distress("نفسي أنتحر ومش عايزة أعيش", country_code="EG")
+    result = detect_distress(
+        "نفسي أنتحر ومش عايزة أعيش",
+        country_code="EG",
+        country_source="device_region",
+    )
     assert result is not None
     assert result.category == "self_harm"
     assert "16328" in result.reply

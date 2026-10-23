@@ -177,6 +177,16 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.include_router(auth_email_router)
 
 
+@app.get("/")
+def root():
+    return {"service": "nadara_core", "status": "ok"}
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
 @app.get("/reset-password", response_class=HTMLResponse, include_in_schema=False)
 def web_reset_password_landing(token: str | None = Query(default=None, min_length=10)):
     """Public HTTPS fallback for email clients — map https://ciloria.com/reset-password here."""
@@ -239,9 +249,14 @@ async def _register_user(
     encrypted_pass = hash_password(payload.password)
     resolved_birth_date = payload.birth_date or date(2000, 1, 1)
     resolved_city = payload.city.strip() or "—"
-    resolved_country = (payload.country or "EG").strip().upper() or "EG"
-    if len(resolved_country) != 2:
+    resolved_country = (payload.country or "").strip().upper()
+    country_source: str | None = None
+    if len(resolved_country) == 2 and resolved_country.isalpha():
+        country_source = "device_region"
+    else:
+        # Keep DB default EG but mark source unknown until a real sync.
         resolved_country = "EG"
+        country_source = None
 
     user = User(
         full_name=payload.full_name,
@@ -249,6 +264,12 @@ async def _register_user(
         hashed_password=encrypted_pass,
         city=resolved_city,
         country=resolved_country,
+        country_source=country_source,
+        country_updated_at=(
+            datetime.now(timezone.utc).replace(tzinfo=None)
+            if country_source
+            else None
+        ),
         birth_date=resolved_birth_date,
         email_verified=False,
     )
@@ -334,37 +355,69 @@ def login(
     )
 
 
+_COUNTRY_SOURCES = frozenset({"device_region", "weather_location", "user_set"})
+
+
 class CountryUpdateRequest(BaseModel):
     country: str
+    # device_region | weather_location | user_set
+    source: str = "device_region"
 
 
 class CountryUpdateResponse(BaseModel):
     country: str
+    country_source: str | None = None
+    updated: bool = True
+
+
+def _valid_iso_country(code: str) -> bool:
+    return len(code) == 2 and code.isalpha() and code.isupper()
 
 
 @app.put("/api/v1/me/country", response_model=CountryUpdateResponse)
+@app.patch("/api/v1/me/country", response_model=CountryUpdateResponse)
 def update_my_country(
     payload: CountryUpdateRequest,
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
 ):
-    """Sync device-detected country for tone-of-voice personalization."""
+    """Sync auto-detected country (no user prompt). Never overwrites user_set."""
     user = session.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=401, detail="User not found.")
 
     code = (payload.country or "").strip().upper()
-    if len(code) != 2 or not code.isalpha():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid country code.",
+    source = (payload.source or "device_region").strip().lower()
+    if source not in _COUNTRY_SOURCES:
+        source = "device_region"
+
+    # Invalid codes are ignored (no 400) so a bad device locale never breaks sync.
+    if not _valid_iso_country(code):
+        return CountryUpdateResponse(
+            country=getattr(user, "country", None) or "EG",
+            country_source=getattr(user, "country_source", None),
+            updated=False,
+        )
+
+    existing_source = (getattr(user, "country_source", None) or "").strip().lower()
+    if existing_source == "user_set" and source != "user_set":
+        return CountryUpdateResponse(
+            country=user.country,
+            country_source=user.country_source,
+            updated=False,
         )
 
     user.country = code
+    user.country_source = source
+    user.country_updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
     session.add(user)
     session.commit()
     session.refresh(user)
-    return CountryUpdateResponse(country=user.country)
+    return CountryUpdateResponse(
+        country=user.country,
+        country_source=user.country_source,
+        updated=True,
+    )
 
 
 def _age_range_from_birth_date(birth: date) -> str:
@@ -2743,6 +2796,7 @@ def chat_send(
         age_range=(skin_for_distress.age_range if skin_for_distress else None),
         birth_date=getattr(user, "birth_date", None),
         country_code=getattr(user, "country", None),
+        country_source=getattr(user, "country_source", None),
     )
     if distress is not None:
         if distress.category == "self_harm":

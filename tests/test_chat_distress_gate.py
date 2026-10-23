@@ -58,7 +58,9 @@ MUST_NOT_TRIGGER = [
 @pytest.mark.parametrize("text", MUST_TRIGGER_CRISIS)
 def test_self_harm_must_trigger_crisis(text: str):
     assert self_harm_triggered(text) is True, text
-    r = detect_distress(text, country_code="EG")
+    r = detect_distress(
+        text, country_code="EG", country_source="device_region"
+    )
     assert r is not None
     assert r.category == "self_harm"
     assert r.reply == CRISIS_EGYPT
@@ -68,7 +70,9 @@ def test_self_harm_must_trigger_crisis(text: str):
 def test_mild_distress_must_trigger(text: str):
     assert mild_distress_triggered(text) is True, text
     assert self_harm_triggered(text) is False, text
-    r = detect_distress(text, country_code="EG")
+    r = detect_distress(
+        text, country_code="EG", country_source="device_region"
+    )
     assert r is not None
     assert r.category == "mild_distress"
     assert r.reply == MILD_DISTRESS_EGYPT

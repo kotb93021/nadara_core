@@ -15,6 +15,10 @@ class User(SQLModel, table=True):
     birth_date: date
     city: str
     country: str = Field(default="EG")  # ISO country code, e.g. EG, SA, AE
+    # How country was last set. NULL on legacy rows → treat as UNKNOWN for hotlines.
+    # Values: device_region | weather_location | user_set
+    country_source: Optional[str] = Field(default=None)
+    country_updated_at: Optional[datetime] = Field(default=None)
     is_premium: bool = Field(default=False)
     subscription_tier: str = Field(default="free")  # free | standard | vip (legacy: luxury)
     subscription_expires_at: Optional[datetime] = Field(default=None)
