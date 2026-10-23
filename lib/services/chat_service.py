@@ -22,7 +22,18 @@ from ai_service import (
     first_name,
     generate_chat_reply,
 )
-from models import ChatMessage, FaceScan, ScanHistory, SkinProfile, User
+from lib.services.latest_routine import (
+    compact_routine_for_chat,
+    format_routine_prompt_lines,
+)
+from models import (
+    ChatMessage,
+    FaceScan,
+    ScanHistory,
+    SkinProfile,
+    User,
+    UserLatestRoutine,
+)
 
 CHAT_FEATURE = "ai_chat"
 CHAT_MAX_INPUT_CHARS = 500
@@ -200,10 +211,10 @@ def build_profile_summary(
 ) -> tuple[str, str]:
     """Compact server-built summary. Returns (summary_text, locked_phase).
 
-    Owned-product lists and the client's current routine steps are NOT stored
-    server-side today — they are omitted (documented). Face-scan / product-scan
-    rows are included when context_id points at the user's own record, else
-    the latest face scan is used as a soft hint.
+    Latest routine + owned products come from UserLatestRoutine (sanitized,
+    treated as untrusted data in the prompt). Face-scan / product-scan rows
+    are included when context_id points at the user's own record, else the
+    latest face scan is used as a soft hint.
     """
     user_id = user.user_id or 0
     skin = session.exec(
@@ -252,13 +263,10 @@ def build_profile_summary(
                 f"verdict={(scan.medical_verdict or '')[:120]}"
             )
 
-    # NOTE: owned products + live routine steps are client-local today — not in DB.
-    parts.append(
-        "- owned_products: (not stored server-side)"
-    )
-    parts.append(
-        "- current_routine_steps: (not stored server-side; use profile only)"
-    )
+    latest = session.exec(
+        select(UserLatestRoutine).where(UserLatestRoutine.user_id == user_id)
+    ).first()
+    parts.extend(format_routine_prompt_lines(compact_routine_for_chat(latest)))
     parts.append(f"- entry_source: {source}")
 
     summary = "\n".join(parts)

@@ -25,12 +25,14 @@ from models import (
     ScanHistory,
     SkinProfile,
     User,
+    UserLatestRoutine,
     UserProgress,
 )
 
 # Personal tables fully removed. paymentorder is de-identified, not wiped.
 PURGE_COVERAGE = (
     "chat_messages",
+    "user_latest_routine",
     "skinprofile",
     "menstrualcycle",
     "scanhistory",
@@ -62,6 +64,7 @@ def purge_user_data(session: Session, user_id: int, *, commit: bool = True) -> d
     """
     counts: dict[str, int] = {
         "chat_messages": _wipe(session, ChatMessage, user_id),
+        "user_latest_routine": _wipe(session, UserLatestRoutine, user_id),
         "scanhistory": _wipe(session, ScanHistory, user_id),
         "facescan": _wipe(session, FaceScan, user_id),
         "menstrualcycle": _wipe(session, MenstrualCycle, user_id),
@@ -125,6 +128,16 @@ def assert_user_fully_purged(session: Session, user_id: int) -> None:
             bool(
                 session.exec(
                     select(ChatMessage).where(ChatMessage.user_id == user_id)
+                ).first()
+            ),
+        ),
+        (
+            "user_latest_routine",
+            bool(
+                session.exec(
+                    select(UserLatestRoutine).where(
+                        UserLatestRoutine.user_id == user_id
+                    )
                 ).first()
             ),
         ),

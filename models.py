@@ -318,7 +318,32 @@ class RoutineDailyCompletion(SQLModel, table=True):
 
 
 # ==========================================
-# 13. رسائل شات Ciloria (CHAT_MESSAGES)
+# 13. أحدث روتين محفوظ للشات (USER_LATEST_ROUTINE)
+# ==========================================
+class UserLatestRoutine(SQLModel, table=True):
+    """One overwritten row per user: latest generated routine for chat context.
+
+    Written on successful /routine/generate and /routine/from-products.
+    Deleted with account purge. Never trusted as instructions in prompts.
+    """
+
+    __tablename__ = "user_latest_routine"
+    __table_args__ = (
+        UniqueConstraint("user_id", name="uq_user_latest_routine_user_id"),
+    )
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.user_id", unique=True, index=True)
+    # general | owned_products
+    kind: str = Field(default="general", index=True)
+    morning_steps: List[str] = Field(default_factory=list, sa_column=Column(JSON))
+    night_steps: List[str] = Field(default_factory=list, sa_column=Column(JSON))
+    product_names: List[str] = Field(default_factory=list, sa_column=Column(JSON))
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+# ==========================================
+# 14. رسائل شات Ciloria (CHAT_MESSAGES)
 # ==========================================
 class ChatMessage(SQLModel, table=True):
     """Persisted chat turns for Ciloria AI chat v2.

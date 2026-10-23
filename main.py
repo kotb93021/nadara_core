@@ -96,6 +96,11 @@ from lib.services.email_service import (
     build_delete_account_landing_html,
     build_reset_password_landing_html,
 )
+from lib.services.latest_routine import (
+    KIND_GENERAL,
+    KIND_OWNED_PRODUCTS,
+    upsert_latest_routine,
+)
 from lib.services.user_data_purge import purge_user_data
 
 logger = logging.getLogger(__name__)
@@ -1392,6 +1397,16 @@ def generate_routine_from_products(
         )
         conflicts = [IngredientConflictWarning.model_validate(item) for item in raw]
 
+    upsert_latest_routine(
+        session,
+        user_id=user_id,
+        kind=KIND_OWNED_PRODUCTS,
+        morning_steps=routine["morning_steps"],
+        night_steps=routine["night_steps"],
+        product_names=cleaned,
+        commit=True,
+    )
+
     return RoutineGenerateResponse(
         skin_type=skin_profile.skin_type,
         skin_concern="owned_products",
@@ -1438,6 +1453,16 @@ def generate_routine(
         )
     except Exception as exc:
         raise _http_502(exc, context="routine generate") from exc
+
+    upsert_latest_routine(
+        session,
+        user_id=user_id,
+        kind=KIND_GENERAL,
+        morning_steps=routine["morning_steps"],
+        night_steps=routine["night_steps"],
+        product_names=[],
+        commit=True,
+    )
 
     return RoutineGenerateResponse(
         skin_type=skin_profile.skin_type,

@@ -19,6 +19,7 @@ from models import (
     ScanHistory,
     SkinProfile,
     User,
+    UserLatestRoutine,
     UserProgress,
 )
 from tests.helpers import (
@@ -38,6 +39,15 @@ def _seed_user_data(session, user_id: int) -> None:
     session.add(
         ChatMessage(
             user_id=user_id, role="user", text="hi", source="home"
+        )
+    )
+    session.add(
+        UserLatestRoutine(
+            user_id=user_id,
+            kind="owned_products",
+            morning_steps=["wash"],
+            night_steps=["cream"],
+            product_names=["Prod"],
         )
     )
     session.add(

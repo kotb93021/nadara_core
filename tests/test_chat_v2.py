@@ -465,6 +465,7 @@ def test_retention_purges_old_messages(session):
 
 def test_account_purge_removes_chat(session):
     assert "chat_messages" in PURGE_COVERAGE
+    assert "user_latest_routine" in PURGE_COVERAGE
     assert "paymentorder_deidentified" in PURGE_COVERAGE
     user = User(
         full_name="R",
