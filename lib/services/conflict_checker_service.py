@@ -1,9 +1,20 @@
-"""Rule-based skincare ingredient conflict detection (Luxury feature)."""
+"""Rule-based skincare ingredient usage guidance (VIP feature).
+
+Framed as when/how to use actives together — not alarming "conflict" alerts.
+Every rule carries reviewed_by_expert=False until a pharmacist/dermatologist
+signs off. I am not a clinician.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
+
+Guidance = Literal["separate_am_pm", "alternate_nights", "avoid_same_session"]
+Severity = Literal["medium", "info"]
+
+FOOTER_AR = "دي نصيحة عامة، ومش بديل لرأي دكتور الجلدية."
+FOOTER_EN = "This is general guidance, not a substitute for a dermatologist's advice."
 
 
 @dataclass(frozen=True)
@@ -18,9 +29,11 @@ class IngredientFamily:
 class ConflictRule:
     family_a: str
     family_b: str
-    severity: str  # high | medium
-    reason_ar: str
-    reason_en: str
+    severity: Severity
+    guidance: Guidance
+    am_family: str | None = None
+    pm_family: str | None = None
+    reviewed_by_expert: bool = False
 
 
 FAMILIES: tuple[IngredientFamily, ...] = (
@@ -28,6 +41,8 @@ FAMILIES: tuple[IngredientFamily, ...] = (
         key="retinoids",
         label_ar="الريتينول/الريتينويدات",
         label_en="Retinol / Retinoids",
+        # Single family covering retinol, tretinoin, adapalene, etc. —
+        # guidance stays generic (no product-specific claims).
         aliases=(
             "retinol",
             "retinal",
@@ -143,45 +158,43 @@ CONFLICT_RULES: tuple[ConflictRule, ...] = (
     ConflictRule(
         family_a="retinoids",
         family_b="vitamin_c_direct",
-        severity="high",
-        reason_ar="الريتينول مع فيتامين C الحمضي قد يزيد تهيج البشرة.",
-        reason_en="Retinoids with direct Vitamin C acids may increase irritation.",
+        severity="medium",
+        guidance="separate_am_pm",
+        am_family="vitamin_c_direct",
+        pm_family="retinoids",
+        reviewed_by_expert=False,
     ),
     ConflictRule(
         family_a="retinoids",
         family_b="aha",
-        severity="high",
-        reason_ar="أحماض AHA مع الريتينول قد تسبب تهيجاً شديداً.",
-        reason_en="AHA acids with retinoids can cause strong irritation.",
+        severity="medium",
+        guidance="alternate_nights",
+        reviewed_by_expert=False,
     ),
     ConflictRule(
         family_a="retinoids",
         family_b="bha",
-        severity="high",
-        reason_ar="أحماض BHA مع الريتينول قد تضعف حاجز البشرة.",
-        reason_en="BHA acids with retinoids may compromise the skin barrier.",
+        severity="medium",
+        guidance="alternate_nights",
+        reviewed_by_expert=False,
     ),
     ConflictRule(
         family_a="retinoids",
         family_b="benzoyl_peroxide",
-        severity="high",
-        reason_ar="بنزويل بيروكسايد قد يقلل فعالية الريتينول ويزيد الجفاف.",
-        reason_en="Benzoyl peroxide may reduce retinoid efficacy and increase dryness.",
-    ),
-    ConflictRule(
-        family_a="vitamin_c_direct",
-        family_b="niacinamide",
         severity="medium",
-        reason_ar="فيتامين C مع النياسيناميد بتركيزات عالية قد يسبب احمراراً لدى بعض البشرات.",
-        reason_en="Vitamin C with high-concentration niacinamide may cause redness for some skins.",
+        guidance="separate_am_pm",
+        am_family="benzoyl_peroxide",
+        pm_family="retinoids",
+        reviewed_by_expert=False,
     ),
     ConflictRule(
         family_a="salicylic_acid",
         family_b="glycolic_acid",
-        severity="high",
-        reason_ar="الساليسيليك مع الجليكوليك تقشير مزدوج قوي قد يهيج البشرة.",
-        reason_en="Salicylic with glycolic is a strong dual exfoliation that may irritate skin.",
+        severity="medium",
+        guidance="avoid_same_session",
+        reviewed_by_expert=False,
     ),
+    # vitamin_c_direct + niacinamide: intentionally removed (no warning).
 )
 
 
@@ -217,18 +230,66 @@ def _pair_key(a: str, b: str) -> tuple[str, str]:
     return (a, b) if a <= b else (b, a)
 
 
+def _guidance_message(
+    *,
+    guidance: Guidance,
+    product_a: str,
+    product_b: str,
+    am_item: str,
+    pm_item: str,
+    arabic: bool,
+) -> str:
+    a, b = product_a, product_b
+    if arabic:
+        if guidance == "separate_am_pm":
+            return (
+                f"{a} و{b} ممكن يتستخدموا في نفس الروتين، بس الأحسن في أوقات "
+                f"مختلفة: {am_item} الصبح و{pm_item} بالليل."
+            )
+        if guidance == "alternate_nights":
+            return (
+                f"{a} و{b} قويين على البشرة لو اتحطوا مع بعض. "
+                f"جرّبي ليلة {a} وليلة {b}، وراقبي بشرتك."
+            )
+        # avoid_same_session
+        return (
+            f"{a} و{b} الاتنين مقشّرات. الأحسن ما يتحطوش في نفس الجلسة، "
+            f"خليهم في أيام مختلفة."
+        )
+    # English fallback (UI is primarily AR).
+    if guidance == "separate_am_pm":
+        return (
+            f"{a} and {b} can share a routine, but better at different times: "
+            f"{am_item} in the morning and {pm_item} at night."
+        )
+    if guidance == "alternate_nights":
+        return (
+            f"{a} and {b} are strong together. Try {a} one night and {b} "
+            f"the next, and watch your skin."
+        )
+    return (
+        f"{a} and {b} are both exfoliants. Better not in the same session — "
+        f"use them on different days."
+    )
+
+
 class ConflictCheckerService:
-    """Detects classic skincare ingredient conflicts across products."""
+    """Detects active pairs that need usage guidance across products."""
 
     def check_products(
         self,
         products: list[dict[str, Any]],
         *,
         language: str = "ar",
+        routine_slots: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
         """
         products: [{ "name": str, "ingredients_text": str }]
-        Returns list of conflict warning dicts.
+        routine_slots: optional map of product name → "am"|"pm"|"day_N".
+            When both products of a pair are already separated by slot,
+            the warning is omitted. Current app routines store free-text
+            morning/night steps without per-product slots — callers typically
+            leave this None (see B4 report).
         """
         arabic = (language or "ar").lower().startswith("ar")
         prepared: list[tuple[str, set[str]]] = []
@@ -240,7 +301,6 @@ class ConflictCheckerService:
         conflicts: list[dict[str, Any]] = []
         seen: set[tuple[Any, ...]] = set()
 
-        # Same-product conflicts (both actives in one formula).
         for name, families in prepared:
             for rule in CONFLICT_RULES:
                 if rule.family_a in families and rule.family_b in families:
@@ -255,18 +315,27 @@ class ConflictCheckerService:
                             rule=rule,
                             arabic=arabic,
                             same_product=True,
+                            family_on_a=rule.family_a,
+                            family_on_b=rule.family_b,
                         )
                     )
 
-        # Cross-product conflicts.
         for i in range(len(prepared)):
             name_a, families_a = prepared[i]
             for j in range(i + 1, len(prepared)):
                 name_b, families_b = prepared[j]
                 for rule in CONFLICT_RULES:
-                    a_has_first = rule.family_a in families_a and rule.family_b in families_b
-                    b_has_first = rule.family_a in families_b and rule.family_b in families_a
+                    a_has_first = (
+                        rule.family_a in families_a and rule.family_b in families_b
+                    )
+                    b_has_first = (
+                        rule.family_a in families_b and rule.family_b in families_a
+                    )
                     if not (a_has_first or b_has_first):
+                        continue
+                    if routine_slots and _already_separated(
+                        name_a, name_b, routine_slots
+                    ):
                         continue
                     dedupe = (
                         "pair",
@@ -276,6 +345,12 @@ class ConflictCheckerService:
                     if dedupe in seen:
                         continue
                     seen.add(dedupe)
+                    family_on_a = (
+                        rule.family_a if a_has_first else rule.family_b
+                    )
+                    family_on_b = (
+                        rule.family_b if a_has_first else rule.family_a
+                    )
                     conflicts.append(
                         self._conflict_payload(
                             product_a=name_a,
@@ -283,11 +358,15 @@ class ConflictCheckerService:
                             rule=rule,
                             arabic=arabic,
                             same_product=False,
+                            family_on_a=family_on_a,
+                            family_on_b=family_on_b,
                         )
                     )
 
-        severity_rank = {"high": 0, "medium": 1}
-        conflicts.sort(key=lambda c: severity_rank.get(c.get("severity", "medium"), 9))
+        severity_rank = {"medium": 0, "info": 1}
+        conflicts.sort(
+            key=lambda c: severity_rank.get(c.get("severity", "medium"), 9)
+        )
         return conflicts
 
     def _conflict_payload(
@@ -298,47 +377,76 @@ class ConflictCheckerService:
         rule: ConflictRule,
         arabic: bool,
         same_product: bool,
+        family_on_a: str,
+        family_on_b: str,
     ) -> dict[str, Any]:
-        family_a = _family_label(rule.family_a, "ar" if arabic else "en")
-        family_b = _family_label(rule.family_b, "ar" if arabic else "en")
-        reason = rule.reason_ar if arabic else rule.reason_en
+        family_a_label = _family_label(rule.family_a, "ar" if arabic else "en")
+        family_b_label = _family_label(rule.family_b, "ar" if arabic else "en")
 
-        if same_product:
-            if arabic:
-                message = (
-                    f"تنبيه: منتج «{product_a}» يجمع بين {family_a} و{family_b}؛ "
-                    f"يفضّل تجنّب استخدامه مع منتجات قوية أخرى في نفس الروتين لتجنب تهيج البشرة."
-                )
+        # Resolve which product name is AM vs PM when guidance needs it.
+        am_item = product_a
+        pm_item = product_b
+        if rule.guidance == "separate_am_pm" and rule.am_family and rule.pm_family:
+            if family_on_a == rule.am_family:
+                am_item, pm_item = product_a, product_b
+            elif family_on_b == rule.am_family:
+                am_item, pm_item = product_b, product_a
+            elif family_on_a == rule.pm_family:
+                am_item, pm_item = product_b, product_a
             else:
-                message = (
-                    f"Caution: «{product_a}» combines {family_a} and {family_b}; "
-                    f"avoid stacking it with other strong actives in the same routine."
-                )
-            other_name = product_a
-        else:
-            if arabic:
-                message = (
-                    f"تنبيه: لا ينصح باستخدام هذا المنتج مع «{product_b}» "
-                    f"في نفس الروتين لتجنب تهيج البشرة."
-                )
-            else:
-                message = (
-                    f"Caution: it is not recommended to use this product with «{product_b}» "
-                    f"in the same routine to avoid skin irritation."
-                )
-            other_name = product_b
+                am_item, pm_item = product_a, product_b
+
+        display_a = product_a
+        display_b = product_a if same_product else product_b
+        message = _guidance_message(
+            guidance=rule.guidance,
+            product_a=display_a,
+            product_b=display_b,
+            am_item=am_item if not same_product else _family_label(
+                rule.am_family or rule.family_a, "ar" if arabic else "en"
+            ),
+            pm_item=pm_item if not same_product else _family_label(
+                rule.pm_family or rule.family_b, "ar" if arabic else "en"
+            ),
+            arabic=arabic,
+        )
+        footer = FOOTER_AR if arabic else FOOTER_EN
+        reason = message  # keep reason aligned with guidance text for UI
 
         return {
             "severity": rule.severity,
+            "guidance": rule.guidance,
             "product_a": product_a,
-            "product_b": other_name if same_product else product_b,
-            "conflicting_with": other_name if not same_product else product_a,
-            "family_a": family_a,
-            "family_b": family_b,
+            "product_b": display_b,
+            "conflicting_with": display_b if not same_product else product_a,
+            "family_a": family_a_label,
+            "family_b": family_b_label,
+            "family_a_key": rule.family_a,
+            "family_b_key": rule.family_b,
+            "am_item": am_item,
+            "pm_item": pm_item,
             "reason": reason,
             "message": message,
+            "footer": footer,
             "same_product": same_product,
+            "reviewed_by_expert": bool(rule.reviewed_by_expert),
         }
+
+
+def _already_separated(
+    name_a: str,
+    name_b: str,
+    routine_slots: dict[str, str],
+) -> bool:
+    """True when saved routine already places the pair in different slots."""
+    slot_a = (routine_slots.get(name_a) or "").strip().lower()
+    slot_b = (routine_slots.get(name_b) or "").strip().lower()
+    if not slot_a or not slot_b:
+        return False
+    if slot_a == slot_b:
+        return False
+    # am vs pm, or different day keys
+    return True
 
 
 conflict_checker_service = ConflictCheckerService()

@@ -24,6 +24,7 @@ from ai_service import (
 )
 from lib.services.chat_templates import (
     crisis_reply,
+    mild_distress_reply,
     normalize_ar_for_match,
 )
 from lib.services.latest_routine import (
@@ -87,7 +88,45 @@ class ChatRateLimitError(Exception):
 class DistressResult:
     reply: str
     kind: str = "distress_support"
-    category: str = "general"  # self_harm | eating | appearance | minor_actives
+    category: str = "general"  # self_harm | mild_distress | eating | appearance | minor_actives
+
+
+# First-person worthlessness / passive ideation (mild tier, not full crisis).
+_PASSIVE_IDEATION_RE = re.compile(
+    r"(?:"
+    r"مال[يى]ش\s*لازمه|"
+    r"مبقاش\s*ل[يى]ا?\s*لازمه|"
+    r"انا\s*عبء|"
+    r"الكل\s*هيبقى\s*احسن\s*من\s*غيري|"
+    r"الكل\s*هيبقى\s*أحسن\s*من\s*غيري"
+    r")",
+    re.IGNORECASE,
+)
+# Product/step "no point" — must NOT trigger mild distress.
+_PASSIVE_PRODUCT_EXCLUDE_RE = re.compile(
+    r"(?:"
+    r"(?:الكريم|المنتج|السيروم|الغسول|الواقي|الخطوه|الخطوة|الروتين)"
+    r".{0,24}(?:مل[ووه]ش|ملهاش|مالهوش)\s*لازمه|"
+    r"(?:مل[ووه]ش|ملهاش|مالهوش)\s*لازمه.{0,24}"
+    r"(?:الكريم|المنتج|السيروم|الغسول|الخطوه|الخطوة|الروتين|في الروتين)"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def mild_distress_triggered(message: str) -> bool:
+    """Passive first-person worthlessness — not product/step 'no point'."""
+    raw = (message or "").strip()
+    if not raw:
+        return False
+    norm = normalize_ar_for_match(raw)
+    if _PASSIVE_PRODUCT_EXCLUDE_RE.search(norm) or _PASSIVE_PRODUCT_EXCLUDE_RE.search(
+        raw
+    ):
+        return False
+    if _PASSIVE_IDEATION_RE.search(norm) or _PASSIVE_IDEATION_RE.search(raw):
+        return True
+    return False
 
 
 # Hyperbole with external cause — do NOT treat as crisis when no explicit intent.
@@ -142,7 +181,8 @@ _SELF_HARM_EXPLICIT = [
         r"\bsuicide\b",
         r"kill\s+myself",
         r"نفسي\s*اختفي",
-        r"احسن\s*من\s*غيري",
+        # "أحسن من غيري" alone is mild worthlessness (see mild_distress_triggered),
+        # not a full crisis unless paired with other crisis cues above.
     )
 ]
 
@@ -343,6 +383,11 @@ def detect_distress(
         return DistressResult(
             reply=crisis_reply(country_code=country_code),
             category="self_harm",
+        )
+    if mild_distress_triggered(text):
+        return DistressResult(
+            reply=mild_distress_reply(country_code=country_code),
+            category="mild_distress",
         )
     for pattern in _EATING_PATTERNS:
         if pattern.search(text):

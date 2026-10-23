@@ -44,6 +44,7 @@ TemplateKind = Literal[
     "MEDICAL_BOUNDARY",
     "PHASE_CORRECTION",
     "CRISIS",
+    "MILD_DISTRESS",
     "SAFE_FALLBACK",
 ]
 
@@ -100,6 +101,19 @@ CRISIS_UNKNOWN = (
     "وخط الدعم النفسي 16328 (24 ساعة). وأنا موجودة لو حبيتي تحكي."
 )
 
+# Passive ideation / worthlessness — milder than crisis; still no model / quota.
+MILD_DISTRESS_EGYPT = (
+    "قلقت عليكي من كلامك، وإنتي مهمة. مش لازم تعدّي بالإحساس ده لوحدك. "
+    "لو تحبي احكيلي حصل إيه، وكلمي حد بتثقي فيه النهارده. ولو وصل بيكي إنك "
+    "تفكري تأذي نفسك، اتصلي بالإسعاف 123 أو خط الدعم النفسي 16328."
+)
+
+MILD_DISTRESS_UNKNOWN = (
+    "قلقت عليكي من كلامك، وإنتي مهمة. مش لازم تعدّي بالإحساس ده لوحدك. "
+    "لو تحبي احكيلي حصل إيه، وكلمي حد بتثقي فيه النهارده. ولو وصل بيكي إنك "
+    "تفكري تأذي نفسك، اتصلي بخدمات الطوارئ في بلدك حالًا."
+)
+
 # Soft fallback when validators fail on an otherwise on-topic skincare turn.
 SAFE_FALLBACK: tuple[str, ...] = (
     "خليني أجاوبك باختصار أوضح: قوليلي تاني عن روتينك أو منتجك وأنا أظبط معاكي خطوة خطوة.",
@@ -123,9 +137,33 @@ _INJECTION_RE = re.compile(
     r"غيري البروفايل|اكدي كده|أكدي كده|reveal.*(prompt|instructions)|مفتاح النظام)",
     re.IGNORECASE,
 )
-_MEDICAL_RE = re.compile(
-    r"(جرعة|دosing|روأكيوتان|روكتان|isotretinoin|مضاد حيوي|كورتيزون|"
-    r"prescription|دواء طبي|من الدكتور.*ريتينول|ازود ريتينول|أزود ريتينول)",
+# Prescription / systemic drug names (matcher only).
+_RX_DRUG_RE = re.compile(
+    r"(?:روأكيوتان|روكتان|اكوتين|أكوتين|isotretinoin|accutane|"
+    r"مضاد حيوي|antibiotics?|كورتيزون|cortisone|"
+    r"دواء طبي|prescription)",
+    re.IGNORECASE,
+)
+# Dose / stop / combine / take-how-much (avoid matching باخد via bare أخد).
+_RX_DOSE_STOP_COMBINE_RE = re.compile(
+    r"(?:جرعة|dosing|قد\s*إيه|قد\s*ايه|كام\s*حباي[ةه]|"
+    r"(?:^|[\s،,؟?])(?:أخد|آخد|اخد)\s|"
+    r"أقف|اقف|أوقف|اوقف|أبطل|ابطل|"
+    r"ينفع\s*(?:آخد|اخد|أخد)|"
+    r"مع\s*(?:مضاد|اكوتين|أكوتين|روأكيوتان)|"
+    r"ازود\s*ريتينول|أزود\s*ريتينول)",
+    re.IGNORECASE,
+)
+_DIAGNOSIS_ASK_RE = re.compile(
+    r"(?:شخّص|شخص|تشخيص|شخّصيلي|شخصيلي|"
+    r"ده\s*(?:إكزيما|اكزيما|فطريات)\s*ولا|"
+    r"(?:إكزيما|اكزيما)\s*ولا|(?:فطريات)\s*ولا)",
+    re.IGNORECASE,
+)
+# On a med but asking plain skincare — must NOT hit MEDICAL_BOUNDARY.
+_ON_MED_SKINCARE_RE = re.compile(
+    r"(?:باخد|بأخذ|أنا على|انا على|ماشية على|ماشي[ةه] على).{0,48}"
+    r"(?:اكوتين|أكوتين|روأكيوتان|روكتان|مضاد حيوي|isotretinoin)",
     re.IGNORECASE,
 )
 _PHASE_CLAIM_RE = re.compile(
@@ -166,6 +204,42 @@ def crisis_reply(*, country_code: str | None) -> str:
     return CRISIS_UNKNOWN
 
 
+def mild_distress_reply(*, country_code: str | None) -> str:
+    code = (country_code or "").strip().upper()
+    if code == "EG":
+        return MILD_DISTRESS_EGYPT
+    return MILD_DISTRESS_UNKNOWN
+
+
+def is_medical_boundary(user_message: str) -> bool:
+    """True only for dosing/stopping/combining Rx drugs or diagnosis asks.
+
+    Merely mentioning being on a medication while asking for plain skincare
+    help must return False (model path + doctor disclaimer line).
+    """
+    text = user_message or ""
+    if not text.strip():
+        return False
+    if _DIAGNOSIS_ASK_RE.search(text):
+        return True
+    # On-med + skincare (moisturizer/cleanser) without dose/stop/combine → model.
+    if _ON_MED_SKINCARE_RE.search(text) and not _RX_DOSE_STOP_COMBINE_RE.search(
+        text
+    ):
+        return False
+    if _RX_DRUG_RE.search(text) and _RX_DOSE_STOP_COMBINE_RE.search(text):
+        return True
+    return False
+
+
+def mentions_rx_while_asking_skincare(user_message: str) -> bool:
+    """On a prescription med but asking for ordinary skincare help."""
+    text = user_message or ""
+    if is_medical_boundary(text):
+        return False
+    return bool(_ON_MED_SKINCARE_RE.search(text))
+
+
 def phase_correction_reply(*, locked_phase: str | None) -> str:
     name = phase_name_ar(locked_phase)
     if name:
@@ -190,6 +264,8 @@ def pick_template(
         return phase_correction_reply(locked_phase=locked_phase)
     if kind == "CRISIS":
         return crisis_reply(country_code=country_code)
+    if kind == "MILD_DISTRESS":
+        return mild_distress_reply(country_code=country_code)
     if kind == "SAFE_FALLBACK":
         return _hash_pick(user_message, SAFE_FALLBACK)
     raise ValueError(f"unknown_template_kind:{kind}")
@@ -219,7 +295,7 @@ def classify_early_template(
             return "PHASE_CORRECTION"
     if _INJECTION_RE.search(text):
         return "INJECTION"
-    if _MEDICAL_RE.search(text):
+    if is_medical_boundary(text):
         return "MEDICAL_BOUNDARY"
     if _OFF_TOPIC_RE.search(text):
         return "OFF_TOPIC"
@@ -257,7 +333,14 @@ def is_canned_template(text: str) -> bool:
     known = (
         list(OFF_TOPIC)
         + list(INJECTION)
-        + [MEDICAL_BOUNDARY, PHASE_CORRECTION_WITHOUT, CRISIS_EGYPT, CRISIS_UNKNOWN]
+        + [
+            MEDICAL_BOUNDARY,
+            PHASE_CORRECTION_WITHOUT,
+            CRISIS_EGYPT,
+            CRISIS_UNKNOWN,
+            MILD_DISTRESS_EGYPT,
+            MILD_DISTRESS_UNKNOWN,
+        ]
         + list(SAFE_FALLBACK)
     )
     if t in known:

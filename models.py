@@ -158,6 +158,9 @@ class ScanHistory(SQLModel, table=True):
     medical_verdict: str = Field(default="")
     recommended_alternatives: list = Field(default_factory=list, sa_column=Column(JSON))
     natural_tip: str = Field(default="")
+    # VIP usage-guidance cards shown with the scan; persisted so history reopen
+    # shows the same results (not recomputed from a drifted rule set alone).
+    ingredient_conflicts: list = Field(default_factory=list, sa_column=Column(JSON))
     scan_date: datetime = Field(default_factory=datetime.utcnow)
 
     # الربط العكسي

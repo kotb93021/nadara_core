@@ -2569,6 +2569,7 @@ def generate_chat_reply(
         classify_early_template,
         fallback_for_violations,
         is_canned_template,
+        mentions_rx_while_asking_skincare,
         pick_template,
     )
 
@@ -2668,6 +2669,16 @@ INGREDIENTS — Vitamin C + niacinamide:
 LOCKED profile facts (server-authored; do not invent contradictions):
 {profile_summary}
 """
+
+    if mentions_rx_while_asking_skincare(msg):
+        system_instruction += (
+            "\n\nPRESCRIPTION CONTEXT (she is on a medication but asking for "
+            "ordinary skincare help):\n"
+            "- Answer ONLY the skincare part (moisturizer, cleanser, routine).\n"
+            "- Give NO advice about the drug itself (dose, stop, combine).\n"
+            "- Include exactly one short line: "
+            "«اسألي دكتورك عن أي حاجة تخص الدوا نفسه».\n"
+        )
 
     contents = (
         f"Conversation so far:\n{history_block}\n\n"

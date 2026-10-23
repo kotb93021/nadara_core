@@ -718,6 +718,13 @@ class IngredientConflictWarning(BaseModel):
     reason: str = ""
     message: str
     same_product: bool = False
+    guidance: str = ""
+    footer: str = ""
+    am_item: str = ""
+    pm_item: str = ""
+    reviewed_by_expert: bool = False
+    family_a_key: str = ""
+    family_b_key: str = ""
 
 
 class ScanAnalyzeResponse(BaseModel):
@@ -777,8 +784,15 @@ def _save_scan_result(
     skin_type: str,
     ingredients_hash: str,
     analysis: dict,
+    ingredient_conflicts: list | None = None,
 ) -> ScanHistory:
     compatibility_score = analysis["safety_score"] / 10.0
+    conflict_rows: list[dict] = []
+    for item in ingredient_conflicts or []:
+        if isinstance(item, IngredientConflictWarning):
+            conflict_rows.append(item.model_dump())
+        elif isinstance(item, dict):
+            conflict_rows.append(item)
     scan = ScanHistory(
         user_id=user_id,
         ingredients_text=normalize_ingredients(ingredients_text),
@@ -791,11 +805,24 @@ def _save_scan_result(
         medical_verdict=analysis["medical_verdict"],
         recommended_alternatives=analysis.get("recommended_alternatives") or [],
         natural_tip=(analysis.get("natural_tip") or "").strip(),
+        ingredient_conflicts=conflict_rows,
     )
     session.add(scan)
     session.commit()
     session.refresh(scan)
     return scan
+
+
+def _persist_scan_conflicts(
+    session: Session,
+    scan: ScanHistory,
+    conflicts: list[IngredientConflictWarning],
+) -> None:
+    """Attach usage-guidance cards to the saved scan for history reopen."""
+    scan.ingredient_conflicts = [c.model_dump() for c in conflicts]
+    session.add(scan)
+    session.commit()
+    session.refresh(scan)
 
 
 def _user_is_vip(session: Session, user_id: int) -> bool:
@@ -1065,6 +1092,7 @@ async def analyze_scan(
                 language=response_language,
                 exclude_scan_id=scan.scan_id,
             )
+            _persist_scan_conflicts(session, scan, conflicts)
         return _build_scan_response(
             scan,
             from_cache=True,
@@ -1111,6 +1139,7 @@ async def analyze_scan(
             language=response_language,
             exclude_scan_id=scan.scan_id,
         )
+        _persist_scan_conflicts(session, scan, conflicts)
     return _build_scan_response(
         scan,
         from_cache=False,
@@ -1149,6 +1178,15 @@ def _history_item_from_scan(
                 alts.append(RecommendedAlternative.model_validate(item))
             except Exception:
                 continue
+    stored_conflicts: list[IngredientConflictWarning] = []
+    for item in getattr(scan, "ingredient_conflicts", None) or []:
+        if isinstance(item, dict):
+            try:
+                stored_conflicts.append(
+                    IngredientConflictWarning.model_validate(item)
+                )
+            except Exception:
+                continue
     return ScanHistoryItemResponse(
         scan_id=scan.scan_id or 0,
         product_label=_scan_product_label(scan.ingredients_text),
@@ -1163,6 +1201,7 @@ def _history_item_from_scan(
         natural_tip=_personalize_scan_text(
             getattr(scan, "natural_tip", "") or "", user_name
         ),
+        ingredient_conflicts=stored_conflicts,
         scan_date=scan.scan_date,
     )
 
@@ -1179,6 +1218,7 @@ class ScanHistoryItemResponse(BaseModel):
     medical_verdict: str
     recommended_alternatives: list[RecommendedAlternative] = []
     natural_tip: str = ""
+    ingredient_conflicts: list[IngredientConflictWarning] = []
     scan_date: datetime
 
 
