@@ -1,0 +1,177 @@
+"""Points + rewards HTTP API (JWT required)."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Any, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlmodel import Session, select
+
+from database import get_session
+from lib.services.points_service import (
+    CLIENT_REPORTABLE_EVENTS,
+    REWARDS_REDEMPTION_ENABLED,
+    apply_offset_update,
+    balance_payload,
+    get_or_create_balance,
+    ledger_rows,
+    safe_award_event,
+    validate_habit_day_key,
+)
+from models import Reward
+from security import get_current_user_id
+
+router = APIRouter(prefix="/api/v1", tags=["points"])
+
+
+class PointsEventRequest(BaseModel):
+    event_type: str
+    day_key: str  # YYYY-MM-DD
+    utc_offset_minutes: int = Field(..., ge=-840, le=840)
+    idempotency_key: str = Field(..., min_length=1, max_length=128)
+
+
+class PointsEventResponse(BaseModel):
+    awarded: bool
+    points: int
+    reason: Optional[str] = None
+    spendable_balance: int
+    lifetime_points: int
+    level: int
+    streak_current: int
+
+
+class RewardItem(BaseModel):
+    id: int
+    title: str
+    description: str
+    cost_points: Optional[int] = None
+    type: str
+    partner_name: Optional[str] = None
+    image_url: Optional[str] = None
+    stock: Optional[int] = None
+    active: bool
+    min_level: int
+    coming_soon: bool
+
+
+@router.post("/points/events", response_model=PointsEventResponse)
+def post_points_event(
+    payload: PointsEventRequest,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    event_type = (payload.event_type or "").strip()
+    if event_type not in CLIENT_REPORTABLE_EVENTS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="event_type غير مسموح من العميل.",
+        )
+    try:
+        day = date.fromisoformat(payload.day_key.strip()[:10])
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="day_key غير صالح.",
+        ) from exc
+
+    balance = get_or_create_balance(session, user_id)
+    offset = apply_offset_update(balance, payload.utc_offset_minutes)
+    session.add(balance)
+    session.commit()
+
+    if not validate_habit_day_key(day_key=day, offset_minutes=offset):
+        bal = get_or_create_balance(session, user_id)
+        return PointsEventResponse(
+            awarded=False,
+            points=0,
+            reason="invalid_day",
+            spendable_balance=int(bal.spendable_balance or 0),
+            lifetime_points=int(bal.lifetime_points or 0),
+            level=int(bal.level or 0),
+            streak_current=int(bal.streak_current or 0),
+        )
+
+    result = safe_award_event(
+        session,
+        user_id=user_id,
+        event_type=event_type,
+        day_key=day,
+        idempotency_key=payload.idempotency_key.strip(),
+        utc_offset_minutes=offset,
+        skip_day_validation=True,
+    )
+    return PointsEventResponse(
+        awarded=result.awarded,
+        points=result.points,
+        reason=result.reason,
+        spendable_balance=result.spendable_balance,
+        lifetime_points=result.lifetime_points,
+        level=result.level,
+        streak_current=result.streak_current,
+    )
+
+
+@router.get("/points/balance")
+def get_points_balance(
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    return balance_payload(session, user_id)
+
+
+@router.get("/points/ledger")
+def get_points_ledger(
+    limit: int = Query(default=30, ge=1, le=100),
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    return {"events": ledger_rows(session, user_id, limit=limit)}
+
+
+@router.get("/rewards", response_model=list[RewardItem])
+def list_rewards(
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    _ = user_id
+    rows = session.exec(
+        select(Reward).where(Reward.active == True).order_by(Reward.id)  # noqa: E712
+    ).all()
+    return [
+        RewardItem(
+            id=int(r.id or 0),
+            title=r.title,
+            description=r.description,
+            cost_points=r.cost_points,
+            type=r.type,
+            partner_name=r.partner_name,
+            image_url=r.image_url,
+            stock=r.stock,
+            active=bool(r.active),
+            min_level=int(r.min_level or 0),
+            coming_soon=bool(r.coming_soon),
+        )
+        for r in rows
+    ]
+
+
+@router.post("/rewards/{reward_id}/redeem")
+def redeem_reward(
+    reward_id: int,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    _ = (reward_id, user_id, session)
+    if not REWARDS_REDEMPTION_ENABLED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "coming_soon"},
+        )
+    # Future: deduct spendable_balance and write reward_redemption.
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={"code": "coming_soon"},
+    )

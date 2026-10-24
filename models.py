@@ -253,13 +253,13 @@ class PromoRedemption(SQLModel, table=True):
 
 
 # ==========================================
-# 10. تقدّم المستخدمة / العملات (USER_PROGRESS)
+# 10. تقدّم المستخدمة / العملات (USER_PROGRESS) — LEGACY FROZEN
 # ==========================================
 class UserProgress(SQLModel, table=True):
-    """Progression state for coins, stages, streaks, and unlocked cosmetics.
+    """LEGACY FROZEN — do not write from live routes.
 
-    Tables only for Phase 1 — no API/UI yet. Row is created lazily when the
-    progression feature starts awarding coins.
+    Replaced by points_balance / points_ledger. Kept in purge_user_data.
+    TODO: drop user_progress after points launch is stable.
     """
 
     __tablename__ = "user_progress"
@@ -274,10 +274,14 @@ class UserProgress(SQLModel, table=True):
 
 
 # ==========================================
-# 11. سجل كسب العملات (COIN_TRANSACTIONS)
+# 11. سجل كسب العملات (COIN_TRANSACTIONS) — LEGACY FROZEN
 # ==========================================
 class CoinTransaction(SQLModel, table=True):
-    """Append-only ledger of coin earnings for audit / balancing later."""
+    """LEGACY FROZEN — do not write from live routes.
+
+    Replaced by points_ledger. Kept in purge_user_data.
+    TODO: drop coin_transactions after points launch is stable.
+    """
 
     __tablename__ = "coin_transactions"
     __table_args__ = (
@@ -298,8 +302,8 @@ class CoinTransaction(SQLModel, table=True):
 class RoutineDailyCompletion(SQLModel, table=True):
     """One row per user per calendar day: morning/evening completion flags only.
 
-    No coins/points — visual accomplishment lives on the client. Stored so we
-    can compute continuity stats later (e.g. days completed this month).
+    Booleans only — never per-step/per-product. Points are awarded by
+    points_service on False→True edges (server-side), not stored here.
     """
 
     __tablename__ = "routine_daily_completion"
@@ -372,3 +376,126 @@ class ChatMessage(SQLModel, table=True):
     # home | owned_routine | face_scan | product_scan | daily_tip | treatment
     source: str = Field(default="home", index=True)
     created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+# ==========================================
+# 15. نقاط الولاء — دفتر الحركات (POINTS_LEDGER)
+# ==========================================
+class PointsLedger(SQLModel, table=True):
+    """Append-only points ledger. Balance = SUM(points) per user."""
+
+    __tablename__ = "points_ledger"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "idempotency_key",
+            name="uq_points_ledger_user_idempotency",
+        ),
+        Index(
+            "ix_points_ledger_user_id_created_at",
+            "user_id",
+            "created_at",
+        ),
+        Index("ix_points_ledger_user_id_day_key", "user_id", "day_key"),
+        Index("ix_points_ledger_event_type_day_key", "event_type", "day_key"),
+    )
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.user_id", index=True)
+    event_type: str = Field(index=True)
+    points: int = Field(default=0)
+    day_key: date = Field(index=True)
+    ref_id: Optional[str] = Field(default=None)
+    idempotency_key: str = Field(index=True)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    meta: dict = Field(default_factory=dict, sa_column=Column(JSON))
+
+
+# ==========================================
+# 16. رصيد النقاط (POINTS_BALANCE) — 1:1 user
+# ==========================================
+class PointsBalance(SQLModel, table=True):
+    """Cached spendable + lifetime counters and streak state (lazy create)."""
+
+    __tablename__ = "points_balance"
+
+    user_id: int = Field(foreign_key="user.user_id", primary_key=True)
+    spendable_balance: int = Field(default=0)
+    lifetime_points: int = Field(default=0)
+    level: int = Field(default=0)
+    streak_current: int = Field(default=0)
+    streak_best: int = Field(default=0)
+    streak_start_day: Optional[date] = Field(default=None)
+    last_routine_day: Optional[date] = Field(default=None)
+    grace_week_key: Optional[str] = Field(default=None)
+    grace_used_this_week: bool = Field(default=False)
+    utc_offset_minutes: int = Field(default=120)
+    offset_updated_at: Optional[datetime] = Field(default=None)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+# ==========================================
+# 17. قواعد كسب النقاط (POINTS_RULE) — data-driven
+# ==========================================
+class PointsRule(SQLModel, table=True):
+    """Earning rules stored as data so values can be tuned without code."""
+
+    __tablename__ = "points_rule"
+    __table_args__ = (
+        UniqueConstraint("event_type", name="uq_points_rule_event_type"),
+    )
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    event_type: str = Field(index=True)
+    points: int = Field(default=0)
+    # once | daily | weekly | streak_milestone
+    cadence: str = Field(default="daily", index=True)
+    active: bool = Field(default=True)
+    tier_multiplier_free: float = Field(default=1.0)
+    tier_multiplier_standard: float = Field(default=1.0)
+    tier_multiplier_vip: float = Field(default=1.0)
+    meta: dict = Field(default_factory=dict, sa_column=Column(JSON))
+
+
+# ==========================================
+# 18. كتالوج المكافآت (REWARDS)
+# ==========================================
+class Reward(SQLModel, table=True):
+    """Server-driven rewards catalog. Launch cards are coming_soon placeholders."""
+
+    __tablename__ = "rewards"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    title: str = Field(default="")
+    description: str = Field(default="")
+    cost_points: Optional[int] = Field(default=None)
+    # coupon | product | code
+    type: str = Field(default="coupon", index=True)
+    partner_name: Optional[str] = Field(default=None)
+    image_url: Optional[str] = Field(default=None)
+    stock: Optional[int] = Field(default=None)
+    active: bool = Field(default=True)
+    starts_at: Optional[datetime] = Field(default=None)
+    ends_at: Optional[datetime] = Field(default=None)
+    min_level: int = Field(default=0)
+    coming_soon: bool = Field(default=True)
+
+
+# ==========================================
+# 19. استبدال المكافآت (REWARD_REDEMPTION) — empty until flag on
+# ==========================================
+class RewardRedemption(SQLModel, table=True):
+    """Redemption records. Unused while REWARDS_REDEMPTION_ENABLED is false."""
+
+    __tablename__ = "reward_redemption"
+    __table_args__ = (
+        Index("ix_reward_redemption_user_id_created_at", "user_id", "created_at"),
+    )
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.user_id", index=True)
+    reward_id: int = Field(foreign_key="rewards.id", index=True)
+    points_spent: int = Field(default=0)
+    status: str = Field(default="pending", index=True)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    meta: dict = Field(default_factory=dict, sa_column=Column(JSON))

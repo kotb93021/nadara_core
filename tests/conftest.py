@@ -49,6 +49,14 @@ app.dependency_overrides[get_session] = _override_get_session
 def _reset_db() -> Generator[None, None, None]:
     SQLModel.metadata.drop_all(TEST_ENGINE)
     SQLModel.metadata.create_all(TEST_ENGINE)
+    from lib.services.points_service import (
+        seed_points_rules,
+        seed_rewards_placeholders,
+    )
+
+    with Session(TEST_ENGINE) as s:
+        seed_points_rules(s)
+        seed_rewards_placeholders(s)
     yield
     SQLModel.metadata.drop_all(TEST_ENGINE)
 

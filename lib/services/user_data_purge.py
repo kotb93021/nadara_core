@@ -20,7 +20,10 @@ from models import (
     FeatureUsage,
     MenstrualCycle,
     PaymentOrder,
+    PointsBalance,
+    PointsLedger,
     PromoRedemption,
+    RewardRedemption,
     RoutineDailyCompletion,
     ScanHistory,
     SkinProfile,
@@ -30,6 +33,7 @@ from models import (
 )
 
 # Personal tables fully removed. paymentorder is de-identified, not wiped.
+# rewards catalog is global (not per-user) — not purged.
 PURGE_COVERAGE = (
     "chat_messages",
     "user_latest_routine",
@@ -43,6 +47,9 @@ PURGE_COVERAGE = (
     "routine_daily_completion",
     "user_progress",
     "coin_transactions",
+    "points_ledger",
+    "points_balance",
+    "reward_redemption",
     "user",
 )
 
@@ -72,6 +79,8 @@ def purge_user_data(session: Session, user_id: int, *, commit: bool = True) -> d
         "promoredemption": _wipe(session, PromoRedemption, user_id),
         "routine_daily_completion": _wipe(session, RoutineDailyCompletion, user_id),
         "coin_transactions": _wipe(session, CoinTransaction, user_id),
+        "points_ledger": _wipe(session, PointsLedger, user_id),
+        "reward_redemption": _wipe(session, RewardRedemption, user_id),
     }
 
     # Payments: keep for accounting; drop the person link.
@@ -104,6 +113,13 @@ def purge_user_data(session: Session, user_id: int, *, commit: bool = True) -> d
         counts["user_progress"] = 1
     else:
         counts["user_progress"] = 0
+
+    points_bal = session.get(PointsBalance, user_id)
+    if points_bal is not None:
+        session.delete(points_bal)
+        counts["points_balance"] = 1
+    else:
+        counts["points_balance"] = 0
 
     user = session.get(User, user_id)
     if user is not None:
@@ -210,6 +226,28 @@ def assert_user_fully_purged(session: Session, user_id: int) -> None:
             bool(
                 session.exec(
                     select(UserProgress).where(UserProgress.user_id == user_id)
+                ).first()
+            ),
+        ),
+        (
+            "points_ledger",
+            bool(
+                session.exec(
+                    select(PointsLedger).where(PointsLedger.user_id == user_id)
+                ).first()
+            ),
+        ),
+        (
+            "points_balance",
+            session.get(PointsBalance, user_id) is not None,
+        ),
+        (
+            "reward_redemption",
+            bool(
+                session.exec(
+                    select(RewardRedemption).where(
+                        RewardRedemption.user_id == user_id
+                    )
                 ).first()
             ),
         ),

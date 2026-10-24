@@ -113,11 +113,24 @@ def verify_email(
             status_code=400,
         )
 
+    already_verified = bool(user.email_verified)
     user.email_verified = True
     user.verification_token = None
     user.verification_token_expiry = None
     session.add(user)
     session.commit()
+
+    if not already_verified and user.user_id is not None:
+        try:
+            from lib.services.points_service import on_email_verified
+
+            on_email_verified(session, user_id=int(user.user_id))
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).exception(
+                "points on email_verified failed (non-fatal)"
+            )
 
     return HTMLResponse(
         content=_html_page(

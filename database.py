@@ -10,8 +10,13 @@ from models import (
     FeatureUsage,
     MenstrualCycle,
     PaymentOrder,
+    PointsBalance,
+    PointsLedger,
+    PointsRule,
     Product,
     PromoRedemption,
+    Reward,
+    RewardRedemption,
     RoutineDailyCompletion,
     ScanHistory,
     SkinProfile,
@@ -53,6 +58,22 @@ def create_db_and_tables() -> None:
     _apply_lightweight_migrations()
     _dedupe_feature_usage()
     _apply_index_and_constraint_migrations()
+    _seed_points_data()
+
+
+def _seed_points_data() -> None:
+    """Idempotent seed of points_rule + placeholder rewards."""
+    from lib.services.points_service import (
+        seed_points_rules,
+        seed_rewards_placeholders,
+    )
+
+    with Session(engine) as session:
+        try:
+            seed_points_rules(session)
+            seed_rewards_placeholders(session)
+        except Exception:
+            pass
 
 
 def _apply_lightweight_migrations() -> None:
@@ -165,6 +186,14 @@ def _apply_index_and_constraint_migrations() -> None:
             "ON coin_transactions (user_id, created_at)",
             "CREATE INDEX IF NOT EXISTS ix_chat_messages_user_id_created_at "
             "ON chat_messages (user_id, created_at)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_points_ledger_user_idempotency "
+            "ON points_ledger (user_id, idempotency_key)",
+            "CREATE INDEX IF NOT EXISTS ix_points_ledger_user_id_created_at "
+            "ON points_ledger (user_id, created_at)",
+            "CREATE INDEX IF NOT EXISTS ix_points_ledger_user_id_day_key "
+            "ON points_ledger (user_id, day_key)",
+            "CREATE INDEX IF NOT EXISTS ix_points_ledger_event_type_day_key "
+            "ON points_ledger (event_type, day_key)",
         ]
     else:
         statements = [
@@ -176,6 +205,14 @@ def _apply_index_and_constraint_migrations() -> None:
             "ON coin_transactions (user_id, created_at)",
             "CREATE INDEX IF NOT EXISTS ix_chat_messages_user_id_created_at "
             "ON chat_messages (user_id, created_at)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_points_ledger_user_idempotency "
+            "ON points_ledger (user_id, idempotency_key)",
+            "CREATE INDEX IF NOT EXISTS ix_points_ledger_user_id_created_at "
+            "ON points_ledger (user_id, created_at)",
+            "CREATE INDEX IF NOT EXISTS ix_points_ledger_user_id_day_key "
+            "ON points_ledger (user_id, day_key)",
+            "CREATE INDEX IF NOT EXISTS ix_points_ledger_event_type_day_key "
+            "ON points_ledger (event_type, day_key)",
         ]
 
     with engine.begin() as conn:

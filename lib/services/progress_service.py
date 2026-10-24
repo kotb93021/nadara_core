@@ -1,4 +1,7 @@
-"""Coins / progression helpers (Phase 2+)."""
+"""LEGACY FROZEN — coins helpers. Do not call from live routes.
+
+Replaced by lib.services.points_service. TODO: delete after points launch.
+"""
 
 from __future__ import annotations
 

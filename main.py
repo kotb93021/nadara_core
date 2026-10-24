@@ -101,6 +101,12 @@ from lib.services.latest_routine import (
     KIND_OWNED_PRODUCTS,
     upsert_latest_routine,
 )
+from lib.services.points_routes import router as points_router
+from lib.services.points_service import (
+    on_profile_complete,
+    on_routine_slot_completed,
+    on_scan_success,
+)
 from lib.services.user_data_purge import purge_user_data
 
 logger = logging.getLogger(__name__)
@@ -175,6 +181,7 @@ app = FastAPI(title="Nadara Core | صيدلي البشرة الذكي", lifespan
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.include_router(auth_email_router)
+app.include_router(points_router)
 
 
 @app.get("/")
@@ -533,6 +540,7 @@ def save_profile(
         select(SkinProfile).where(SkinProfile.user_id == user_id)
     ).first()
 
+    is_first_profile = skin_profile is None
     if skin_profile:
         skin_profile.skin_type = payload.skin_type
         skin_profile.sensitivity_level = payload.sensitivity_level
@@ -565,6 +573,12 @@ def save_profile(
     session.refresh(skin_profile)
     session.refresh(cycle)
     session.refresh(user)
+
+    if is_first_profile:
+        try:
+            on_profile_complete(session, user_id=user_id)
+        except Exception:
+            logger.exception("points on profile_complete failed (non-fatal)")
 
     return ProfileSaveResponse(
         message="تم حفظ ملف البشرة بنجاح",
@@ -1146,6 +1160,14 @@ async def analyze_scan(
                 exclude_scan_id=scan.scan_id,
             )
             _persist_scan_conflicts(session, scan, conflicts)
+        try:
+            on_scan_success(
+                session,
+                user_id=user_id,
+                ref_id=str(scan.scan_id or ""),
+            )
+        except Exception:
+            logger.exception("points on product scan (cache) failed (non-fatal)")
         return _build_scan_response(
             scan,
             from_cache=True,
@@ -1193,6 +1215,14 @@ async def analyze_scan(
             exclude_scan_id=scan.scan_id,
         )
         _persist_scan_conflicts(session, scan, conflicts)
+    try:
+        on_scan_success(
+            session,
+            user_id=user_id,
+            ref_id=str(scan.scan_id or ""),
+        )
+    except Exception:
+        logger.exception("points on product scan failed (non-fatal)")
     return _build_scan_response(
         scan,
         from_cache=False,
@@ -1569,16 +1599,28 @@ def generate_routine(
     )
 
 
+class PointsSummary(BaseModel):
+    awarded: bool = False
+    points: int = 0
+    reason: str | None = None
+    spendable_balance: int = 0
+    lifetime_points: int = 0
+    level: int = 0
+    streak_current: int = 0
+
+
 class RoutineDailyCompletionResponse(BaseModel):
     date: str
     morning_completed: bool = False
     evening_completed: bool = False
+    points: PointsSummary | None = None
 
 
 class RoutineDailyCompletionUpdate(BaseModel):
     slot: str  # morning | evening
     completed: bool
     date: str | None = None  # YYYY-MM-DD; defaults to today
+    utc_offset_minutes: int | None = None
 
 
 @app.get("/routine/daily-completion", response_model=RoutineDailyCompletionResponse)
@@ -1608,7 +1650,7 @@ def upsert_routine_daily_completion(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
 ):
-    """Upsert morning/evening completed boolean for a calendar day (no coins)."""
+    """Upsert morning/evening completed boolean; award points on False→True."""
     slot = (payload.slot or "").strip().lower()
     if slot not in {"morning", "evening"}:
         raise HTTPException(
@@ -1631,6 +1673,9 @@ def upsert_routine_daily_completion(
         )
         session.add(row)
 
+    was_morning = bool(row.morning_completed)
+    was_evening = bool(row.evening_completed)
+
     if slot == "morning":
         row.morning_completed = bool(payload.completed)
     else:
@@ -1640,10 +1685,37 @@ def upsert_routine_daily_completion(
     session.commit()
     session.refresh(row)
 
+    points_summary: PointsSummary | None = None
+    if payload.completed:
+        try:
+            batch = on_routine_slot_completed(
+                session,
+                user_id=user_id,
+                day=day,
+                slot=slot,
+                morning_now=bool(row.morning_completed),
+                evening_now=bool(row.evening_completed),
+                was_morning=was_morning,
+                was_evening=was_evening,
+                utc_offset_minutes=payload.utc_offset_minutes,
+            )
+            points_summary = PointsSummary(
+                awarded=batch.awarded,
+                points=batch.points,
+                reason=batch.reason,
+                spendable_balance=batch.spendable_balance,
+                lifetime_points=batch.lifetime_points,
+                level=batch.level,
+                streak_current=batch.streak_current,
+            )
+        except Exception:
+            logger.exception("points on routine completion failed (non-fatal)")
+
     return RoutineDailyCompletionResponse(
         date=day.isoformat(),
         morning_completed=bool(row.morning_completed),
         evening_completed=bool(row.evening_completed),
+        points=points_summary,
     )
 
 
@@ -1998,6 +2070,15 @@ async def analyze_face_scan(
             feature="face_scan",
             period="monthly",
         )
+
+    try:
+        on_scan_success(
+            session,
+            user_id=user_id,
+            ref_id=f"face:{row.face_scan_id or 0}",
+        )
+    except Exception:
+        logger.exception("points on face scan failed (non-fatal)")
 
     return FaceScanResponse(
         face_scan_id=row.face_scan_id or 0,
