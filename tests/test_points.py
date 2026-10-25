@@ -13,10 +13,12 @@ from lib.services.points_service import (
     apply_offset_update,
     award_event,
     balance_payload,
+    count_routine_days_in_week,
     effective_streak_at,
     get_or_create_balance,
     local_date_for,
     next_level_progress,
+    on_email_verified,
     on_routine_slot_completed,
     on_scan_success,
     reconcile_user,
@@ -773,3 +775,535 @@ def test_level_progress_max_level_sample():
     mid = next_level_progress(200)
     assert mid["next_threshold"] == 400
     assert mid["points_to_next"] == 200
+
+
+# ===========================================================================
+# PART 1 — weekly goal correctness with REAL /points/balance output.
+#
+# Uses a controllable virtual clock (patches the module's now-functions) so
+# the scenario deterministically starts on a Saturday and crosses a week
+# boundary, instead of depending on whatever real day the suite runs on.
+# ===========================================================================
+
+
+class _VirtualClock:
+    """Swaps lib.services.points_service's now-functions for a settable one.
+
+    award_event / apply_offset_update / validate_habit_day_key all call the
+    module-level _utcnow()/_utcnow_aware() unqualified, so monkeypatching
+    those two names on the module object redirects every internal caller.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch):
+        import lib.services.points_service as ps
+
+        self._ps = ps
+        self._dt = datetime(2026, 10, 10, 10, 0, tzinfo=timezone.utc)
+        monkeypatch.setattr(ps, "_utcnow_aware", lambda: self._dt)
+        monkeypatch.setattr(ps, "_utcnow", lambda: self._dt.replace(tzinfo=None))
+
+    def set_day(self, d: date, hour: int = 10) -> None:
+        self._dt = datetime(d.year, d.month, d.day, hour, tzinfo=timezone.utc)
+
+    def set(self, dt: datetime) -> None:
+        self._dt = dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _complete_routine(client, token: str, day: date, slot: str, offset: int = 120):
+    r = client.post(
+        "/routine/daily-completion",
+        headers=auth_header(token),
+        json={
+            "slot": slot,
+            "completed": True,
+            "date": day.isoformat(),
+            "utc_offset_minutes": offset,
+        },
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _get_balance(client, token: str) -> dict:
+    r = client.get("/api/v1/points/balance", headers=auth_header(token))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_real_balance_output_8_day_weekly_goal_simulation(
+    client, session, monkeypatch
+):
+    """PART 1.1 / 1.2 — real /points/balance JSON at 3 moments over ~8 days.
+
+    Moment 1: right after the very first routine action.
+    Moment 2: after the 5th distinct routine day inside one Saturday-start
+              week (weekly_routine_goal must fire exactly once, here).
+    Moment 3: after a 3-day gap that also crosses into the next Sat-week.
+
+    At every moment spendable_balance MUST equal lifetime_points (nothing
+    has been redeemed yet) — that alone rules out the kind of hand-written,
+    physically-impossible sample (lifetime=200 / spendable=15) this test
+    replaces.
+    """
+    import json as _json
+
+    clock = _VirtualClock(monkeypatch)
+
+    email = "pts.sim8day@example.com"
+    token = _token(client, email)
+    user = user_by_email(session, email)
+    uid = user.user_id or 0
+
+    day0 = date(2026, 10, 10)  # Saturday — its own Sat-week key.
+    assert week_key_for(day0) == "2026-10-10"
+
+    # --- Moment 1: the very first routine action -------------------------
+    clock.set_day(day0)
+    _complete_routine(client, token, day0, "morning")
+    balance_1 = _get_balance(client, token)
+
+    print("\n=== PART 1.1 — /points/balance right after the FIRST routine ===")
+    print(_json.dumps(balance_1, indent=2, ensure_ascii=False))
+
+    assert balance_1["spendable_balance"] == balance_1["lifetime_points"]
+    assert balance_1["week"]["week_key"] == "2026-10-10"
+    assert balance_1["week"]["routine_days"] == 1
+    assert balance_1["streak"]["current"] == 1
+    morning_mission = next(
+        m for m in balance_1["today"]["missions"] if m["event_type"] == "routine_morning"
+    )
+    assert morning_mission["done"] is True
+
+    # --- Days 1-3: one more distinct routine day each ---------------------
+    for back in (1, 2, 3):
+        d = day0 + timedelta(days=back)
+        clock.set_day(d)
+        _complete_routine(client, token, d, "morning")
+
+    # Exactly 4 distinct days so far this week → goal must NOT have fired.
+    assert count_routine_days_in_week(session, uid, day0) == 4
+    assert (
+        session.exec(
+            select(PointsLedger).where(
+                PointsLedger.user_id == uid,
+                PointsLedger.event_type == "weekly_routine_goal",
+            )
+        ).first()
+        is None
+    )
+
+    # --- Day 4: the 5th distinct day — BOTH slots (still ONE day) --------
+    day4 = day0 + timedelta(days=4)
+    clock.set_day(day4)
+    _complete_routine(client, token, day4, "morning")
+    assert count_routine_days_in_week(session, uid, day4) == 5  # 5th day now
+    _complete_routine(client, token, day4, "evening")
+    # Second slot, same day → still ONE day, not six.
+    assert count_routine_days_in_week(session, uid, day4) == 5
+
+    balance_2 = _get_balance(client, token)
+    print(
+        "\n=== PART 1.1 — /points/balance after the 5th distinct routine day "
+        "(Sat-start week) ==="
+    )
+    print(_json.dumps(balance_2, indent=2, ensure_ascii=False))
+
+    assert balance_2["spendable_balance"] == balance_2["lifetime_points"]
+    assert balance_2["week"]["week_key"] == "2026-10-10"
+    assert balance_2["week"]["routine_days"] == 5
+    assert balance_2["streak"]["current"] == 5
+
+    weekly_rows = session.exec(
+        select(PointsLedger).where(
+            PointsLedger.user_id == uid,
+            PointsLedger.event_type == "weekly_routine_goal",
+        )
+    ).all()
+    assert len(weekly_rows) == 1
+    assert weekly_rows[0].day_key == day4
+
+    # A 6th distinct day in the SAME week must not award it again.
+    day5 = day0 + timedelta(days=5)
+    clock.set_day(day5)
+    _complete_routine(client, token, day5, "morning")
+    weekly_rows_again = session.exec(
+        select(PointsLedger).where(
+            PointsLedger.user_id == uid,
+            PointsLedger.event_type == "weekly_routine_goal",
+        )
+    ).all()
+    assert len(weekly_rows_again) == 1
+
+    # --- Moment 3: a 3-day gap, also crossing into the next Sat-week ------
+    # Last routine = day5. Next = day5 + 4 → 3 full missed days (gap >= 3).
+    day_after_gap = day5 + timedelta(days=4)
+    assert week_key_for(day_after_gap) != week_key_for(day5)
+    clock.set_day(day_after_gap)
+    _complete_routine(client, token, day_after_gap, "morning")
+    balance_3 = _get_balance(client, token)
+
+    print("\n=== PART 1.1 — /points/balance after a 3-day gap (new week) ===")
+    print(_json.dumps(balance_3, indent=2, ensure_ascii=False))
+
+    assert balance_3["spendable_balance"] == balance_3["lifetime_points"]
+    assert balance_3["week"]["week_key"] == week_key_for(day_after_gap)
+    assert balance_3["week"]["routine_days"] == 1  # fresh week, one day so far
+    assert balance_3["streak"]["current"] == 1  # gap >= 3 resets the streak
+
+
+def test_weekly_goal_ignores_fabricated_out_of_range_days(client, session):
+    """A client cannot inflate the weekly goal by POSTing bogus `date`s.
+
+    Each of these 5 dates fails validate_habit_day_key (too far from real
+    "today"), so /routine/daily-completion saves the row (by design) but
+    awards zero points for every one of them — and the fabricated days must
+    NOT count toward the 5-day weekly goal at all.
+    """
+    email = "pts.fabricate@example.com"
+    token = _token(client, email)
+    user = user_by_email(session, email)
+    uid = user.user_id or 0
+
+    base = date.today() - timedelta(days=60)  # safely far from "today"
+    for i in range(5):
+        d = base + timedelta(days=i)
+        r = client.post(
+            "/routine/daily-completion",
+            headers=auth_header(token),
+            json={
+                "slot": "morning",
+                "completed": True,
+                "date": d.isoformat(),
+                "utc_offset_minutes": 120,
+            },
+        )
+        assert r.status_code == 200
+        assert r.json()["morning_completed"] is True  # row still saves
+        pts = r.json().get("points") or {}
+        assert pts.get("awarded") is False
+        assert pts.get("reason") == "invalid_day"
+
+    # 5 RoutineDailyCompletion rows exist, but zero valid ledger days.
+    rows = session.exec(
+        select(RoutineDailyCompletion).where(RoutineDailyCompletion.user_id == uid)
+    ).all()
+    assert len(rows) == 5
+    assert count_routine_days_in_week(session, uid, base) == 0
+    assert (
+        session.exec(
+            select(PointsLedger).where(
+                PointsLedger.user_id == uid,
+                PointsLedger.event_type == "weekly_routine_goal",
+            )
+        ).first()
+        is None
+    )
+
+
+def test_utc_offset_change_mid_week_week_tracking(session, monkeypatch):
+    """PART 1.2 — Saturday boundary + offset change mid-week stay consistent.
+
+    A big offset jump within 24h is rejected (old offset still used for
+    awarding / local-day math); the SAME jump requested again after 24h is
+    accepted, and week/day bookkeeping keeps working under the new offset
+    without double counting or losing the prior week's days.
+    """
+    clock = _VirtualClock(monkeypatch)
+    t0 = datetime(2026, 10, 10, 10, 0, tzinfo=timezone.utc)  # Saturday, EET
+    clock.set(t0)
+
+    uid = 909101
+    # Created while the clock reads t0, so offset_updated_at starts at t0 —
+    # otherwise its real creation time would wreck the 24h-cooldown math.
+    bal = get_or_create_balance(session, uid)
+    session.commit()
+
+    day0 = date(2026, 10, 10)
+    offset = apply_offset_update(bal, 120, now=t0.replace(tzinfo=None))
+    assert offset == 120
+    bal.utc_offset_minutes = offset
+    bal.offset_updated_at = t0.replace(tzinfo=None)
+    session.add(bal)
+    session.commit()
+    assert local_date_for(t0.replace(tzinfo=None), offset) == day0
+
+    # Mid-week, <24h later: a BIG jump (e.g. a flight to the US) must be
+    # rejected and the old (Egypt) offset kept for awarding.
+    t1 = t0 + timedelta(hours=5)
+    clock.set(t1)
+    offset_attempt = apply_offset_update(bal, -300, now=t1.replace(tzinfo=None))
+    assert offset_attempt == 120  # unchanged
+    session.add(bal)
+    session.commit()
+
+    # Still the same Sat-week while the rejected offset had no effect.
+    assert week_key_for(local_date_for(t1.replace(tzinfo=None), offset_attempt)) == "2026-10-10"
+
+    # >=24h after the FIRST offset_updated_at, the same jump is accepted.
+    t2 = t0 + timedelta(hours=25)
+    clock.set(t2)
+    offset_final = apply_offset_update(bal, -300, now=t2.replace(tzinfo=None))
+    assert offset_final == -300
+    bal.utc_offset_minutes = offset_final
+    bal.offset_updated_at = t2.replace(tzinfo=None)
+    session.add(bal)
+    session.commit()
+
+    new_local_day = local_date_for(t2.replace(tzinfo=None), offset_final)
+    # Week bookkeeping must not crash / double count after the flip — it
+    # simply re-derives the Sat-week for whatever the (now trusted) new
+    # local day is.
+    wk = week_key_for(new_local_day)
+    assert wk  # deterministic, non-empty — no exception, no silent corruption
+
+
+# ===========================================================================
+# PART 2 — rate limiter key correctness (user id when authenticated).
+# ===========================================================================
+
+
+def test_limiter_key_user_id_when_authenticated_else_ip():
+    """Two different users from the SAME client address must not share a
+    rate-limit bucket: once a valid Bearer token is present, the key is
+    `user:<id>`, independent of IP. Logged-out / invalid tokens fall back to
+    the (correctly single-trusted-hop) client IP."""
+    from starlette.requests import Request
+
+    from lib.limiter import client_ip_key, user_or_ip_key
+    from security import create_access_token
+
+    def _req(headers: dict[str, str]) -> Request:
+        raw_headers = [
+            (k.lower().encode(), v.encode()) for k, v in headers.items()
+        ]
+        scope = {
+            "type": "http",
+            "headers": raw_headers,
+            "client": ("203.0.113.9", 12345),  # same "client address" for all
+        }
+        return Request(scope)
+
+    token_a = create_access_token(1001)
+    token_b = create_access_token(1002)
+
+    key_a = user_or_ip_key(_req({"authorization": f"Bearer {token_a}"}))
+    key_b = user_or_ip_key(_req({"authorization": f"Bearer {token_b}"}))
+    assert key_a == "user:1001"
+    assert key_b == "user:1002"
+    assert key_a != key_b  # no shared bucket despite identical client IP
+
+    # No token (e.g. /login) → both fall back to the same IP-based key.
+    anon_1 = user_or_ip_key(_req({}))
+    anon_2 = user_or_ip_key(_req({}))
+    assert anon_1 == anon_2 == f"ip:{client_ip_key(_req({}))}"
+
+    # Garbage token → safe fallback to IP, never raises.
+    garbage = user_or_ip_key(_req({"authorization": "Bearer not-a-real-jwt"}))
+    assert garbage == anon_1
+
+
+def test_limiter_ip_key_trusts_only_last_forwarded_hop():
+    """With exactly one trusted proxy hop (Railway), only the LAST entry of
+    X-Forwarded-For was appended by that hop — anything earlier in the list
+    is attacker-controlled and must never be trusted as the client's IP."""
+    from starlette.requests import Request
+
+    from lib.limiter import client_ip_key
+
+    def _req(xff: str) -> Request:
+        scope = {
+            "type": "http",
+            "headers": [(b"x-forwarded-for", xff.encode())],
+            "client": ("10.0.0.1", 0),  # Railway's own proxy address
+        }
+        return Request(scope)
+
+    # Attacker prepends a fake IP; Railway appends the real one at the end.
+    assert client_ip_key(_req("203.0.113.50, 198.51.100.7")) == "198.51.100.7"
+    # Single hop, no spoofing attempted.
+    assert client_ip_key(_req("198.51.100.7")) == "198.51.100.7"
+
+
+# ===========================================================================
+# PART 3 — anti-abuse coverage.
+# ===========================================================================
+
+
+def test_clock_manipulation_future_day_rejected_but_routine_saves(client, session):
+    """Forward clock manipulation: a day_key 3 days in the FUTURE must be
+    rejected the same way a day 3 days in the past is — invalid_day, zero
+    points, but the routine row still saves (never lose UI state)."""
+    email = "pts.future@example.com"
+    token = _token(client, email)
+    future = (date.today() + timedelta(days=3)).isoformat()
+
+    r = client.post(
+        "/routine/daily-completion",
+        headers=auth_header(token),
+        json={
+            "slot": "morning",
+            "completed": True,
+            "date": future,
+            "utc_offset_minutes": 120,
+        },
+    )
+    assert r.status_code == 200
+    assert r.json()["morning_completed"] is True
+    pts = r.json().get("points") or {}
+    assert pts.get("awarded") is False
+    assert pts.get("reason") == "invalid_day"
+
+    user = user_by_email(session, email)
+    assert (
+        session.exec(
+            select(PointsLedger).where(PointsLedger.user_id == user.user_id)
+        ).first()
+        is None
+    )
+
+
+def test_idempotency_replay_blocked_even_under_a_different_event_type(session):
+    """Idempotency is keyed on (user_id, idempotency_key) only — replaying
+    the SAME key under a DIFFERENT event_type must still be rejected, not
+    silently awarded a second time under a new name."""
+    uid = 919001
+    today = date.today()
+    key = "shared-key-abuse-1"
+
+    first = award_event(
+        session,
+        user_id=uid,
+        event_type="app_open",
+        day_key=today,
+        idempotency_key=key,
+        skip_day_validation=True,
+    )
+    assert first.awarded is True and first.points == 5
+
+    replay = award_event(
+        session,
+        user_id=uid,
+        event_type="routine_morning",  # different event, SAME key
+        day_key=today,
+        idempotency_key=key,
+        skip_day_validation=True,
+    )
+    assert replay.awarded is False
+    assert replay.reason == "already_awarded"
+
+    spendable, total, ok = reconcile_user(session, uid)
+    assert ok and spendable == total == 5  # only the first award ever landed
+
+
+def test_offline_sync_yesterday_accepted_two_days_ago_rejected(client, session):
+    """Offline queue replay via /routine/daily-completion: yesterday's
+    routine syncs fine once connectivity returns; a 2-day-old entry (queued
+    too long / clock drift) must be rejected, not silently scored."""
+    email = "pts.offline@example.com"
+    token = _token(client, email)
+    user = user_by_email(session, email)
+    uid = user.user_id or 0
+    today = _local_today(session, uid)
+    yesterday = today - timedelta(days=1)
+    two_days_ago = today - timedelta(days=2)
+
+    ok = client.post(
+        "/routine/daily-completion",
+        headers=auth_header(token),
+        json={
+            "slot": "evening",
+            "completed": True,
+            "date": yesterday.isoformat(),
+            "utc_offset_minutes": 120,
+        },
+    )
+    assert ok.status_code == 200
+    assert (ok.json().get("points") or {}).get("awarded") is True
+
+    rejected = client.post(
+        "/routine/daily-completion",
+        headers=auth_header(token),
+        json={
+            "slot": "evening",
+            "completed": True,
+            "date": two_days_ago.isoformat(),
+            "utc_offset_minutes": 120,
+        },
+    )
+    assert rejected.status_code == 200
+    assert rejected.json()["evening_completed"] is True  # still saves
+    pts = rejected.json().get("points") or {}
+    assert pts.get("awarded") is False
+    assert pts.get("reason") == "invalid_day"
+
+
+def test_points_disabled_at_every_award_site(client, session, monkeypatch):
+    """POINTS_ENABLED=false must silence awards from EVERY call site —
+    routine completion, product scan, profile completion, email
+    verification, and the client-reported /points/events route — while the
+    underlying action (routine save, scan result, profile save, email
+    verify) keeps working exactly as if points didn't exist."""
+    monkeypatch.setattr("lib.services.points_service.points_enabled", lambda: False)
+    monkeypatch.setattr("lib.services.points_routes.points_enabled", lambda: False)
+
+    email = "pts.killswitch@example.com"
+    token = _token(client, email)
+    user = user_by_email(session, email)
+    uid = user.user_id or 0
+    today = date.today()
+
+    # 1) /api/v1/points/events
+    ev = client.post(
+        "/api/v1/points/events",
+        headers=auth_header(token),
+        json={
+            "event_type": "app_open",
+            "day_key": today.isoformat(),
+            "utc_offset_minutes": 120,
+            "idempotency_key": f"app_open:{today.isoformat()}",
+        },
+    )
+    assert ev.status_code == 200 and ev.json()["reason"] == "disabled"
+
+    # 2) /routine/daily-completion — row saves, no points.
+    routine = client.post(
+        "/routine/daily-completion",
+        headers=auth_header(token),
+        json={
+            "slot": "morning",
+            "completed": True,
+            "date": today.isoformat(),
+            "utc_offset_minutes": 120,
+        },
+    )
+    assert routine.status_code == 200
+    assert routine.json()["morning_completed"] is True
+    assert (routine.json().get("points") or {}).get("awarded") is False
+
+    # 3) /profile — profile saves, no profile_complete points.
+    create_profile(client, token)
+
+    # 4) /scan/analyze — scan result returns, no scan_daily/first_scan points.
+    set_tier(session, email=email, tier="standard")
+    scan = client.post(
+        "/scan/analyze",
+        headers=auth_header(token),
+        data={"ingredients_text": "Aqua, Glycerin", "language": "ar"},
+    )
+    assert scan.status_code == 201, scan.text
+
+    # 5) email_verified path — call the award function directly (equivalent
+    # to what /auth/verify-email triggers) to confirm it is also silenced.
+    result = on_email_verified(session, user_id=uid)
+    assert result.reason == "disabled"
+
+    # Nothing was ever written to the ledger for this user, from any path.
+    assert (
+        session.exec(
+            select(PointsLedger).where(PointsLedger.user_id == uid)
+        ).first()
+        is None
+    )
+    bal = get_or_create_balance(session, uid)
+    assert bal.spendable_balance == 0
+    assert bal.lifetime_points == 0

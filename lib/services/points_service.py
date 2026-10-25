@@ -21,7 +21,6 @@ from models import (
     PointsBalance,
     PointsLedger,
     PointsRule,
-    RoutineDailyCompletion,
     User,
 )
 
@@ -35,7 +34,6 @@ STREAK_MILESTONES = (3, 7, 14, 30)
 STREAK_MILESTONE_POINTS = {3: 10, 7: 25, 14: 50, 30: 100}
 WEEK_START_WEEKDAY = 5  # Saturday (Python Mon=0 … Sun=6)
 DEFAULT_UTC_OFFSET_MINUTES = 120  # Egypt EET
-DAY_SKEW_TOLERANCE = timedelta(hours=3)
 CLIENT_REPORTABLE_EVENTS = frozenset({"app_open"})
 DAILY_EVENT_TYPES = frozenset(
     {
@@ -435,18 +433,21 @@ def validate_habit_day_key(
     offset_minutes: int,
     now: Optional[datetime] = None,
 ) -> bool:
-    """Accept only server-computed local today or yesterday (± skew)."""
+    """Accept only the server-computed local today or yesterday — exactly.
+
+    No multi-hour clock-skew fuzzing on the day boundary. A previous version
+    additionally re-applied "yesterday" to each of {now, now+3h, now-3h};
+    near local midnight that telescoped into ALSO accepting two days ago
+    (e.g. at 02:49 local, now-3h already reads as "yesterday", and
+    yesterday-1 is incorrectly "today-2"). The app submits one day_key per
+    local day it already knows, so a plain {today, today-1} check is both
+    sufficient and immune to that edge case.
+    """
     now_aware = _utcnow_aware() if now is None else (
         now if now.tzinfo else now.replace(tzinfo=timezone.utc)
     )
-    # Skew: evaluate today/yesterday at now±tolerance
-    candidates: set[date] = set()
-    for skew in (timedelta(0), DAY_SKEW_TOLERANCE, -DAY_SKEW_TOLERANCE):
-        instant = now_aware + skew
-        local = local_date_for(instant.replace(tzinfo=None), offset_minutes)
-        candidates.add(local)
-        candidates.add(local - timedelta(days=1))
-    return day_key in candidates
+    today = local_date_for(now_aware.replace(tzinfo=None), offset_minutes)
+    return day_key in {today, today - timedelta(days=1)}
 
 
 def _earned_today_daily(
@@ -769,21 +770,30 @@ def update_streak_on_routine_day(
 def count_routine_days_in_week(
     session: Session, user_id: int, day: date
 ) -> int:
+    """Distinct LOCAL routine days in the Saturday-start week containing ``day``.
+
+    Counts DISTINCT ``day_key`` values from points_ledger's routine_morning /
+    routine_evening rows — NOT raw RoutineDailyCompletion rows. Those ledger
+    rows only ever get written for a day_key that already passed
+    ``validate_habit_day_key`` (today/yesterday local, ± skew), so a client
+    cannot inflate the weekly goal by POSTing arbitrary past/future ``date``
+    values to /routine/daily-completion. That row still saves (by design —
+    offline/clock-skew UI state must not be lost), it simply never counts
+    toward the 5-day goal if the day itself was invalid. Both slots on the
+    same day naturally collapse to one distinct day_key here.
+    """
     wk = week_key_for(day)
     saturday = date.fromisoformat(wk)
     end = saturday + timedelta(days=6)
     rows = session.exec(
-        select(RoutineDailyCompletion).where(
-            RoutineDailyCompletion.user_id == user_id,
-            RoutineDailyCompletion.completion_date >= saturday,
-            RoutineDailyCompletion.completion_date <= end,
+        select(PointsLedger.day_key).where(
+            PointsLedger.user_id == user_id,
+            PointsLedger.event_type.in_(["routine_morning", "routine_evening"]),
+            PointsLedger.day_key >= saturday,
+            PointsLedger.day_key <= end,
         )
     ).all()
-    count = 0
-    for row in rows:
-        if row.morning_completed or row.evening_completed:
-            count += 1
-    return count
+    return len(set(rows))
 
 
 def maybe_award_weekly_goal(

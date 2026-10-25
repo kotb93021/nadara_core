@@ -12,7 +12,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from sqlmodel import Session, or_, select
 
-from lib.limiter import limiter
+from lib.limiter import limiter, user_or_ip_key
 
 from ai_service import (
     NAME_PLACEHOLDER,
@@ -1738,7 +1738,7 @@ class SupportRequestResponse(BaseModel):
 
 
 @app.post("/support/contact", response_model=SupportRequestResponse)
-@limiter.limit("5/hour")
+@limiter.limit("5/hour", key_func=user_or_ip_key)
 async def submit_support_request(
     request: Request,
     payload: SupportRequestPayload,
@@ -2361,7 +2361,7 @@ def _get_order_by_merchant_id(
 
 
 @app.post("/api/v1/payments/create-checkout", response_model=CreateCheckoutResponse)
-@limiter.limit("10/minute")
+@limiter.limit("10/minute", key_func=user_or_ip_key)
 def create_checkout(
     request: Request,
     payload: CreateCheckoutRequest,

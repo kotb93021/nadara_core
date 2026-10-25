@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 from database import get_session
-from lib.limiter import limiter
+from lib.limiter import limiter, user_or_ip_key
 from lib.services.points_service import (
     CLIENT_REPORTABLE_EVENTS,
     REWARDS_REDEMPTION_ENABLED,
@@ -61,7 +61,7 @@ class RewardItem(BaseModel):
 
 
 @router.post("/points/events", response_model=PointsEventResponse)
-@limiter.limit("30/minute")
+@limiter.limit("30/minute", key_func=user_or_ip_key)
 def post_points_event(
     request: Request,
     payload: PointsEventRequest,
