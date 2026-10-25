@@ -8,10 +8,11 @@ from typing import Any, Optional
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, EmailStr, Field
-from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
-from slowapi.util import get_remote_address
 from sqlmodel import Session, or_, select
+
+from lib.limiter import limiter
 
 from ai_service import (
     NAME_PLACEHOLDER,
@@ -106,6 +107,7 @@ from lib.services.points_service import (
     on_profile_complete,
     on_routine_slot_completed,
     on_scan_success,
+    run_in_award_session,
 )
 from lib.services.user_data_purge import purge_user_data
 
@@ -165,17 +167,6 @@ async def lifespan(app: FastAPI):
         except asyncio.CancelledError:
             pass
 
-
-def _client_ip_key(request: Request) -> str:
-    """Railway sits behind a proxy — trust X-Forwarded-For's first hop for
-    per-IP rate limiting, falling back to the raw peer address."""
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return get_remote_address(request)
-
-
-limiter = Limiter(key_func=_client_ip_key)
 
 app = FastAPI(title="Nadara Core | صيدلي البشرة الذكي", lifespan=lifespan)
 app.state.limiter = limiter
@@ -576,7 +567,8 @@ def save_profile(
 
     if is_first_profile:
         try:
-            on_profile_complete(session, user_id=user_id)
+            # Own session: Postgres IntegrityError must not touch profile txn.
+            run_in_award_session(on_profile_complete, user_id=user_id)
         except Exception:
             logger.exception("points on profile_complete failed (non-fatal)")
 
@@ -1161,8 +1153,8 @@ async def analyze_scan(
             )
             _persist_scan_conflicts(session, scan, conflicts)
         try:
-            on_scan_success(
-                session,
+            run_in_award_session(
+                on_scan_success,
                 user_id=user_id,
                 ref_id=str(scan.scan_id or ""),
             )
@@ -1216,8 +1208,8 @@ async def analyze_scan(
         )
         _persist_scan_conflicts(session, scan, conflicts)
     try:
-        on_scan_success(
-            session,
+        run_in_award_session(
+            on_scan_success,
             user_id=user_id,
             ref_id=str(scan.scan_id or ""),
         )
@@ -1688,8 +1680,11 @@ def upsert_routine_daily_completion(
     points_summary: PointsSummary | None = None
     if payload.completed:
         try:
-            batch = on_routine_slot_completed(
-                session,
+            # Main row is already committed above. Awards use a separate
+            # session so a Postgres IntegrityError cannot abort this request
+            # transaction (SQLite is more forgiving; Postgres aborts the txn).
+            batch = run_in_award_session(
+                on_routine_slot_completed,
                 user_id=user_id,
                 day=day,
                 slot=slot,
@@ -2072,8 +2067,8 @@ async def analyze_face_scan(
         )
 
     try:
-        on_scan_success(
-            session,
+        run_in_award_session(
+            on_scan_success,
             user_id=user_id,
             ref_id=f"face:{row.face_scan_id or 0}",
         )

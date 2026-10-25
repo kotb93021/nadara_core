@@ -12,8 +12,11 @@ from lib.services.points_service import (
     MONTHLY_CAP,
     apply_offset_update,
     award_event,
+    balance_payload,
+    effective_streak_at,
     get_or_create_balance,
     local_date_for,
+    next_level_progress,
     on_routine_slot_completed,
     on_scan_success,
     reconcile_user,
@@ -23,7 +26,13 @@ from lib.services.points_service import (
     week_key_for,
 )
 from lib.services.user_data_purge import PURGE_COVERAGE, purge_user_data
-from models import PointsBalance, PointsLedger, Reward, RewardRedemption
+from models import (
+    PointsBalance,
+    PointsLedger,
+    Reward,
+    RewardRedemption,
+    RoutineDailyCompletion,
+)
 from tests.helpers import (
     auth_header,
     create_profile,
@@ -259,10 +268,19 @@ def test_invalid_day_still_saves_routine(client, session):
     assert pts.get("reason") == "invalid_day"
 
 
-def test_points_failure_does_not_break_routine(client, monkeypatch):
+def test_points_failure_does_not_break_routine(client, session, monkeypatch):
+    """Main action commits first; award runs in its own session.
+
+    On Postgres, IntegrityError aborts the current transaction — isolating the
+    award session (run_in_award_session) prevents rolling back the routine row.
+    SQLite is more forgiving; this test still asserts the main row persists
+    after an award exception (same call pattern as production).
+    """
     email = "pts.fail@example.com"
     token = _token(client, email)
-    today = date.today().isoformat()
+    user = user_by_email(session, email)
+    uid = user.user_id or 0
+    today = date.today()
 
     def _boom(*_a, **_k):
         raise RuntimeError("points down")
@@ -271,10 +289,24 @@ def test_points_failure_does_not_break_routine(client, monkeypatch):
     r = client.post(
         "/routine/daily-completion",
         headers=auth_header(token),
-        json={"slot": "evening", "completed": True, "date": today},
+        json={
+            "slot": "evening",
+            "completed": True,
+            "date": today.isoformat(),
+            "utc_offset_minutes": 120,
+        },
     )
     assert r.status_code == 200
     assert r.json()["evening_completed"] is True
+    session.expire_all()
+    row = session.exec(
+        select(RoutineDailyCompletion).where(
+            RoutineDailyCompletion.user_id == uid,
+            RoutineDailyCompletion.completion_date == today,
+        )
+    ).first()
+    assert row is not None
+    assert row.evening_completed is True
 
 
 def test_streak_consecutive_grace_and_reset(session):
@@ -635,3 +667,109 @@ def test_validate_habit_day_key_unit():
     assert not validate_habit_day_key(
         day_key=today - timedelta(days=3), offset_minutes=offset
     )
+
+
+def test_effective_streak_at_read_time():
+    today = date(2026, 10, 18)  # Sunday; week key Sat 2026-10-17
+    bal = PointsBalance(
+        user_id=777001,
+        streak_current=5,
+        streak_best=5,
+        last_routine_day=today,  # active today
+        grace_week_key=week_key_for(today),
+        grace_used_this_week=False,
+    )
+    cur, grace = effective_streak_at(bal, today=today)
+    assert cur == 5 and grace is True
+
+    # 1 missed day (gap=2) within grace → still shows streak
+    bal.last_routine_day = today - timedelta(days=2)
+    bal.grace_used_this_week = False
+    cur, grace = effective_streak_at(bal, today=today)
+    assert cur == 5 and grace is True
+
+    # gap=2 but grace already used → 0
+    bal.grace_used_this_week = True
+    cur, grace = effective_streak_at(bal, today=today)
+    assert cur == 0 and grace is False
+
+    # 3+ days gone (gap>=3) → 0; best untouched
+    bal.last_routine_day = today - timedelta(days=3)
+    bal.grace_used_this_week = False
+    cur, grace = effective_streak_at(bal, today=today)
+    assert cur == 0
+    assert bal.streak_best == 5
+
+
+def test_balance_payload_uses_effective_streak(session):
+    uid = 777002
+    today = local_date_for(
+        datetime.now(timezone.utc).replace(tzinfo=None), 120
+    )
+    bal = get_or_create_balance(session, uid)
+    bal.streak_current = 4
+    bal.streak_best = 4
+    bal.last_routine_day = today - timedelta(days=4)
+    bal.grace_week_key = week_key_for(today)
+    bal.grace_used_this_week = False
+    bal.utc_offset_minutes = 120
+    session.add(bal)
+    session.commit()
+
+    payload = balance_payload(session, uid)
+    assert payload["streak"]["current"] == 0
+    assert payload["streak"]["best"] == 4
+
+
+def test_points_disabled_kill_switch(client, session, monkeypatch):
+    email = "pts.off@example.com"
+    token = _token(client, email)
+    user = user_by_email(session, email)
+    uid = user.user_id or 0
+    today = _local_today(session, uid)
+
+    monkeypatch.setattr(
+        "lib.services.points_service.points_enabled", lambda: False
+    )
+    monkeypatch.setattr(
+        "lib.services.points_routes.points_enabled", lambda: False
+    )
+
+    r = client.post(
+        "/api/v1/points/events",
+        headers=auth_header(token),
+        json={
+            "event_type": "app_open",
+            "day_key": today.isoformat(),
+            "utc_offset_minutes": 120,
+            "idempotency_key": f"app_open:{today.isoformat()}",
+        },
+    )
+    assert r.status_code == 200
+    assert r.json()["awarded"] is False
+    assert r.json()["reason"] == "disabled"
+    assert (
+        session.exec(
+            select(PointsLedger).where(PointsLedger.user_id == uid)
+        ).first()
+        is None
+    )
+
+    # Readable endpoints still work
+    bal = client.get("/api/v1/points/balance", headers=auth_header(token))
+    assert bal.status_code == 200
+    led = client.get("/api/v1/points/ledger", headers=auth_header(token))
+    assert led.status_code == 200
+    rew = client.get("/api/v1/rewards", headers=auth_header(token))
+    assert rew.status_code == 200
+
+
+def test_level_progress_max_level_sample():
+    # thresholds [0,150,400,800,1500,3000] → index 5 is max
+    prog = next_level_progress(5000)
+    assert prog["next_threshold"] is None
+    assert prog["points_to_next"] == 0
+    assert prog["progress_ratio"] == 1.0
+    mid = next_level_progress(200)
+    assert mid["next_threshold"] == 400
+    assert mid["points_to_next"] == 200

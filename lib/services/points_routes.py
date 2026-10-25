@@ -5,11 +5,12 @@ from __future__ import annotations
 from datetime import date
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 from database import get_session
+from lib.limiter import limiter
 from lib.services.points_service import (
     CLIENT_REPORTABLE_EVENTS,
     REWARDS_REDEMPTION_ENABLED,
@@ -17,6 +18,8 @@ from lib.services.points_service import (
     balance_payload,
     get_or_create_balance,
     ledger_rows,
+    points_enabled,
+    run_in_award_session,
     safe_award_event,
     validate_habit_day_key,
 )
@@ -58,11 +61,14 @@ class RewardItem(BaseModel):
 
 
 @router.post("/points/events", response_model=PointsEventResponse)
+@limiter.limit("30/minute")
 def post_points_event(
+    request: Request,
     payload: PointsEventRequest,
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
 ):
+    _ = request  # required by SlowAPI
     event_type = (payload.event_type or "").strip()
     if event_type not in CLIENT_REPORTABLE_EVENTS:
         raise HTTPException(
@@ -76,6 +82,19 @@ def post_points_event(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="day_key غير صالح.",
         ) from exc
+
+    if not points_enabled():
+        bal = get_or_create_balance(session, user_id)
+        session.commit()
+        return PointsEventResponse(
+            awarded=False,
+            points=0,
+            reason="disabled",
+            spendable_balance=int(bal.spendable_balance or 0),
+            lifetime_points=int(bal.lifetime_points or 0),
+            level=int(bal.level or 0),
+            streak_current=int(bal.streak_current or 0),
+        )
 
     balance = get_or_create_balance(session, user_id)
     offset = apply_offset_update(balance, payload.utc_offset_minutes)
@@ -94,8 +113,9 @@ def post_points_event(
             streak_current=int(bal.streak_current or 0),
         )
 
-    result = safe_award_event(
-        session,
+    # Award in its own session (Postgres IntegrityError isolation).
+    result = run_in_award_session(
+        safe_award_event,
         user_id=user_id,
         event_type=event_type,
         day_key=day,
@@ -170,7 +190,6 @@ def redeem_reward(
             status_code=status.HTTP_409_CONFLICT,
             detail={"code": "coming_soon"},
         )
-    # Future: deduct spendable_balance and write reward_redemption.
     raise HTTPException(
         status_code=status.HTTP_409_CONFLICT,
         detail={"code": "coming_soon"},

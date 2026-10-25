@@ -85,6 +85,36 @@ REWARDS_REDEMPTION_ENABLED = (
     in {"1", "true", "yes", "on"}
 )
 
+
+def _env_flag(name: str, default: str = "true") -> bool:
+    return os.getenv(name, default).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def points_enabled() -> bool:
+    """Kill switch — when false, no awards; balance/ledger/rewards stay readable."""
+    return _env_flag("POINTS_ENABLED", "true")
+
+
+def run_in_award_session(fn, /, **kwargs):
+    """Run an award helper in its own DB session + transaction.
+
+    Call sites must commit the main action first, then call this. On Postgres,
+    an IntegrityError aborts the current transaction; isolating awards in a
+    fresh session ensures rollback cannot undo the main row. SQLite is more
+    forgiving but we use the same pattern everywhere.
+    """
+    from database import engine
+
+    with Session(engine) as award_session:
+        try:
+            return fn(award_session, **kwargs)
+        except Exception:
+            try:
+                award_session.rollback()
+            except Exception:
+                pass
+            raise
+
 SEED_RULES: list[dict[str, Any]] = [
     {"event_type": "app_open", "points": 5, "cadence": "daily", "active": True},
     {"event_type": "routine_morning", "points": 10, "cadence": "daily", "active": True},
@@ -493,6 +523,13 @@ def award_event(
     utc_offset_minutes: Optional[int] = None,
 ) -> AwardResult:
     """Insert ledger row + bump balance in one transaction. Race-safe."""
+    if not points_enabled():
+        balance = get_or_create_balance(session, user_id)
+        snap = _snapshot(balance)
+        snap.reason = "disabled"
+        snap.event_type = event_type
+        return snap
+
     balance = get_or_create_balance(session, user_id)
     offset = apply_offset_update(balance, utc_offset_minutes)
     session.add(balance)
@@ -575,27 +612,33 @@ def award_event(
         meta=meta or {},
     )
     try:
-        session.add(ledger)
-        # Atomic increments — avoid ORM dirty balance conflicting with SQL.
-        session.execute(
-            text(
-                "UPDATE points_balance SET "
-                "spendable_balance = spendable_balance + :pts, "
-                "lifetime_points = lifetime_points + :pts, "
-                "level = :lvl, "
-                "updated_at = :ts "
-                "WHERE user_id = :uid"
-            ),
-            {
-                "pts": points,
-                "uid": user_id,
-                "lvl": new_level,
-                "ts": _utcnow(),
-            },
-        )
+        # SAVEPOINT so a unique-key conflict only rolls back the award work,
+        # not any outer transaction on this session (Postgres-safe).
+        with session.begin_nested():
+            session.add(ledger)
+            session.flush()
+            session.execute(
+                text(
+                    "UPDATE points_balance SET "
+                    "spendable_balance = spendable_balance + :pts, "
+                    "lifetime_points = lifetime_points + :pts, "
+                    "level = :lvl, "
+                    "updated_at = :ts "
+                    "WHERE user_id = :uid"
+                ),
+                {
+                    "pts": points,
+                    "uid": user_id,
+                    "lvl": new_level,
+                    "ts": _utcnow(),
+                },
+            )
         session.commit()
     except IntegrityError:
-        session.rollback()
+        try:
+            session.rollback()
+        except Exception:
+            pass
         balance = get_or_create_balance(session, user_id)
         snap = _snapshot(balance)
         snap.reason = "already_awarded"
@@ -956,6 +999,40 @@ def on_email_verified(session: Session, *, user_id: int) -> AwardResult:
     )
 
 
+def effective_streak_at(
+    balance: PointsBalance,
+    *,
+    today: date,
+) -> tuple[int, bool]:
+    """Read-time streak without waiting for the next routine event.
+
+    Returns (current_for_display, grace_available).
+    - gap 0–1: streak still active (today done, or yesterday done / today open).
+    - gap 2: one missed day — alive if grace free this week, else 0.
+    - gap >= 3: broken → 0. best_streak is never changed here.
+    """
+    stored = int(balance.streak_current or 0)
+    last = balance.last_routine_day
+    # Grace availability for *this* local week (reset if week rolled).
+    wk = week_key_for(today)
+    grace_used = bool(balance.grace_used_this_week) and balance.grace_week_key == wk
+    grace_available = not grace_used
+
+    if stored <= 0 or last is None:
+        return 0, grace_available
+
+    gap = (today - last).days
+    if gap <= 1:
+        return stored, grace_available
+    if gap == 2:
+        if grace_available:
+            # Grace would absorb the miss; do not consume at read time.
+            return stored, True
+        return 0, False
+    # gap >= 3 → two+ consecutive missed days already
+    return 0, grace_available
+
+
 def balance_payload(session: Session, user_id: int) -> dict[str, Any]:
     balance = get_or_create_balance(session, user_id)
     offset = int(balance.utc_offset_minutes or DEFAULT_UTC_OFFSET_MINUTES)
@@ -990,8 +1067,7 @@ def balance_payload(session: Session, user_id: int) -> dict[str, Any]:
         )
         missions.append({"event_type": et, "done": done, "points": points_val})
 
-    _ensure_grace_week(balance, today)
-    grace_available = not bool(balance.grace_used_this_week)
+    current, grace_available = effective_streak_at(balance, today=today)
 
     return {
         "spendable_balance": int(balance.spendable_balance or 0),
@@ -999,7 +1075,7 @@ def balance_payload(session: Session, user_id: int) -> dict[str, Any]:
         "level": int(balance.level or 0),
         "level_progress": progress,
         "streak": {
-            "current": int(balance.streak_current or 0),
+            "current": current,
             "best": int(balance.streak_best or 0),
             "grace_available": grace_available,
         },

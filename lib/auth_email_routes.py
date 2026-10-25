@@ -122,9 +122,13 @@ def verify_email(
 
     if not already_verified and user.user_id is not None:
         try:
-            from lib.services.points_service import on_email_verified
+            from lib.services.points_service import (
+                on_email_verified,
+                run_in_award_session,
+            )
 
-            on_email_verified(session, user_id=int(user.user_id))
+            # Separate session: Postgres IntegrityError must not undo verify.
+            run_in_award_session(on_email_verified, user_id=int(user.user_id))
         except Exception:
             import logging
 
