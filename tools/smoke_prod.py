@@ -6,6 +6,16 @@ Usage:
 Optional authenticated checks (no chat send / no quota burn):
   set SMOKE_EMAIL and SMOKE_PASSWORD in the environment (values never echoed).
 
+TLS trust store:
+  This script prefers your OS's own certificate trust store (via the
+  `truststore` package) over Python's bundled `certifi` list, which matches
+  what a browser / most other OS tools trust and avoids false "cert not
+  trusted" failures behind corporate proxies or custom root CAs.
+    Install it with:  pip install truststore
+  If `truststore` isn't installed, this script silently falls back to
+  Python's default TLS verification — still safe, just using certifi's CA
+  bundle instead of the OS trust store.
+
 Exit code 0 if all checks PASS; 1 if any FAIL.
 """
 
@@ -17,6 +27,21 @@ import sys
 import urllib.error
 import urllib.request
 from typing import Any
+
+try:
+    import truststore
+
+    truststore.inject_into_ssl()
+except ImportError:
+    pass  # fall back to Python's default (certifi) TLS verification
+
+# Some Windows consoles default stdout to a legacy codepage (e.g. cp1252)
+# that can't encode the arrows used in PASS/FAIL messages below; force
+# UTF-8 so the script never crashes mid-run over a cosmetic character.
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
 
 
 def _req(
@@ -41,7 +66,11 @@ def _req(
         raw = exc.read().decode("utf-8", errors="replace")
         return int(exc.code), raw
     except Exception as exc:
-        return 0, f"{type(exc).__name__}"
+        # Connection-level failure (DNS, TLS, timeout, refused, etc). Report
+        # only the exception class + message — never the request headers or
+        # any token, which this function never includes in `exc` anyway
+        # since urllib exceptions don't echo request headers.
+        return 0, f"{type(exc).__name__}: {exc}"
 
 
 def _pass(name: str) -> None:
@@ -51,6 +80,15 @@ def _pass(name: str) -> None:
 def _fail(name: str, detail: str = "") -> None:
     suffix = f" — {detail}" if detail else ""
     print(f"FAIL  {name}{suffix}")
+
+
+def _status_detail(code: int, body: str) -> str:
+    """Failure detail string: on a connection error (code 0) this surfaces
+    the exception class + message captured by `_req` (no headers/tokens);
+    otherwise just the HTTP status code."""
+    if code == 0:
+        return body
+    return f"status={code}"
 
 
 def main() -> int:
@@ -66,31 +104,31 @@ def main() -> int:
     if code == 200 and "ok" in body.lower():
         _pass("GET /health")
     else:
-        _fail("GET /health", f"status={code}")
+        _fail("GET /health", _status_detail(code, body))
         failed += 1
 
     code, body = _req("GET", f"{base}/")
     if code == 200:
         _pass("GET /")
     else:
-        _fail("GET /", f"status={code}")
+        _fail("GET /", _status_detail(code, body))
         failed += 1
 
     code, body = _req("GET", f"{base}/delete-account")
     if code == 200 and ("html" in body.lower() or "<" in body):
         _pass("GET /delete-account (HTML)")
     else:
-        _fail("GET /delete-account", f"status={code}")
+        _fail("GET /delete-account", _status_detail(code, body))
         failed += 1
 
-    code, _ = _req("GET", f"{base}/api/v1/chat/status")
+    code, body = _req("GET", f"{base}/api/v1/chat/status")
     if code in {401, 403}:
         _pass("GET /api/v1/chat/status without token → 401/403")
     else:
-        _fail("GET /api/v1/chat/status without token", f"status={code}")
+        _fail("GET /api/v1/chat/status without token", _status_detail(code, body))
         failed += 1
 
-    code, _ = _req(
+    code, body = _req(
         "POST",
         f"{base}/api/v1/chat/messages",
         body={"message": "hi", "language": "ar", "source": "home"},
@@ -98,10 +136,12 @@ def main() -> int:
     if code in {401, 403}:
         _pass("POST /api/v1/chat/messages without token → 401/403")
     else:
-        _fail("POST /api/v1/chat/messages without token", f"status={code}")
+        _fail(
+            "POST /api/v1/chat/messages without token", _status_detail(code, body)
+        )
         failed += 1
 
-    code, _ = _req(
+    code, body = _req(
         "DELETE",
         f"{base}/api/v1/account",
         body={"password": "x", "confirm": True},
@@ -109,7 +149,38 @@ def main() -> int:
     if code in {401, 403}:
         _pass("DELETE /api/v1/account without token → 401/403")
     else:
-        _fail("DELETE /api/v1/account without token", f"status={code}")
+        _fail("DELETE /api/v1/account without token", _status_detail(code, body))
+        failed += 1
+
+    # Points / rewards endpoints must also 401/403 without a token — these
+    # are new in the points-ledger launch and are easy to forget to guard.
+    code, body = _req("GET", f"{base}/api/v1/points/balance")
+    if code in {401, 403}:
+        _pass("GET /api/v1/points/balance without token → 401/403")
+    else:
+        _fail(
+            "GET /api/v1/points/balance without token", _status_detail(code, body)
+        )
+        failed += 1
+
+    code, body = _req("GET", f"{base}/api/v1/rewards")
+    if code in {401, 403}:
+        _pass("GET /api/v1/rewards without token → 401/403")
+    else:
+        _fail("GET /api/v1/rewards without token", _status_detail(code, body))
+        failed += 1
+
+    code, body = _req(
+        "POST",
+        f"{base}/api/v1/points/events",
+        body={"event_type": "app_open"},
+    )
+    if code in {401, 403}:
+        _pass("POST /api/v1/points/events without token → 401/403")
+    else:
+        _fail(
+            "POST /api/v1/points/events without token", _status_detail(code, body)
+        )
         failed += 1
 
     # Privacy page — optional (PASS if present, SKIP if missing).
@@ -144,7 +215,7 @@ def main() -> int:
         if code == 200 and token:
             _pass("POST /login")
         else:
-            _fail("POST /login", f"status={code}")
+            _fail("POST /login", _status_detail(code, body))
             failed += 1
             token = ""
 
@@ -165,16 +236,16 @@ def main() -> int:
                     _fail("GET /api/v1/chat/status", "missing quota fields")
                     failed += 1
             else:
-                _fail("GET /api/v1/chat/status", f"status={code}")
+                _fail("GET /api/v1/chat/status", _status_detail(code, body))
                 failed += 1
 
-            code, _ = _req(
+            code, body = _req(
                 "GET", f"{base}/api/v1/chat/history", headers=auth
             )
             if code == 200:
                 _pass("GET /api/v1/chat/history")
             else:
-                _fail("GET /api/v1/chat/history", f"status={code}")
+                _fail("GET /api/v1/chat/history", _status_detail(code, body))
                 failed += 1
 
     print("-" * 40)
