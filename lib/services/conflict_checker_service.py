@@ -1,4 +1,4 @@
-"""Rule-based skincare ingredient usage guidance (VIP feature).
+"""Rule-based skincare ingredient usage tips (tiered VIP / basic).
 
 Framed as when/how to use actives together — not alarming "conflict" alerts.
 Every rule carries reviewed_by_expert=False until a pharmacist/dermatologist
@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 Guidance = Literal["separate_am_pm", "alternate_nights", "avoid_same_session"]
 Severity = Literal["medium", "info"]
+SlotLabel = Literal["am", "pm", "both", "unknown"]
 
 FOOTER_AR = "دي نصيحة عامة، ومش بديل لرأي دكتور الجلدية."
 FOOTER_EN = "This is general guidance, not a substitute for a dermatologist's advice."
@@ -35,14 +36,16 @@ class ConflictRule:
     pm_family: str | None = None
     reviewed_by_expert: bool = False
 
+    @property
+    def rule_id(self) -> str:
+        return f"{self.family_a}__{self.family_b}"
+
 
 FAMILIES: tuple[IngredientFamily, ...] = (
     IngredientFamily(
         key="retinoids",
         label_ar="الريتينول/الريتينويدات",
         label_en="Retinol / Retinoids",
-        # Single family covering retinol, tretinoin, adapalene, etc. —
-        # guidance stays generic (no product-specific claims).
         aliases=(
             "retinol",
             "retinal",
@@ -81,13 +84,13 @@ FAMILIES: tuple[IngredientFamily, ...] = (
         key="aha",
         label_ar="أحماض AHA",
         label_en="AHA acids",
+        # citric acid intentionally omitted (usually a pH adjuster, not an AHA peel).
         aliases=(
             "glycolic acid",
             "lactic acid",
             "mandelic acid",
             "tartaric acid",
             "malic acid",
-            "citric acid",
             "aha",
             "alpha hydroxy",
             "alpha-hydroxy",
@@ -230,6 +233,21 @@ def _pair_key(a: str, b: str) -> tuple[str, str]:
     return (a, b) if a <= b else (b, a)
 
 
+def _slot_for(name: str, routine_slots: dict[str, str] | None) -> SlotLabel:
+    if not routine_slots:
+        return "unknown"
+    raw = (routine_slots.get(name) or "").strip().lower()
+    if raw in {"am", "morning"}:
+        return "am"
+    if raw in {"pm", "evening", "night"}:
+        return "pm"
+    if raw == "both":
+        return "both"
+    if raw:
+        return "unknown"
+    return "unknown"
+
+
 def _guidance_message(
     *,
     guidance: Guidance,
@@ -243,34 +261,93 @@ def _guidance_message(
     if arabic:
         if guidance == "separate_am_pm":
             return (
-                f"{a} و{b} ممكن يتستخدموا في نفس الروتين، بس الأحسن في أوقات "
-                f"مختلفة: {am_item} الصبح و{pm_item} بالليل."
+                f"نصيحة استخدام: {a} و{b} ممكن يتستخدموا في نفس الروتين، "
+                f"والأحسن في أوقات مختلفة — {am_item} الصبح و{pm_item} بالليل."
             )
         if guidance == "alternate_nights":
             return (
-                f"{a} و{b} قويين على البشرة لو اتحطوا مع بعض. "
+                f"نصيحة استخدام: لو {a} و{b} مع بعض كل يوم، البشرة ممكن تتضايق. "
                 f"جرّبي ليلة {a} وليلة {b}، وراقبي بشرتك."
             )
-        # avoid_same_session
         return (
-            f"{a} و{b} الاتنين مقشّرات. الأحسن ما يتحطوش في نفس الجلسة، "
-            f"خليهم في أيام مختلفة."
+            f"نصيحة استخدام: {a} و{b} الاتنين مقشّرات. الأحسن ما يتحطوش "
+            f"في نفس الجلسة — خليهم في أيام مختلفة."
         )
-    # English fallback (UI is primarily AR).
     if guidance == "separate_am_pm":
         return (
-            f"{a} and {b} can share a routine, but better at different times: "
-            f"{am_item} in the morning and {pm_item} at night."
+            f"Usage tip: {a} and {b} can share a routine, but work better at "
+            f"different times — {am_item} in the morning and {pm_item} at night."
         )
     if guidance == "alternate_nights":
         return (
-            f"{a} and {b} are strong together. Try {a} one night and {b} "
-            f"the next, and watch your skin."
+            f"Usage tip: using {a} and {b} together every day may be a lot. "
+            f"Try {a} one night and {b} the next, and watch your skin."
         )
     return (
-        f"{a} and {b} are both exfoliants. Better not in the same session — "
-        f"use them on different days."
+        f"Usage tip: {a} and {b} are both exfoliants. Better not in the same "
+        f"session — use them on different days."
     )
+
+
+def _already_separated_positive(
+    *,
+    am_item: str,
+    pm_item: str,
+    arabic: bool,
+) -> str:
+    if arabic:
+        return (
+            f"تمام — روتينك بالفعل بيفصل {am_item} الصبح و{pm_item} بالليل. "
+            f"دي نصيحة استخدام كويسة."
+        )
+    return (
+        f"Nice — your routine already keeps {am_item} for morning and "
+        f"{pm_item} for night. That’s a solid usage tip."
+    )
+
+
+def basic_message_for_pair(
+    product_a: str, product_b: str, *, arabic: bool
+) -> str:
+    if arabic:
+        return f"ممكن يحصل تعارض بين {product_a} و{product_b}"
+    return f"There may be an interaction between {product_a} and {product_b}"
+
+
+def to_basic_conflicts(
+    full: list[dict[str, Any]],
+    *,
+    language: str = "ar",
+) -> list[dict[str, Any]]:
+    """Derive Free/Standard payload from stored/full VIP rows."""
+    arabic = (language or "ar").lower().startswith("ar")
+    footer = FOOTER_AR if arabic else FOOTER_EN
+    out: list[dict[str, Any]] = []
+    for item in full:
+        if item.get("already_separated"):
+            continue
+        product_a = str(item.get("product_a") or "")
+        product_b = str(item.get("product_b") or product_a)
+        rule_id = str(item.get("rule_id") or "")
+        if not rule_id:
+            fa = str(item.get("family_a_key") or "")
+            fb = str(item.get("family_b_key") or "")
+            rule_id = f"{fa}__{fb}" if fa and fb else "unknown"
+        out.append(
+            {
+                "rule_id": rule_id,
+                "severity": str(item.get("severity") or "medium"),
+                "product_a": product_a,
+                "product_b": product_b,
+                "slot_a": str(item.get("slot_a") or "unknown"),
+                "slot_b": str(item.get("slot_b") or "unknown"),
+                "basic_message": basic_message_for_pair(
+                    product_a, product_b, arabic=arabic
+                ),
+                "footer": footer,
+            }
+        )
+    return out
 
 
 class ConflictCheckerService:
@@ -285,11 +362,10 @@ class ConflictCheckerService:
     ) -> list[dict[str, Any]]:
         """
         products: [{ "name": str, "ingredients_text": str }]
-        routine_slots: optional map of product name → "am"|"pm"|"day_N".
-            When both products of a pair are already separated by slot,
-            the warning is omitted. Current app routines store free-text
-            morning/night steps without per-product slots — callers typically
-            leave this None (see B4 report).
+        routine_slots: optional map of product name → "am"|"pm"|"both".
+            For separate_am_pm pairs already on different AM/PM slots, emit a
+            positive already_separated tip instead of omitting. Other guidance
+            types still skip when separated.
         """
         arabic = (language or "ar").lower().startswith("ar")
         prepared: list[tuple[str, set[str]]] = []
@@ -299,12 +375,14 @@ class ConflictCheckerService:
             prepared.append((name, families))
 
         conflicts: list[dict[str, Any]] = []
+        # Dedupe by (self|pair identity, rule_id) so dual-family membership
+        # (e.g. salicylic → bha + salicylic_acid) never doubles a tip.
         seen: set[tuple[Any, ...]] = set()
 
         for name, families in prepared:
             for rule in CONFLICT_RULES:
                 if rule.family_a in families and rule.family_b in families:
-                    dedupe = ("self", name, rule.family_a, rule.family_b)
+                    dedupe = ("self", name, rule.rule_id)
                     if dedupe in seen:
                         continue
                     seen.add(dedupe)
@@ -317,6 +395,8 @@ class ConflictCheckerService:
                             same_product=True,
                             family_on_a=rule.family_a,
                             family_on_b=rule.family_b,
+                            routine_slots=routine_slots,
+                            already_separated=False,
                         )
                     )
 
@@ -333,14 +413,18 @@ class ConflictCheckerService:
                     )
                     if not (a_has_first or b_has_first):
                         continue
-                    if routine_slots and _already_separated(
-                        name_a, name_b, routine_slots
-                    ):
+
+                    separated = bool(
+                        routine_slots
+                        and _already_separated(name_a, name_b, routine_slots)
+                    )
+                    if separated and rule.guidance != "separate_am_pm":
                         continue
+
                     dedupe = (
                         "pair",
                         _pair_key(name_a, name_b),
-                        _pair_key(rule.family_a, rule.family_b),
+                        rule.rule_id,
                     )
                     if dedupe in seen:
                         continue
@@ -360,12 +444,18 @@ class ConflictCheckerService:
                             same_product=False,
                             family_on_a=family_on_a,
                             family_on_b=family_on_b,
+                            routine_slots=routine_slots,
+                            already_separated=separated
+                            and rule.guidance == "separate_am_pm",
                         )
                     )
 
         severity_rank = {"medium": 0, "info": 1}
         conflicts.sort(
-            key=lambda c: severity_rank.get(c.get("severity", "medium"), 9)
+            key=lambda c: (
+                0 if c.get("already_separated") else 1,
+                severity_rank.get(c.get("severity", "medium"), 9),
+            )
         )
         return conflicts
 
@@ -379,11 +469,12 @@ class ConflictCheckerService:
         same_product: bool,
         family_on_a: str,
         family_on_b: str,
+        routine_slots: dict[str, str] | None,
+        already_separated: bool,
     ) -> dict[str, Any]:
         family_a_label = _family_label(rule.family_a, "ar" if arabic else "en")
         family_b_label = _family_label(rule.family_b, "ar" if arabic else "en")
 
-        # Resolve which product name is AM vs PM when guidance needs it.
         am_item = product_a
         pm_item = product_b
         if rule.guidance == "separate_am_pm" and rule.am_family and rule.pm_family:
@@ -398,22 +489,33 @@ class ConflictCheckerService:
 
         display_a = product_a
         display_b = product_a if same_product else product_b
-        message = _guidance_message(
-            guidance=rule.guidance,
-            product_a=display_a,
-            product_b=display_b,
-            am_item=am_item if not same_product else _family_label(
-                rule.am_family or rule.family_a, "ar" if arabic else "en"
-            ),
-            pm_item=pm_item if not same_product else _family_label(
-                rule.pm_family or rule.family_b, "ar" if arabic else "en"
-            ),
-            arabic=arabic,
-        )
+        if already_separated:
+            message = _already_separated_positive(
+                am_item=am_item if not same_product else _family_label(
+                    rule.am_family or rule.family_a, "ar" if arabic else "en"
+                ),
+                pm_item=pm_item if not same_product else _family_label(
+                    rule.pm_family or rule.family_b, "ar" if arabic else "en"
+                ),
+                arabic=arabic,
+            )
+        else:
+            message = _guidance_message(
+                guidance=rule.guidance,
+                product_a=display_a,
+                product_b=display_b,
+                am_item=am_item if not same_product else _family_label(
+                    rule.am_family or rule.family_a, "ar" if arabic else "en"
+                ),
+                pm_item=pm_item if not same_product else _family_label(
+                    rule.pm_family or rule.family_b, "ar" if arabic else "en"
+                ),
+                arabic=arabic,
+            )
         footer = FOOTER_AR if arabic else FOOTER_EN
-        reason = message  # keep reason aligned with guidance text for UI
 
         return {
+            "rule_id": rule.rule_id,
             "severity": rule.severity,
             "guidance": rule.guidance,
             "product_a": product_a,
@@ -425,10 +527,15 @@ class ConflictCheckerService:
             "family_b_key": rule.family_b,
             "am_item": am_item,
             "pm_item": pm_item,
-            "reason": reason,
+            "slot_a": _slot_for(product_a, routine_slots),
+            "slot_b": _slot_for(
+                product_a if same_product else product_b, routine_slots
+            ),
+            "reason": message,
             "message": message,
             "footer": footer,
             "same_product": same_product,
+            "already_separated": already_separated,
             "reviewed_by_expert": bool(rule.reviewed_by_expert),
         }
 
@@ -445,8 +552,15 @@ def _already_separated(
         return False
     if slot_a == slot_b:
         return False
-    # am vs pm, or different day keys
-    return True
+    # Normalize morning/evening aliases
+    def norm(s: str) -> str:
+        if s in {"am", "morning"}:
+            return "am"
+        if s in {"pm", "evening", "night"}:
+            return "pm"
+        return s
+
+    return norm(slot_a) != norm(slot_b)
 
 
 conflict_checker_service = ConflictCheckerService()
