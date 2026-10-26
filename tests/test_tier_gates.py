@@ -114,9 +114,14 @@ def test_free_routine_from_products_locked(client, session):
     assert _locked(_from_products(client, token))
 
 
-def test_free_conflicts_locked(client, session):
+def test_free_conflicts_allowed_basic(client, session):
     token = _user(client, session, "tier.free.conflicts@example.com", "free")
-    assert _locked(_conflicts(client, token))
+    response = _conflicts(client, token)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["is_vip"] is False
+    assert body["conflicts"] == []
+    assert body.get("conflicts_basic") is not None
 
 
 def test_free_treatment_locked(client, session):
@@ -146,9 +151,13 @@ def test_standard_routine_from_products_allowed(client, session):
     assert len(response.json()["morning_steps"]) >= 1
 
 
-def test_standard_conflicts_locked(client, session):
+def test_standard_conflicts_allowed_basic(client, session):
     token = _user(client, session, "tier.std.conflicts@example.com", "standard")
-    assert _locked(_conflicts(client, token))
+    response = _conflicts(client, token)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["is_vip"] is False
+    assert body["conflicts"] == []
 
 
 def test_standard_treatment_locked(client, session):
@@ -179,7 +188,10 @@ def test_vip_conflicts_allowed(client, session):
     token = _user(client, session, "tier.vip.conflicts@example.com", "vip")
     response = _conflicts(client, token)
     assert response.status_code == 200, response.text
-    assert response.json()["is_vip"] is True
+    body = response.json()
+    assert body["is_vip"] is True
+    # Conftest stubs check_products → []; shape still VIP (full list field).
+    assert "conflicts" in body
 
 
 def test_vip_treatment_allowed(client, session):
