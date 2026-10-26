@@ -62,14 +62,13 @@ FEATURE_POLICIES: dict[str, dict[str, dict[str, Any]]] = {
         "standard": {"forbidden": True, "required_tier": "vip"},
         "vip": {},
     },
-    # NOTE: ingredient_conflict's real limit is enforced at its dedicated
-    # endpoint via require_tier(daily_limit=..., consume=True) below —
-    # this entry only drives the forbidden/tier check used elsewhere
-    # (can_access_feature), so no numeric limit is duplicated here.
+    # Dedicated POST /api/v1/conflicts/check consumes these daily caps.
+    # Scan/routine still compute tips for every tier; VIP gets full cards,
+    # Free/Standard get ingredient_conflicts_basic only (empty full list).
     "ingredient_conflict": {
-        "free": {"forbidden": True, "required_tier": "vip"},
-        "standard": {"forbidden": True, "required_tier": "vip"},
-        "vip": {},
+        "free": {"daily_limit": 30},
+        "standard": {"daily_limit": 30},
+        "vip": {"daily_limit": 100},
     },
     # smart_alternatives has no dedicated consume/limit call site (it's a
     # soft toggle inside the product-scan response) — it's already bounded
