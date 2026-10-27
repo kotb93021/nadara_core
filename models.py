@@ -19,6 +19,8 @@ class User(SQLModel, table=True):
     # Values: device_region | weather_location | user_set
     country_source: Optional[str] = Field(default=None)
     country_updated_at: Optional[datetime] = Field(default=None)
+    # App UI / email / AI preference. Only 'ar' | 'en' (normalized).
+    language: str = Field(default="ar")
     is_premium: bool = Field(default=False)
     subscription_tier: str = Field(default="free")  # free | standard | vip (legacy: luxury)
     subscription_expires_at: Optional[datetime] = Field(default=None)

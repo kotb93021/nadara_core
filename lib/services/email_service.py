@@ -291,9 +291,24 @@ def _button(href: str, label: str) -> str:
     """
 
 
-def _wrap_email(*, title: str, body_html: str) -> str:
+def _email_lang(language: str | None) -> str:
+    """ar | en — same normalizer as AI (unsupported → ar)."""
+    from lib.services.user_language import normalize_user_language
+
+    return normalize_user_language(language)
+
+
+def _wrap_email(*, title: str, body_html: str, language: str = "ar") -> str:
+    lang = _email_lang(language)
+    html_lang = "en" if lang == "en" else "ar"
+    direction = "ltr" if lang == "en" else "rtl"
+    footer = (
+        "With love, the Ciloria team 🌿"
+        if lang == "en"
+        else "مع حب، فريق Ciloria 🌿"
+    )
     return f"""<!DOCTYPE html>
-<html lang="ar" dir="rtl">
+<html lang="{html_lang}" dir="{direction}">
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
@@ -321,7 +336,7 @@ def _wrap_email(*, title: str, body_html: str) -> str:
           </tr>
           <tr>
             <td style="padding:0 28px 28px 28px;text-align:center;color:{_MUTED};font-size:12px;">
-              مع حب، فريق Ciloria 🌿
+              {footer}
             </td>
           </tr>
         </table>
@@ -332,14 +347,49 @@ def _wrap_email(*, title: str, body_html: str) -> str:
 </html>"""
 
 
-def build_verification_email_html(*, first_name: str, token: str) -> str:
-    name = (first_name or "").strip() or "حبيبتي"
+def verification_email_subject(language: str | None = None) -> str:
+    if _email_lang(language) == "en":
+        return "Welcome to Ciloria — confirm your email 🌸"
+    return "أهلاً بيكِ في Ciloria — أكّدي إيميلكِ 🌸"
+
+
+def reset_password_email_subject(language: str | None = None) -> str:
+    if _email_lang(language) == "en":
+        return "Reset your password — Ciloria"
+    return "إعادة تعيين كلمة السر — Ciloria"
+
+
+def build_verification_email_html(
+    *, first_name: str, token: str, language: str | None = None
+) -> str:
+    lang = _email_lang(language)
     link = verify_email_url(token)
+    if lang == "en":
+        name = (first_name or "").strip() or "there"
+        body = f"""
+      <h1 style="margin:0 0 12px 0;font-size:24px;color:{_SAGE};font-weight:700;">
+        Welcome to Ciloria 🌸
+      </h1>
+      <p style="margin:0 0 18px 0;">Hi {html.escape(name)}, we’re glad you’re here.</p>
+      <p style="margin:0 0 24px 0;">
+        Confirm your email so we can continue your skincare journey safely.
+      </p>
+      {_button(link, "Confirm my email")}
+      <p style="margin:24px 0 0 0;font-size:13px;color:{_MUTED};">
+        This link is valid for 24 hours. If the button doesn’t work, copy this link:<br/>
+        <span style="word-break:break-all;color:{_CORAL};">{link}</span>
+      </p>
+    """
+        return _wrap_email(
+            title="Confirm email | Ciloria", body_html=body, language=lang
+        )
+
+    name = (first_name or "").strip() or "حبيبتي"
     body = f"""
       <h1 style="margin:0 0 12px 0;font-size:24px;color:{_SAGE};font-weight:700;">
         أهلاً بيكِ في Ciloria 🌸
       </h1>
-      <p style="margin:0 0 18px 0;">يا {name}، سعيدين بوجودكِ معنا.</p>
+      <p style="margin:0 0 18px 0;">يا {html.escape(name)}، سعيدين بوجودكِ معنا.</p>
       <p style="margin:0 0 24px 0;">
         أكّدي إيميلكِ عشان نكمّل رحلة العناية ببشرتكِ بكل أمان.
       </p>
@@ -349,25 +399,48 @@ def build_verification_email_html(*, first_name: str, token: str) -> str:
         <span style="word-break:break-all;color:{_CORAL};">{link}</span>
       </p>
     """
-    return _wrap_email(title="تأكيد الإيميل | Ciloria", body_html=body)
+    return _wrap_email(
+        title="تأكيد الإيميل | Ciloria", body_html=body, language=lang
+    )
 
 
-def build_reset_password_email_html(*, first_name: str, token: str) -> str:
-    name = (first_name or "").strip() or "حبيبتي"
+def build_reset_password_email_html(
+    *, first_name: str, token: str, language: str | None = None
+) -> str:
+    lang = _email_lang(language)
     link = reset_password_fallback_url(token)
+    if lang == "en":
+        name = (first_name or "").strip() or "there"
+        body = f"""
+      <h1 style="margin:0 0 12px 0;font-size:24px;color:{_SAGE};font-weight:700;">
+        Password reset request
+      </h1>
+      <p style="margin:0 0 18px 0;">Hi {html.escape(name)}, we received a request to reset your password.</p>
+      <p style="margin:0 0 24px 0;">Tap the button below to choose a new password (link valid for one hour).</p>
+      {_button(link, "Reset password")}
+      <p style="margin:24px 0 0 0;font-size:13px;color:{_MUTED};">
+        If you didn’t ask for this, you can ignore this email — your account is unchanged.
+      </p>
+    """
+        return _wrap_email(
+            title="Reset password | Ciloria", body_html=body, language=lang
+        )
+
+    name = (first_name or "").strip() or "حبيبتي"
     body = f"""
       <h1 style="margin:0 0 12px 0;font-size:24px;color:{_SAGE};font-weight:700;">
         طلبتِ تغيير كلمة السر
       </h1>
-      <p style="margin:0 0 18px 0;">يا {name}، استلمنا طلب إعادة تعيين كلمة السر لحسابكِ.</p>
+      <p style="margin:0 0 18px 0;">يا {html.escape(name)}، استلمنا طلب إعادة تعيين كلمة السر لحسابكِ.</p>
       <p style="margin:0 0 24px 0;">اضغطي الزرار تحت لاختيار كلمة سر جديدة (الرابط صالح لمدة ساعة).</p>
       {_button(link, "إعادة تعيين كلمة السر")}
       <p style="margin:24px 0 0 0;font-size:13px;color:{_MUTED};">
         لو مطلبتيش الطلب ده، تقدري تتجاهلي الإيميل بأمان — حسابكِ زي ما هو.
       </p>
     """
-    return _wrap_email(title="إعادة تعيين كلمة السر | Ciloria", body_html=body)
-
+    return _wrap_email(
+        title="إعادة تعيين كلمة السر | Ciloria", body_html=body, language=lang
+    )
 
 async def send_email(
     *,
@@ -478,23 +551,39 @@ async def send_support_request_email(
     )
 
 
-async def send_verification_email(*, to_email: str, full_name: str, token: str) -> bool:
+async def send_verification_email(
+    *,
+    to_email: str,
+    full_name: str,
+    token: str,
+    language: str | None = None,
+) -> bool:
     first = (full_name or "").strip().split()[:1]
     first_name = first[0] if first else ""
-    html = build_verification_email_html(first_name=first_name, token=token)
+    html = build_verification_email_html(
+        first_name=first_name, token=token, language=language
+    )
     return await send_email(
         to_email=to_email,
-        subject="أهلاً بيكِ في Ciloria — أكّدي إيميلكِ 🌸",
+        subject=verification_email_subject(language),
         html_content=html,
     )
 
 
-async def send_reset_password_email(*, to_email: str, full_name: str, token: str) -> bool:
+async def send_reset_password_email(
+    *,
+    to_email: str,
+    full_name: str,
+    token: str,
+    language: str | None = None,
+) -> bool:
     first = (full_name or "").strip().split()[:1]
     first_name = first[0] if first else ""
-    html = build_reset_password_email_html(first_name=first_name, token=token)
+    html = build_reset_password_email_html(
+        first_name=first_name, token=token, language=language
+    )
     return await send_email(
         to_email=to_email,
-        subject="إعادة تعيين كلمة السر — Ciloria",
+        subject=reset_password_email_subject(language),
         html_content=html,
     )

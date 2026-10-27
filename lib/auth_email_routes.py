@@ -37,10 +37,12 @@ class MessageResponse(BaseModel):
 
 class ResendVerificationRequest(BaseModel):
     email: EmailStr
+    language: str | None = None
 
 
 class ForgotPasswordRequest(BaseModel):
     email: EmailStr
+    language: str | None = None
 
 
 class ResetPasswordRequest(BaseModel):
@@ -81,7 +83,21 @@ def _issue_verification_token(user: User) -> str:
     return token
 
 
-async def issue_and_send_verification(user: User, session: Session) -> None:
+def _email_language_for_user(
+    request_language: str | None, user: User | None
+) -> str:
+    """Prefer request language, else stored user.language, else ar."""
+    from lib.services.user_language import resolve_request_language
+
+    return resolve_request_language(request_language, user)
+
+
+async def issue_and_send_verification(
+    user: User,
+    session: Session,
+    *,
+    language: str | None = None,
+) -> None:
     token = _issue_verification_token(user)
     session.add(user)
     session.commit()
@@ -89,6 +105,7 @@ async def issue_and_send_verification(user: User, session: Session) -> None:
         to_email=user.email,
         full_name=user.full_name or "",
         token=token,
+        language=_email_language_for_user(language, user),
     )
 
 
@@ -171,7 +188,17 @@ async def resend_verification(
             detail="استني دقيقتين قبل ما تطلبي إيميل تحقق تاني.",
         )
 
-    await issue_and_send_verification(user, session)
+    # Persist request language when provided (unsupported → ar).
+    if payload.language is not None and str(payload.language).strip():
+        from lib.services.user_language import apply_user_language
+
+        apply_user_language(user, payload.language)
+        session.add(user)
+        session.commit()
+
+    await issue_and_send_verification(
+        user, session, language=payload.language
+    )
     return generic
 
 
@@ -196,6 +223,11 @@ async def forgot_password(
         # Soft rate-limit without revealing account existence.
         return generic
 
+    if payload.language is not None and str(payload.language).strip():
+        from lib.services.user_language import apply_user_language
+
+        apply_user_language(user, payload.language)
+
     token = generate_secure_token()
     user.reset_password_token = token
     user.reset_password_token_expiry = reset_expiry(1)
@@ -206,6 +238,7 @@ async def forgot_password(
         to_email=user.email,
         full_name=user.full_name or "",
         token=token,
+        language=_email_language_for_user(payload.language, user),
     )
     return generic
 

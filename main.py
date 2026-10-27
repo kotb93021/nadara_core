@@ -107,6 +107,11 @@ from lib.services.latest_routine import (
     KIND_OWNED_PRODUCTS,
     upsert_latest_routine,
 )
+from lib.services.user_language import (
+    apply_user_language,
+    normalize_user_language,
+    resolve_request_language,
+)
 from lib.services.points_routes import router as points_router
 from lib.services.points_service import (
     on_profile_complete,
@@ -221,6 +226,7 @@ class RegisterRequest(BaseModel):
     birth_date: date | None = None
     city: str = ""
     country: str = "EG"
+    language: str | None = None
     skin_type: str | None = None
     sensitivity_level: str | None = None
 
@@ -233,6 +239,7 @@ class RegisterResponse(BaseModel):
     birth_date: date
     city: str
     country: str = "EG"
+    language: str = "ar"
     skin_type: str | None = None
     sensitivity_level: str | None = None
     email_verified: bool = False
@@ -261,6 +268,7 @@ async def _register_user(
         resolved_country = "EG"
         country_source = None
 
+    resolved_language = normalize_user_language(payload.language or "ar")
     user = User(
         full_name=payload.full_name,
         email=payload.email,
@@ -273,6 +281,7 @@ async def _register_user(
             if country_source
             else None
         ),
+        language=resolved_language,
         birth_date=resolved_birth_date,
         email_verified=False,
     )
@@ -294,7 +303,9 @@ async def _register_user(
         session.refresh(skin_profile)
 
     try:
-        await issue_and_send_verification(user, session)
+        await issue_and_send_verification(
+            user, session, language=resolved_language
+        )
         session.refresh(user)
     except Exception:
         logger.exception("Failed to send verification email to %s", user.email)
@@ -306,6 +317,7 @@ async def _register_user(
         birth_date=user.birth_date,
         city=user.city,
         country=getattr(user, "country", None) or resolved_country,
+        language=getattr(user, "language", None) or resolved_language,
         skin_type=skin_profile.skin_type if skin_profile else None,
         sensitivity_level=skin_profile.sensitivity_level if skin_profile else None,
         email_verified=bool(user.email_verified),
@@ -377,6 +389,32 @@ def _valid_iso_country(code: str) -> bool:
     return len(code) == 2 and code.isalpha() and code.isupper()
 
 
+class LanguageUpdateRequest(BaseModel):
+    language: str
+
+
+class LanguageUpdateResponse(BaseModel):
+    language: str
+
+
+@app.put("/api/v1/me/language", response_model=LanguageUpdateResponse)
+@app.patch("/api/v1/me/language", response_model=LanguageUpdateResponse)
+def update_my_language(
+    payload: LanguageUpdateRequest,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    """Persist app language preference (ar|en; unsupported → ar)."""
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+    normalized = apply_user_language(user, payload.language)
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+    return LanguageUpdateResponse(language=normalized)
+
+
 @app.put("/api/v1/me/country", response_model=CountryUpdateResponse)
 @app.patch("/api/v1/me/country", response_model=CountryUpdateResponse)
 def update_my_country(
@@ -444,6 +482,7 @@ class ProfileCreate(BaseModel):
     sensitivity_level: str
     age_range: str = ""
     birth_date: date | None = None
+    language: str | None = None
     # Same bounds as mobile onboarding (cycle 20–45, period 2–10).
     cycle_length: int = Field(
         default=28,
@@ -530,7 +569,9 @@ def save_profile(
             )
         user.birth_date = payload.birth_date
         resolved_age_range = _age_range_from_birth_date(payload.birth_date)
-        session.add(user)
+    if payload.language is not None and str(payload.language).strip():
+        apply_user_language(user, payload.language)
+    session.add(user)
 
     skin_profile = session.exec(
         select(SkinProfile).where(SkinProfile.user_id == user_id)
@@ -1171,7 +1212,7 @@ async def analyze_scan(
     session: Session = Depends(get_session),
     image: UploadFile | None = File(None),
     ingredients_text: str | None = Form(default=None),
-    language: str = Form(default="ar"),
+    language: str | None = Form(default=None),
 ):
     user = session.get(User, user_id)
     if user is None:
@@ -1253,7 +1294,7 @@ async def analyze_scan(
 
     skin_type = skin_profile.skin_type.strip().lower()
     sensitivity_level = (skin_profile.sensitivity_level or "").strip().lower()
-    response_language = _normalize_language(language)
+    response_language = resolve_request_language(language, user)
     user_country = getattr(user, "country", None) or "EG"
     # Keep Egyptian-dialect and MSA/English results in separate cache buckets so a
     # scan cached for one dialect never leaks into another user's different voice.
@@ -1519,7 +1560,9 @@ class TodayInsightResponse(BaseModel):
 def get_today_insight(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
-    language: str = Query(default="ar", description="لغة تطبيق المستخدمة الحالية"),
+    language: str | None = Query(
+        default=None, description="لغة تطبيق المستخدمة الحالية (ar|en)"
+    ),
     temperature: Optional[float] = Query(default=None, description="درجة الحرارة بالمئوية"),
     humidity: Optional[float] = Query(default=None, description="نسبة الرطوبة"),
     uv_index: Optional[float] = Query(default=None, description="مؤشر الأشعة فوق البنفسجية"),
@@ -1542,7 +1585,7 @@ def get_today_insight(
     ).first()
 
     current_phase = latest_cycle.current_phase if latest_cycle else "normal"
-    response_language = _normalize_language(language)
+    response_language = resolve_request_language(language, user)
     condition = (weather_condition or "").strip() or None
 
     try:
@@ -1569,7 +1612,7 @@ def get_today_insight(
 
 class RoutineGenerateRequest(BaseModel):
     skin_concern: str
-    language: str = "ar"
+    language: str | None = None
     # When True, regenerate without burning (or rejecting on) the daily
     # quota — used by the mobile app after an Arabic↔English language
     # switch so free users aren't blocked mid-UX by FEATURE_LIMIT_REACHED.
@@ -1603,7 +1646,7 @@ def _routine_cycle_adjusted(phase: str) -> bool:
 
 class RoutineFromProductsRequest(BaseModel):
     products: list[str]
-    language: str = "ar"
+    language: str | None = None
     for_language_change: bool = False
 
 
@@ -1636,12 +1679,13 @@ def generate_routine_from_products(
         )
 
     cycle_phase = _user_cycle_phase(session, user_id)
+    response_language = resolve_request_language(payload.language, user)
 
     try:
         routine = generate_routine_from_owned_products(
             skin_profile.skin_type,
             cleaned,
-            payload.language,
+            response_language,
             country_code=getattr(user, "country", None) or "EG",
             user_name=first_name(user.full_name),
             current_phase=cycle_phase,
@@ -1669,16 +1713,15 @@ def generate_routine_from_products(
         routine_slots[name] = _infer_routine_slot(name, morning_steps, night_steps)
     raw = conflict_checker_service.check_products(
         products_payload,
-        language=payload.language,
+        language=response_language,
         routine_slots=routine_slots or None,
     )
     full_conflicts = [
         IngredientConflictWarning.model_validate(item) for item in raw
     ]
     vip_conflicts, basic_conflicts = _tier_conflict_payload(
-        user, full_conflicts, language=payload.language
+        user, full_conflicts, language=response_language
     )
-
     upsert_latest_routine(
         session,
         user_id=user_id,
@@ -1724,12 +1767,13 @@ def generate_routine(
 
     skin_profile = _require_skin_profile(session, user_id)
     cycle_phase = _user_cycle_phase(session, user_id)
+    response_language = resolve_request_language(payload.language, user)
 
     try:
         routine = generate_skin_routine(
             skin_profile.skin_type,
             payload.skin_concern,
-            payload.language,
+            response_language,
             country_code=getattr(user, "country", None) or "EG",
             user_name=first_name(user.full_name),
             current_phase=cycle_phase,
@@ -2005,7 +2049,7 @@ async def analyze_skin_type_endpoint(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
     image: UploadFile = File(...),
-    language: str = Form(default="ar"),
+    language: str | None = Form(default=None),
 ):
     """Classify skin type + sensitivity from a selfie (does not overwrite profile)."""
     user = session.get(User, user_id)
@@ -2028,7 +2072,7 @@ async def analyze_skin_type_endpoint(
             analyze_skin_type,
             image_bytes,
             mime_type,
-            language,
+            resolve_request_language(language, user),
         )
     except Exception as exc:
         raise _http_502(exc, context="skin-type analyze_skin_type") from exc
@@ -2177,7 +2221,7 @@ async def analyze_face_scan(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
     image: UploadFile = File(...),
-    language: str = Form(default="ar"),
+    language: str | None = Form(default=None),
 ):
     user = session.get(User, user_id)
     if user is None:
@@ -2200,7 +2244,7 @@ async def analyze_face_scan(
             image_bytes,
             mime_type,
             skin_profile.skin_type,
-            language,
+            resolve_request_language(language, user),
             getattr(user, "country", None) or "EG",
             first_name(user.full_name),
         )
@@ -2299,7 +2343,7 @@ class TreatmentCourseRecommendRequest(BaseModel):
     radiance_score: int
     summary: str = ""
     concerns: list[str] = []
-    language: str = "ar"
+    language: str | None = None
 
 
 class TreatmentCourseRecommendResponse(BaseModel):
@@ -2335,7 +2379,7 @@ async def treatment_course_recommend(
             radiance_score=payload.radiance_score,
             summary=payload.summary,
             concerns=payload.concerns,
-            language=payload.language,
+            language=resolve_request_language(payload.language, user),
             country_code=getattr(user, "country", None) or "EG",
             user_name=first_name(user.full_name),
         )
@@ -2378,7 +2422,7 @@ class ConflictProductInput(BaseModel):
 
 class ConflictCheckRequest(BaseModel):
     products: list[ConflictProductInput]
-    language: str = "ar"
+    language: str | None = None
     include_scan_history: bool = False
 
 
@@ -2448,14 +2492,15 @@ def check_ingredient_conflicts(
             detail="أضيفي منتجاً واحداً على الأقل لفحص التعارض.",
         )
 
+    response_language = resolve_request_language(payload.language, user)
     raw = conflict_checker_service.check_products(
         products,
-        language=payload.language,
+        language=response_language,
         routine_slots=routine_slots or None,
     )
     full = [IngredientConflictWarning.model_validate(item) for item in raw]
     vip_conflicts, basic_conflicts = _tier_conflict_payload(
-        user, full, language=payload.language
+        user, full, language=response_language
     )
     is_vip = effective_tier(user) == "vip"
     return ConflictCheckResponse(
@@ -2916,7 +2961,7 @@ class ChatStatusResponse(BaseModel):
 
 class ChatSendRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=CHAT_MAX_INPUT_CHARS)
-    language: str = "ar"
+    language: str | None = None
     source: str = "home"
     # Optional id that MUST belong to the auth user for face_scan/product_scan/
     # treatment. Free-form client_context is intentionally not accepted.
@@ -3142,7 +3187,7 @@ def chat_send(
                 session,
                 user,
                 message=message,
-                language=payload.language,
+                language=resolve_request_language(payload.language, user),
                 source=source,
                 context_id=payload.context_id,
             )
