@@ -142,7 +142,9 @@ def test_email_subjects_and_bodies_ar_en_fallback():
     assert "Password reset request" in en_reset
 
 
-def test_forgot_password_uses_request_language(client, session, monkeypatch):
+def test_forgot_password_uses_request_language_without_persist(
+    client, session, monkeypatch
+):
     captured: dict = {}
 
     async def _fake_reset(**kwargs):
@@ -156,15 +158,56 @@ def test_forgot_password_uses_request_language(client, session, monkeypatch):
 
     email = "lang.forgot@example.com"
     register_user(client, email=email)
+    user = session.exec(select(User).where(User.email == email)).first()
+    assert user is not None
+    assert user.language == "ar"
+
     r = client.post(
         "/auth/forgot-password",
         json={"email": email, "language": "en"},
     )
     assert r.status_code == 200, r.text
     assert captured.get("language") == "en"
+    session.refresh(user)
+    assert user.language == "ar"
+
+
+def test_resend_verification_uses_request_language_without_persist(
+    client, session, monkeypatch
+):
+    from datetime import datetime, timedelta
+
+    captured: dict = {}
+
+    async def _fake_issue(user, session, *, language=None):
+        captured["language"] = language
+        from lib.services.user_language import resolve_request_language
+
+        captured["resolved"] = resolve_request_language(language, user)
+
+    monkeypatch.setattr(
+        "lib.auth_email_routes.issue_and_send_verification",
+        _fake_issue,
+    )
+
+    email = "lang.resend@example.com"
+    register_user(client, email=email)
     user = session.exec(select(User).where(User.email == email)).first()
     assert user is not None
-    assert user.language == "en"
+    assert user.language == "ar"
+    # Clear the register-time resend window so this call is allowed.
+    user.verification_token_expiry = datetime.utcnow() - timedelta(hours=1)
+    session.add(user)
+    session.commit()
+
+    r = client.post(
+        "/auth/resend-verification",
+        json={"email": email, "language": "en"},
+    )
+    assert r.status_code == 200, r.text
+    assert captured.get("resolved") == "en"
+    session.refresh(user)
+    assert user.language == "ar"
 
 
 def test_insights_falls_back_to_user_language(client, session: Session, monkeypatch):

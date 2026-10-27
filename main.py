@@ -1008,24 +1008,40 @@ def _infer_routine_slot(
     return "unknown"
 
 
-def _saved_routine_products_for_conflicts(
+def _routine_candidate_names(
     session: Session, user_id: int
-) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """Resolve UserLatestRoutine product names → INCI via ScanHistory + slots.
-
-    Returns (products, routine_slots). Products without resolvable INCI are
-    omitted (row stores names/steps only — no INCI column).
-    """
+) -> tuple[list[str], list[str], list[str]]:
+    """Return (candidate_names, morning_steps, night_steps) from UserLatestRoutine."""
     row = session.exec(
         select(UserLatestRoutine).where(UserLatestRoutine.user_id == user_id)
     ).first()
     if row is None:
-        return [], {}
+        return [], [], []
     names = [str(n).strip() for n in (row.product_names or []) if str(n).strip()]
     morning = list(row.morning_steps or [])
     night = list(row.night_steps or [])
     if not names and not morning and not night:
-        return [], {}
+        return [], [], []
+
+    candidates = list(names)
+    for step in morning + night:
+        for name in names:
+            if name.lower() in (step or "").lower() and name not in candidates:
+                candidates.append(name)
+    return candidates, morning, night
+
+
+def _saved_routine_products_for_conflicts(
+    session: Session, user_id: int
+) -> tuple[list[dict[str, Any]], dict[str, str], list[str]]:
+    """Resolve UserLatestRoutine product names → INCI via ScanHistory + slots.
+
+    Returns (products, routine_slots, skipped_names). Products without
+    resolvable INCI are listed in skipped_names (row stores names/steps only).
+    """
+    candidates, morning, night = _routine_candidate_names(session, user_id)
+    if not candidates:
+        return [], {}, []
 
     history = session.exec(
         select(ScanHistory)
@@ -1033,24 +1049,19 @@ def _saved_routine_products_for_conflicts(
         .order_by(ScanHistory.scan_date.desc())
     ).all()
 
-    # Also try matching product-like tokens mentioned only in steps.
-    candidates = list(names)
-    for step in morning + night:
-        for name in names:
-            if name.lower() in (step or "").lower() and name not in candidates:
-                candidates.append(name)
-
     products: list[dict[str, Any]] = []
     slots: dict[str, str] = {}
+    skipped: list[str] = []
     seen: set[str] = set()
     for name in candidates:
         key = name.casefold()
         if key in seen:
             continue
+        seen.add(key)
         match = _match_scan_by_product_name(list(history), name)
         if match is None or not (match.ingredients_text or "").strip():
+            skipped.append(name)
             continue
-        seen.add(key)
         products.append(
             {
                 "name": name,
@@ -1058,7 +1069,88 @@ def _saved_routine_products_for_conflicts(
             }
         )
         slots[name] = _infer_routine_slot(name, morning, night)
-    return products, slots
+    return products, slots, skipped
+
+
+def _resolve_conflict_check_products(
+    session: Session,
+    user_id: int,
+    payload_products: list[Any],
+    *,
+    include_scan_history: bool = False,
+) -> tuple[list[dict[str, Any]], dict[str, str], list[str]]:
+    """Build the check set with honest coverage.
+
+    Products need real INCI (request body or ScanHistory name match). Name-only
+    / empty ingredients are skipped, not fake-checked. Routine names without
+    INCI are also reported in skipped_names.
+    """
+    history = list(
+        session.exec(
+            select(ScanHistory)
+            .where(ScanHistory.user_id == user_id)
+            .order_by(ScanHistory.scan_date.desc())
+        ).all()
+    )
+    routine_products, slots, routine_skipped = _saved_routine_products_for_conflicts(
+        session, user_id
+    )
+
+    products: list[dict[str, Any]] = []
+    skipped: list[str] = []
+    seen: set[str] = set()
+    routine_slots: dict[str, str] = {}
+
+    def _remember_slot(name: str) -> None:
+        for rname, slot in slots.items():
+            if name.lower() == rname.lower():
+                routine_slots[name] = slot
+                return
+
+    for item in payload_products:
+        name = (getattr(item, "name", None) or "").strip() or "Product"
+        key = name.casefold()
+        raw_inci = (getattr(item, "ingredients_text", None) or "").strip()
+        # Older clients sent the product name when INCI was missing — treat as absent.
+        inci = raw_inci
+        if not inci or inci.casefold() == key:
+            match = _match_scan_by_product_name(history, name)
+            inci = (match.ingredients_text or "").strip() if match else ""
+        if not inci:
+            if key not in seen:
+                skipped.append(name)
+                seen.add(key)
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        products.append({"name": name, "ingredients_text": inci})
+        _remember_slot(name)
+
+    # Routine products with INCI that were not in the request stay out of the
+    # check set (input contract), but names without INCI are still reported.
+    for name in routine_skipped:
+        key = name.casefold()
+        if key in seen:
+            continue
+        skipped.append(name)
+        seen.add(key)
+
+    if include_scan_history:
+        for scan in history[:15]:
+            label = _scan_product_label(scan.ingredients_text)
+            key = label.lower()
+            if key in seen:
+                continue
+            inci = (scan.ingredients_text or "").strip()
+            if not inci:
+                continue
+            products.append({"name": label, "ingredients_text": inci})
+            seen.add(key)
+            if label in slots:
+                routine_slots[label] = slots[label]
+
+    return products, routine_slots, skipped
 
 
 def _tier_conflict_payload(
@@ -1096,7 +1188,9 @@ def _conflicts_for_candidate_vs_history(
     routine_slots: dict[str, str] = {}
     existing_names = {candidate_name.lower()}
 
-    routine_products, slots = _saved_routine_products_for_conflicts(session, user_id)
+    routine_products, slots, _skipped = _saved_routine_products_for_conflicts(
+        session, user_id
+    )
     for item in routine_products:
         name = str(item.get("name") or "")
         if not name or name.lower() in existing_names:
@@ -2432,6 +2526,10 @@ class ConflictCheckResponse(BaseModel):
     is_vip: bool = False
     # Backward-compatible alias for older clients.
     is_luxury: bool = False
+    # Coverage honesty: how many routine/request products had real INCI.
+    checked_count: int = 0
+    skipped_count: int = 0
+    skipped_names: list[str] = []
 
 
 @app.post("/api/v1/conflicts/check", response_model=ConflictCheckResponse)
@@ -2441,58 +2539,35 @@ def check_ingredient_conflicts(
     session: Session = Depends(get_session),
 ):
     user_id = user.user_id or 0
-    products: list[dict[str, Any]] = [
-        {
-            "name": item.name.strip() or "Product",
-            "ingredients_text": item.ingredients_text or item.name,
-        }
-        for item in payload.products
-        if item.name.strip() or item.ingredients_text.strip()
-    ]
+    products, routine_slots, skipped_names = _resolve_conflict_check_products(
+        session,
+        user_id,
+        payload.products,
+        include_scan_history=payload.include_scan_history,
+    )
+    checked_count = len(products)
+    skipped_count = len(skipped_names)
 
-    routine_slots: dict[str, str] = {}
-    routine_products, slots = _saved_routine_products_for_conflicts(session, user_id)
-    existing_names = {p["name"].lower() for p in products}
-    for name, slot in slots.items():
-        for p in products:
-            if p["name"].lower() == name.lower():
-                routine_slots[p["name"]] = slot
-    for item in routine_products:
-        name = str(item.get("name") or "")
-        if not name or name.lower() in existing_names:
-            continue
-        # Only enrich slots for requested products; do not auto-add routine
-        # products unless include_scan_history (keep input contract).
-        pass
-
-    if payload.include_scan_history:
-        history = session.exec(
-            select(ScanHistory)
-            .where(ScanHistory.user_id == user_id)
-            .order_by(ScanHistory.scan_date.desc())
-            .limit(15)
-        ).all()
-        for scan in history:
-            label = _scan_product_label(scan.ingredients_text)
-            if label.lower() in existing_names:
-                continue
-            products.append(
-                {
-                    "name": label,
-                    "ingredients_text": scan.ingredients_text,
-                }
-            )
-            existing_names.add(label.lower())
-            if label in slots:
-                routine_slots[label] = slots[label]
-
-    if len(products) < 1:
+    if checked_count < 1 and skipped_count < 1:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="أضيفي منتجاً واحداً على الأقل لفحص التعارض.",
         )
 
     response_language = resolve_request_language(payload.language, user)
+    if checked_count < 1:
+        # All named products lacked INCI — honest empty result, not a hard error.
+        is_vip = effective_tier(user) == "vip"
+        return ConflictCheckResponse(
+            conflicts=[],
+            conflicts_basic=[],
+            is_vip=is_vip,
+            is_luxury=is_vip,
+            checked_count=0,
+            skipped_count=skipped_count,
+            skipped_names=skipped_names,
+        )
+
     raw = conflict_checker_service.check_products(
         products,
         language=response_language,
@@ -2508,6 +2583,9 @@ def check_ingredient_conflicts(
         conflicts_basic=basic_conflicts,
         is_vip=is_vip,
         is_luxury=is_vip,
+        checked_count=checked_count,
+        skipped_count=skipped_count,
+        skipped_names=skipped_names,
     )
 
 

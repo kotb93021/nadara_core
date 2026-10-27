@@ -654,3 +654,135 @@ def test_conflict_checker_never_calls_gemini():
     )
     assert len(hits) == 1
     assert "Usage tip" in hits[0]["message"]
+
+
+def test_conflicts_check_coverage_all_matched(client, session: Session, monkeypatch):
+    from tests.helpers import (
+        auth_header,
+        create_profile,
+        login_user,
+        register_user,
+        set_tier,
+    )
+
+    real = ConflictCheckerService()
+    monkeypatch.setattr(
+        "main.conflict_checker_service.check_products",
+        real.check_products,
+    )
+
+    email = "conflict.cov.all@example.com"
+    register_user(client, email=email)
+    set_tier(session, email=email, tier="free")
+    token = login_user(client, email=email)
+    create_profile(client, token)
+
+    r = client.post(
+        "/api/v1/conflicts/check",
+        headers=auth_header(token),
+        json={
+            "products": [
+                {"name": "Retinol Serum", "ingredients_text": "Retinol, Aqua"},
+                {"name": "AHA Toner", "ingredients_text": "Glycolic Acid, Aqua"},
+            ],
+            "language": "ar",
+        },
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["checked_count"] == 2
+    assert body["skipped_count"] == 0
+    assert body["skipped_names"] == []
+    assert body["conflicts_basic"]
+
+
+def test_conflicts_check_coverage_some_skipped(client, session: Session, monkeypatch):
+    from tests.helpers import (
+        auth_header,
+        create_profile,
+        login_user,
+        register_user,
+        set_tier,
+    )
+
+    monkeypatch.setattr(
+        "main.conflict_checker_service.check_products",
+        lambda *_a, **_k: [],
+    )
+
+    email = "conflict.cov.some@example.com"
+    register_user(client, email=email)
+    set_tier(session, email=email, tier="free")
+    token = login_user(client, email=email)
+    create_profile(client, token)
+
+    r = client.post(
+        "/api/v1/conflicts/check",
+        headers=auth_header(token),
+        json={
+            "products": [
+                {"name": "Retinol Serum", "ingredients_text": "Retinol, Aqua"},
+                {"name": "Mystery Cream", "ingredients_text": ""},
+                {"name": "Also Mystery", "ingredients_text": "Also Mystery"},
+            ],
+            "language": "ar",
+        },
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["checked_count"] == 1
+    assert body["skipped_count"] == 2
+    assert set(body["skipped_names"]) == {"Mystery Cream", "Also Mystery"}
+
+
+def test_conflicts_check_coverage_none_matched(client, session: Session, monkeypatch):
+    from tests.helpers import (
+        auth_header,
+        create_profile,
+        login_user,
+        register_user,
+        set_tier,
+    )
+
+    monkeypatch.setattr(
+        "main.conflict_checker_service.check_products",
+        lambda *_a, **_k: [],
+    )
+
+    email = "conflict.cov.none@example.com"
+    register_user(client, email=email)
+    set_tier(session, email=email, tier="free")
+    token = login_user(client, email=email)
+    create_profile(client, token)
+
+    user = session.exec(select(User).where(User.email == email)).first()
+    assert user is not None
+    session.add(
+        UserLatestRoutine(
+            user_id=user.user_id,
+            kind="owned_products",
+            morning_steps=[],
+            night_steps=[],
+            product_names=["Unscanned A", "Unscanned B"],
+        )
+    )
+    session.commit()
+
+    r = client.post(
+        "/api/v1/conflicts/check",
+        headers=auth_header(token),
+        json={
+            "products": [
+                {"name": "Unscanned A", "ingredients_text": ""},
+                {"name": "Unscanned B", "ingredients_text": ""},
+            ],
+            "language": "ar",
+        },
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["checked_count"] == 0
+    assert body["skipped_count"] == 2
+    assert set(body["skipped_names"]) == {"Unscanned A", "Unscanned B"}
+    assert body["conflicts"] == []
+    assert body["conflicts_basic"] == []

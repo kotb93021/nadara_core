@@ -188,14 +188,8 @@ async def resend_verification(
             detail="استني دقيقتين قبل ما تطلبي إيميل تحقق تاني.",
         )
 
-    # Persist request language when provided (unsupported → ar).
-    if payload.language is not None and str(payload.language).strip():
-        from lib.services.user_language import apply_user_language
-
-        apply_user_language(user, payload.language)
-        session.add(user)
-        session.commit()
-
+    # Unauthenticated: request language affects THIS email only — do not
+    # persist to user.language (that requires register / profile /me/language).
     await issue_and_send_verification(
         user, session, language=payload.language
     )
@@ -223,11 +217,7 @@ async def forgot_password(
         # Soft rate-limit without revealing account existence.
         return generic
 
-    if payload.language is not None and str(payload.language).strip():
-        from lib.services.user_language import apply_user_language
-
-        apply_user_language(user, payload.language)
-
+    # Unauthenticated: request language for THIS email only — do not persist.
     token = generate_secure_token()
     user.reset_password_token = token
     user.reset_password_token_expiry = reset_expiry(1)
