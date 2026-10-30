@@ -379,13 +379,52 @@ def seed_points_rules(session: Session) -> int:
     return inserted
 
 
-def seed_rewards_placeholders(session: Session) -> int:
-    """Idempotent seed of 4 coming_soon placeholder rewards."""
+def backfill_reward_english(session: Session) -> int:
+    """Fill empty title_en/description_en on existing rows by stable Arabic title.
+
+    Never overwrites non-empty English values (ops edits stay). Matching key is
+    the Arabic ``title`` from SEED_REWARDS (production placeholders).
+    """
     from models import Reward
 
-    if session.exec(select(Reward).limit(1)).first() is not None:
-        return 0
+    updated = 0
+    rows = session.exec(select(Reward)).all()
+    for row in rows:
+        mapped = _REWARD_EN_BY_AR_TITLE.get((row.title or "").strip())
+        if not mapped:
+            continue
+        title_en, description_en = mapped
+        changed = False
+        if not (getattr(row, "title_en", None) or "").strip():
+            row.title_en = title_en
+            changed = True
+        if not (getattr(row, "description_en", None) or "").strip():
+            row.description_en = description_en
+            changed = True
+        if changed:
+            session.add(row)
+            updated += 1
+    if updated:
+        session.commit()
+    return updated
+
+
+def seed_rewards_placeholders(session: Session) -> int:
+    """Idempotent seed of coming_soon placeholders + English backfill.
+
+    - Inserts any SEED_REWARDS title that is not already present.
+    - Backfills missing English on existing rows (never overwrites edits).
+    """
+    from models import Reward
+
+    existing = {
+        (r.title or "").strip(): r for r in session.exec(select(Reward)).all()
+    }
+    inserted = 0
     for spec in SEED_REWARDS:
+        key = (spec["title"] or "").strip()
+        if key in existing:
+            continue
         session.add(
             Reward(
                 title=spec["title"],
@@ -404,8 +443,11 @@ def seed_rewards_placeholders(session: Session) -> int:
                 coming_soon=True,
             )
         )
-    session.commit()
-    return len(SEED_REWARDS)
+        inserted += 1
+    if inserted:
+        session.commit()
+    backfilled = backfill_reward_english(session)
+    return inserted + backfilled
 
 
 def _rule_for(session: Session, event_type: str) -> Optional[PointsRule]:

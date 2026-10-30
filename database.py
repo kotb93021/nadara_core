@@ -62,8 +62,14 @@ def create_db_and_tables() -> None:
 
 
 def _seed_points_data() -> None:
-    """Idempotent seed of points_rule + placeholder rewards."""
+    """Idempotent seed of points_rule + placeholder rewards + EN backfill.
+
+    PROMPT 30E: existing production reward rows that predate title_en /
+    description_en get English filled by stable Arabic title on startup;
+    non-empty English values are never overwritten.
+    """
     from lib.services.points_service import (
+        backfill_reward_english,
         seed_points_rules,
         seed_rewards_placeholders,
     )
@@ -72,6 +78,7 @@ def _seed_points_data() -> None:
         try:
             seed_points_rules(session)
             seed_rewards_placeholders(session)
+            backfill_reward_english(session)
         except Exception:
             pass
 
