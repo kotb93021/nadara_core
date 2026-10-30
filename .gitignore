@@ -10,6 +10,9 @@ nadara.db
 /*.json
 !package.json
 
+# Local agent/scratch under tools/ (keep on disk; do not commit)
+tools/_*
+
 # Python
 __pycache__/
 *.py[cod]
