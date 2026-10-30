@@ -67,12 +67,46 @@ def _run_with_sequence(monkeypatch, texts: list[str]):
 
 
 def test_banned_list_loaded_from_data_file():
+    load_banned_brand_needles.cache_clear()
     needles = load_banned_brand_needles()
     assert "cerave" in needles
     assert "la roche" in needles or "laroche" in needles
     assert "سيرافي" in needles or "لاروش" in needles
     assert "bioderma" in needles
     assert "beesline" in needles
+    assert len(needles) >= 10
+
+
+def test_missing_brands_file_raises(tmp_path, monkeypatch):
+    import lib.services.chat_brand_ban as ban
+
+    load_banned_brand_needles.cache_clear()
+    monkeypatch.setattr(ban, "_DATA_PATH", tmp_path / "missing_brands.txt")
+    with pytest.raises(RuntimeError, match="missing"):
+        load_banned_brand_needles()
+    load_banned_brand_needles.cache_clear()
+
+
+def test_empty_brands_file_raises(tmp_path, monkeypatch):
+    import lib.services.chat_brand_ban as ban
+
+    empty = tmp_path / "chat_banned_brands.txt"
+    empty.write_text("# only comments\n\n", encoding="utf-8")
+    load_banned_brand_needles.cache_clear()
+    monkeypatch.setattr(ban, "_DATA_PATH", empty)
+    with pytest.raises(RuntimeError, match="empty"):
+        load_banned_brand_needles()
+    load_banned_brand_needles.cache_clear()
+
+
+def test_ensure_banned_brands_ready_logs_count(capsys):
+    from lib.services.chat_brand_ban import ensure_banned_brands_ready
+
+    load_banned_brand_needles.cache_clear()
+    n = ensure_banned_brands_ready()
+    assert n >= 10
+    out = capsys.readouterr().out
+    assert f"chat_banned_brands loaded: {n} entries" in out
 
 
 def test_recommend_sunscreen_brand_regen_or_fallback(monkeypatch, no_early_template):

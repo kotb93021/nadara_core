@@ -20,9 +20,15 @@ _BRACKETED_NAME_RE = re.compile(r"\[([^\]]{2,80})\]")
 
 @lru_cache(maxsize=1)
 def load_banned_brand_needles() -> tuple[str, ...]:
-    """Load banned needles from ``lib/data/chat_banned_brands.txt``."""
+    """Load banned needles from ``lib/data/chat_banned_brands.txt``.
+
+    Missing or empty file raises — a silent empty list would disable the ban.
+    """
     if not _DATA_PATH.is_file():
-        return ()
+        raise RuntimeError(
+            f"chat_banned_brands.txt missing at {_DATA_PATH} — "
+            "refusing to start with brand ban disabled"
+        )
     out: list[str] = []
     seen: set[str] = set()
     for raw in _DATA_PATH.read_text(encoding="utf-8").splitlines():
@@ -34,9 +40,21 @@ def load_banned_brand_needles() -> tuple[str, ...]:
             continue
         seen.add(key)
         out.append(line)
+    if not out:
+        raise RuntimeError(
+            f"chat_banned_brands.txt empty at {_DATA_PATH} — "
+            "refusing to start with brand ban disabled"
+        )
     # Longer needles first so "la roche" wins over short fragments.
     out.sort(key=lambda s: len(s), reverse=True)
     return tuple(out)
+
+
+def ensure_banned_brands_ready() -> int:
+    """Load the ban list at startup; log count; raise if missing/empty."""
+    needles = load_banned_brand_needles()
+    print(f"chat_banned_brands loaded: {len(needles)} entries", flush=True)
+    return len(needles)
 
 
 def _haystack(*blobs: str) -> str:

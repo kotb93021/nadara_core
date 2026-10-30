@@ -176,6 +176,11 @@ async def _chat_retention_loop() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     create_db_and_tables()
+    # Fail loud if the ban list was not packaged into the image (empty list
+    # would silently disable brand recommendations blocking).
+    from lib.services.chat_brand_ban import ensure_banned_brands_ready
+
+    ensure_banned_brands_ready()
     retention_task = asyncio.create_task(_chat_retention_loop())
     try:
         yield
