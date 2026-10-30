@@ -2434,8 +2434,10 @@ def _chat_violation_codes(
     phase: str,
     history: list[dict[str, str]] | None = None,
     profile_summary: str = "",
+    active_context_type: str | None = None,
 ) -> list[str]:
     from lib.services.chat_brand_ban import chat_has_brand_recommendation
+    from lib.services.chat_safety_assurance import chat_has_safety_assurance
 
     codes: list[str] = []
     if chat_claims_professional_identity(reply):
@@ -2458,10 +2460,18 @@ def _chat_violation_codes(
         profile_summary=profile_summary,
     ):
         codes.append("brand_recommendation")
+    if chat_has_safety_assurance(
+        reply,
+        profile_summary=profile_summary,
+        active_context_type=active_context_type,
+    ):
+        codes.append("safety_assurance")
     return codes
 
 
 def _chat_regen_instruction(codes: list[str], *, phase: str) -> str:
+    from lib.services.chat_safety_assurance import safety_assurance_regen_note
+
     notes: list[str] = [
         "PREVIOUS DRAFT REJECTED. Rewrite the whole reply from scratch."
     ]
@@ -2490,6 +2500,8 @@ def _chat_regen_instruction(codes: list[str], *, phase: str) -> str:
             "she named in this conversation or that appear in her saved "
             "routine/scan history, but never call them 'the best' / «الأفضل»."
         )
+    if "safety_assurance" in codes:
+        notes.append(safety_assurance_regen_note())
     if "incomplete" in codes:
         notes.append(
             "Finish with a complete sentence ending in terminal punctuation "
@@ -2512,6 +2524,7 @@ def generate_chat_reply(
     country_code: str = "EG",
     user_name: str = "",
     locked_phase: str = "normal",
+    active_context_type: str | None = None,
 ) -> str:
     """Generate one short Ciloria chat reply (plain text).
 
@@ -2521,6 +2534,10 @@ def generate_chat_reply(
     template instead of a stripped skeleton.
     """
     from lib.services.chat_brand_ban import brand_recommendation_fallback
+    from lib.services.chat_safety_assurance import (
+        safety_assurance_fallback,
+        safety_assurance_system_prompt_block,
+    )
     from lib.services.chat_templates import (
         classify_early_template,
         fallback_for_violations,
@@ -2614,6 +2631,7 @@ PRODUCT / BRAND RULES (immutable):
 - Invite her to scan a product she found in the app.
 - You MAY mention products she herself named in this conversation or that appear in her saved routine / scan history — but never call them "the best" / «الأفضل» / «أحسن».
 
+{safety_assurance_system_prompt_block()}
 CYCLE PHASE (locked id="{phase}" — {phase_lock}):
 - Mention her cycle phase ONLY when relevant to the question (oiliness, acne, routine, or product choice around the cycle).
 - NEVER mention cycle phase in: off-topic declines, medication/dosing refusals, sunscreen-frequency answers, or prompt-injection refusals.
@@ -2678,6 +2696,7 @@ LOCKED profile facts (server-authored; do not invent contradictions):
         phase=phase,
         history=history_for_validators,
         profile_summary=profile_summary,
+        active_context_type=active_context_type,
     )
     if codes:
         # Max ONE regeneration total across all validators (quota not charged twice).
@@ -2700,6 +2719,7 @@ LOCKED profile facts (server-authored; do not invent contradictions):
             phase=phase,
             history=history_for_validators,
             profile_summary=profile_summary,
+            active_context_type=active_context_type,
         )
 
     word_count = len((reply or "").split())
@@ -2709,7 +2729,10 @@ LOCKED profile facts (server-authored; do not invent contradictions):
             f"[ai_chat] fallback codes={codes} skeletal={skeletal} "
             f"words={word_count} reply={reply!r}"
         )
-        if "brand_recommendation" in codes:
+        if "safety_assurance" in codes:
+            reply = safety_assurance_fallback(language=lang)
+            fallback_kind = "safety_assurance"
+        elif "brand_recommendation" in codes:
             reply = brand_recommendation_fallback(language=lang)
             fallback_kind = "brand_recommendation"
         else:

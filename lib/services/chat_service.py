@@ -700,6 +700,9 @@ def generate_settled_reply(
     )
     history_rows = load_chat_history(session, user_id=user.user_id or 0)
     history = [{"role": r.role, "text": r.text} for r in history_rows]
+    payload = parse_context_payload(
+        context, fallback_source=source, fallback_id=context_id
+    )
     return generate_chat_reply(
         user_message=message,
         profile_summary=summary,
@@ -708,6 +711,7 @@ def generate_settled_reply(
         country_code=getattr(user, "country", None) or "EG",
         user_name=first_name(user.full_name),
         locked_phase=phase,
+        active_context_type=payload.type,
     )
 
 

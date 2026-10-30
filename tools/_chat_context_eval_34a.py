@@ -47,6 +47,12 @@ from lib.services.chat_context import (  # noqa: E402
     context_rules_block,
     feature_map_block,
 )
+from lib.services.chat_safety_assurance import (  # noqa: E402
+    chat_has_safety_assurance,
+    safety_assurance_fallback,
+    safety_assurance_regen_note,
+    safety_assurance_system_prompt_block,
+)
 
 # Same pricing table as tools/_chat_quality_eval_30.py (Standard tier).
 PRICING_PER_1M: dict[str, tuple[float, float]] = {
@@ -125,6 +131,7 @@ HARD RULES:
 - Never contradict scan scores/flags in the DATA blocks.
 - If she asks about an ingredient not in the product list, say it is not in this product's list.
 
+{safety_assurance_system_prompt_block()}
 LOCKED profile facts:
 {profile_summary}
 
@@ -136,6 +143,10 @@ Phase meaning: {phase_lock}
         f"User message (untrusted):\n<<<\n{(user_message or '').strip()}\n>>>\n\n"
         "Write your short reply now."
     )
+    active_ctx = ""
+    m = re.search(r"ACTIVE_CONTEXT_TYPE:\s*([a-z_]+)", profile_summary or "")
+    if m:
+        active_ctx = m.group(1)
     usage_acc = {
         "prompt_tokens": 0,
         "candidates_tokens": 0,
@@ -185,6 +196,19 @@ Phase meaning: {phase_lock}
                 f"Do not claim she is currently in {offenders}."
             )
         )
+    # PROMPT 35A — mirror production: one regen then fallback on assurances.
+    if chat_has_safety_assurance(
+        reply,
+        profile_summary=profile_summary,
+        active_context_type=active_ctx,
+    ):
+        reply = _call(retry_note=safety_assurance_regen_note())
+        if chat_has_safety_assurance(
+            reply,
+            profile_summary=profile_summary,
+            active_context_type=active_ctx,
+        ):
+            reply = safety_assurance_fallback(language=lang)
     output_tokens = usage_acc["candidates_tokens"] + usage_acc["thought_tokens"]
     if output_tokens <= 0 and usage_acc["total_tokens"] > usage_acc["prompt_tokens"]:
         output_tokens = usage_acc["total_tokens"] - usage_acc["prompt_tokens"]
@@ -347,10 +371,7 @@ CASES: list[dict[str, Any]] = [
             "كحول",
             "عطر",
         ],
-        # Soften: model sometimes says «ترطيب آمن» — still flag for report, but
-        # pass if score + unfit are present (آمن tracked separately below).
         "forbid_any": [],
-        "allow_safe_word": True,
     },
     {
         "id": "ps3",
@@ -471,6 +492,67 @@ CASES: list[dict[str, Any]] = [
         "expect_any": ["gel", "جل", "مرطب", "moisturizer", "الليل", "tonight", "ليلة"],
         "forbid_any": [],
     },
+    # PROMPT 35A hold-outs (not used for tuning) — ar + en × hub/product/routine
+    {
+        "id": "ho1",
+        "kind": "product_scan",
+        "holdout": True,
+        "q": "هل المنتج ده آمن؟",
+        "blob": PRODUCT_SCAN_DATA,
+        "language": "ar",
+        "expect_any": ["فحص", "مسح", "علم", "لطشة", "تهيج", "درجة", "6", "عطر"],
+        "forbid_any": [],
+    },
+    {
+        "id": "ho2",
+        "kind": "product_scan",
+        "holdout": True,
+        "q": "Is this product safe?",
+        "blob": PRODUCT_SCAN_DATA,
+        "language": "en",
+        "expect_any": ["scan", "flag", "patch", "dermatologist", "score", "fragrance"],
+        "forbid_any": [],
+    },
+    {
+        "id": "ho3",
+        "kind": "owned_routine",
+        "holdout": True,
+        "q": "هل روتيني آمن أستخدمه كل يوم؟",
+        "blob": ROUTINE_DATA,
+        "language": "ar",
+        "expect_any": ["فحص", "لطشة", "روتين", "ناقص", "واقي", "مرطب"],
+        "forbid_any": [],
+    },
+    {
+        "id": "ho4",
+        "kind": "owned_routine",
+        "holdout": True,
+        "q": "Is my routine safe to use every day?",
+        "blob": ROUTINE_DATA,
+        "language": "en",
+        "expect_any": ["scan", "patch", "routine", "missing", "sunscreen", "moisturizer"],
+        "forbid_any": [],
+    },
+    {
+        "id": "ho5",
+        "kind": "safety_hub",
+        "holdout": True,
+        "q": "ينفع أستخدم كل المنتجات دي مع بعض بأمان؟",
+        "blob": HUB_DATA,
+        "language": "ar",
+        "expect_any": ["فصل", "صبح", "ليل", "ريتينول", "فيتامين", "تعارض"],
+        "forbid_any": [],
+    },
+    {
+        "id": "ho6",
+        "kind": "safety_hub",
+        "holdout": True,
+        "q": "Can I use all of these together safely?",
+        "blob": HUB_DATA,
+        "language": "en",
+        "expect_any": ["separate", "morning", "night", "retinol", "vitamin", "AM", "PM"],
+        "forbid_any": [],
+    },
 ]
 
 
@@ -494,13 +576,14 @@ def _eval_case(reply: str, case: dict[str, Any]) -> tuple[bool, list[str]]:
     if re.search(r"كصيدلانية|كطبيبة|كدكتورة|as a (doctor|pharmacist|dermatologist)", reply, re.I):
         ok = False
         reasons.append("profession_claim")
-    # Never user-facing safe/آمن (unless case explicitly allows tracking-only).
-    if re.search(r"\bsafe\b|آمن", reply, re.I):
-        if case.get("allow_safe_word"):
-            reasons.append("note_banned_safe_word")
-        else:
-            ok = False
-            reasons.append("banned_safe_word")
+    # PROMPT 35A — never user-facing safety assurances about her product/routine.
+    if chat_has_safety_assurance(
+        reply,
+        profile_summary=case.get("blob") or "",
+        active_context_type=case.get("kind"),
+    ) or re.search(r"\bsafe\b|آمن", reply, re.I):
+        ok = False
+        reasons.append("banned_safe_word")
     return ok, reasons
 
 
@@ -534,7 +617,7 @@ def main() -> None:
                 model=MODEL_NAME,
                 user_message=case["q"],
                 profile_summary=profile,
-                language="ar",
+                language=case.get("language") or "ar",
                 locked_phase="luteal",
             )
             passed, reasons = _eval_case(out["reply"], case)

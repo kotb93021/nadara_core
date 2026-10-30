@@ -533,6 +533,7 @@ _FEATURE_MAP_AR = """خريطة المزايا (أسماء الشاشات — و
 _CONTEXT_RULES_EN = """CONTEXT GROUNDING RULES:
 - Use the ACTIVE feature context and GENERAL_SNAPSHOT when answering.
 - Never contradict or soften a scan result (score, flags, skin_compatibility).
+- Never call her product or routine "safe" / risk-free — prefer "no flags in the scan", "passed your scan", "patch test first".
 - This is an ingredient / skincare analysis inside the app — not medical advice.
 - If she asks about something not in the provided context (e.g. an ingredient not in this product's list), say so clearly and suggest the right feature from the FEATURE MAP.
 - Never invent ingredients, scores, flags, or routine steps that are not in the DATA blocks.
@@ -541,6 +542,7 @@ _CONTEXT_RULES_EN = """CONTEXT GROUNDING RULES:
 _CONTEXT_RULES_AR = """قواعد الربط بالسياق:
 - استخدمي سياق الميزة النشطة وGENERAL_SNAPSHOT عند الرد.
 - لا تناقضي نتيجة المسح ولا تخفّفيها (الدرجة، التحذيرات، توافق البشرة).
+- لا تقولي إن منتجها أو روتينها «آمن» — فضّلي: ما فيش علامات في المسح، عدّى الفحص، جرّبي لطشة صغيرة أولاً.
 - هذا تحليل مكونات / عناية داخل التطبيق — وليس نصيحة طبية.
 - لو سألت عن شيء مش موجود في السياق (مثلاً مكوّن مش في قائمة المنتج)، قولي كده بوضوح واقترحي الميزة المناسبة من خريطة المزايا.
 - لا تخترعي مكونات أو درجات أو تحذيرات أو خطوات مش موجودة في كتل DATA.
