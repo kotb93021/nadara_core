@@ -259,14 +259,26 @@ def when_for_category(category: str, name: str = "") -> list[str]:
     return ["am", "pm"]
 
 
-def _missing_reason(key: str, *, arabic: bool, uncertain: bool) -> str:
-    # TODO(expert-review): short missing-category copy.
-    if uncertain:
+def _missing_reason(
+    key: str,
+    *,
+    arabic: bool,
+    reason_code: str,
+) -> str:
+    # TODO(expert-review): short missing-category copy keyed by reason_code.
+    if reason_code == "left_out_by_scan":
+        return (
+            "عندك منتج في الفئة دي، بس نتيجة الفحص استبعدته من الروتين."
+            if arabic
+            else "You own a product in this category, but its scan left it out of the routine."
+        )
+    if reason_code == "maybe_unknown":
         return (
             "في منتجات لسه مش متصنّفة — ممكن تغطي الفئة دي."
             if arabic
             else "Some products are still unclassified — they may cover this category."
         )
+    # none_owned
     reasons = {
         "cleanser": (
             "مفيش غسول واضح ضمن المنتجات المناسبة.",
@@ -285,6 +297,18 @@ def _missing_reason(key: str, *, arabic: bool, uncertain: bool) -> str:
     return pair[0] if arabic else pair[1]
 
 
+def _resolve_reason_code(
+    *,
+    left_out_ids: list[int],
+    unknown_count: int,
+) -> str:
+    if left_out_ids:
+        return "left_out_by_scan"
+    if unknown_count > 0:
+        return "maybe_unknown"
+    return "none_owned"
+
+
 def build_missing_entries(
     present_categories: set[str],
     *,
@@ -292,13 +316,24 @@ def build_missing_entries(
     language: str = "ar",
     skin_type: str = "unknown",
     concerns: list[str] | None = None,
+    excluded_products: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     arabic = (language or "ar").lower().startswith("ar")
+    excluded = list(excluded_products or [])
     missing: list[dict[str, Any]] = []
     for key in REQUIRED_CORE:
         if key in present_categories:
             continue
-        uncertain = unknown_count > 0
+        left_out_ids = [
+            int(p["id"])
+            for p in excluded
+            if (p.get("category") or "") == key and int(p.get("id") or 0)
+        ]
+        reason_code = _resolve_reason_code(
+            left_out_ids=left_out_ids,
+            unknown_count=unknown_count,
+        )
+        uncertain = reason_code == "maybe_unknown"
         guidance = guidance_for_category(
             key, skin_type, concerns, language=language
         )
@@ -318,9 +353,11 @@ def build_missing_entries(
             {
                 "key": key,
                 "required": True,
+                "reason_code": reason_code,
                 "reason_short": _missing_reason(
-                    key, arabic=arabic, uncertain=uncertain
+                    key, arabic=arabic, reason_code=reason_code
                 ),
+                "left_out_ids": left_out_ids,
                 "guidance": guidance,
                 "uncertain": uncertain,
             }
@@ -338,7 +375,8 @@ def partition_owned_products(
     """Split owned product names into eligible / excluded / unscanned + categories."""
     eligible: list[dict[str, Any]] = []
     excluded_ids: list[int] = []
-    unscanned_count = 0
+    excluded_products: list[dict[str, Any]] = []
+    unscanned_names: list[str] = []
 
     for raw_name in product_names:
         name = (raw_name or "").strip()
@@ -346,24 +384,29 @@ def partition_owned_products(
             continue
         scan = match_scan(name)
         if scan is None:
-            unscanned_count += 1
+            unscanned_names.append(name)
             continue
         scan_id = int(getattr(scan, "scan_id", 0) or 0)
         ingredients = getattr(scan, "ingredients_text", "") or ""
-        if scan_is_concerning(scan) or allergy_or_sensitivity_hit(
-            ingredients, allergies=allergies
-        ):
-            if scan_id:
-                excluded_ids.append(scan_id)
-            continue
         stored = None
         if stored_category_for is not None:
             stored = stored_category_for(name, scan)
+        elif getattr(scan, "product_category", None):
+            stored = getattr(scan, "product_category", None)
         category = classify_product_category(
             name,
             ingredients_text=ingredients,
             stored_category=stored,
         )
+        if scan_is_concerning(scan) or allergy_or_sensitivity_hit(
+            ingredients, allergies=allergies
+        ):
+            if scan_id:
+                excluded_ids.append(scan_id)
+                excluded_products.append(
+                    {"id": scan_id, "name": name, "category": category}
+                )
+            continue
         eligible.append(
             {
                 "id": scan_id,
@@ -393,7 +436,9 @@ def partition_owned_products(
         "eligible_names": [e["name"] for e in eligible],
         "excluded_ids": excluded_ids,
         "excluded_count": len(excluded_ids),
-        "unscanned_count": unscanned_count,
+        "excluded_products": excluded_products,
+        "unscanned_count": len(unscanned_names),
+        "unscanned_names": unscanned_names,
         "categories": categories,
         "present_categories": present,
         "unknown_count": unknown_count,

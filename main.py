@@ -1871,6 +1871,9 @@ class RoutineMissingCategory(BaseModel):
     reason_short: str = ""
     guidance: dict[str, Any] = Field(default_factory=dict)
     uncertain: bool = False
+    # PROMPT 30B additive (old APKs ignore).
+    reason_code: str = "none_owned"
+    left_out_ids: list[int] = []
 
 
 class RoutineGenerateResponse(BaseModel):
@@ -1891,6 +1894,8 @@ class RoutineGenerateResponse(BaseModel):
     unscanned_count: int = 0
     missing: list[RoutineMissingCategory] = []
     chat_prefill_key: str = ""
+    # PROMPT 30B additive.
+    unscanned_names: list[str] = []
 
 
 def _user_cycle_phase(session: Session, user_id: int) -> str:
@@ -2093,6 +2098,7 @@ def generate_routine_from_products(
         language=response_language,
         skin_type=skin_profile.skin_type,
         concerns=face_concerns,
+        excluded_products=list(partitioned.get("excluded_products") or []),
     )
 
     return RoutineGenerateResponse(
@@ -2123,6 +2129,7 @@ def generate_routine_from_products(
         excluded_count=int(partitioned["excluded_count"]),
         excluded_ids=[int(i) for i in partitioned["excluded_ids"]],
         unscanned_count=int(partitioned["unscanned_count"]),
+        unscanned_names=list(partitioned.get("unscanned_names") or []),
         missing=[RoutineMissingCategory.model_validate(m) for m in missing_raw],
         chat_prefill_key=CHAT_PREFILL_KEY,
     )
