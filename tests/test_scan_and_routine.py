@@ -36,41 +36,35 @@ def test_product_scan_analyze_with_ingredients_text(client):
     assert body["recommended_alternatives"] == []
 
 
-def test_product_scan_alternatives_for_standard(client, session):
+def test_product_scan_empty_alternatives_all_tiers(client, session):
+    """PROMPT 26: no product picks at any tier; guidance is educational."""
     from tests.helpers import set_tier
 
-    register_user(client, email="scan.alts@example.com")
-    set_tier(session, email="scan.alts@example.com", tier="standard")
-    token = login_user(client, email="scan.alts@example.com")
-    create_profile(client, token)
-    response = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={
-            "ingredients_text": "Aqua, Glycerin, Niacinamide, Phenoxyethanol",
-            "language": "ar",
-        },
-    )
-    assert response.status_code == 201, response.text
-    alts = response.json()["recommended_alternatives"]
-    assert len(alts) == 3
-    for alt in alts:
-        assert alt.get("product_name") in ("", None)
-        assert alt.get("brand") in ("", None)
-        assert alt.get("product_type")
-        assert isinstance(alt.get("look_for"), list)
-        assert isinstance(alt.get("avoid"), list)
-        blob = " ".join(
-            [
-                str(alt.get("product_type") or ""),
-                str(alt.get("texture_price_hint") or ""),
-                str(alt.get("reason") or ""),
-                *[str(x) for x in (alt.get("look_for") or [])],
-                *[str(x) for x in (alt.get("avoid") or [])],
-            ]
-        ).casefold()
-        for brand in ("cerave", "la roche", "ordinary", "bioderma", "ciloria"):
-            assert brand not in blob, blob
+    for tier, email in (
+        ("free", "scan.alts.free@example.com"),
+        ("standard", "scan.alts.std@example.com"),
+        ("vip", "scan.alts.vip@example.com"),
+    ):
+        register_user(client, email=email)
+        set_tier(session, email=email, tier=tier)
+        token = login_user(client, email=email)
+        create_profile(client, token)
+        response = client.post(
+            "/scan/analyze",
+            headers=auth_header(token),
+            data={
+                "ingredients_text": "Aqua, Glycerin, Niacinamide, Phenoxyethanol",
+                "language": "ar",
+            },
+        )
+        assert response.status_code == 201, response.text
+        body = response.json()
+        assert body["recommended_alternatives"] == []
+        assert body.get("alternatives", []) == []
+        guidance = body["guidance"]
+        assert 3 <= len(guidance["look_for"]) <= 5
+        assert guidance["texture_tip"]
+        assert guidance["disclaimer"]
 
 
 def test_scan_history_respects_limit(client):

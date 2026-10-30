@@ -79,45 +79,21 @@ def _mock_outbound(monkeypatch: pytest.MonkeyPatch) -> None:
         "lib.services.email_service.send_reset_password_email", _ok_email
     )
 
-    def _fake_analyze_ingredients(*_a, **_k) -> dict:
+    def _fake_analyze_ingredients(ingredients_text: str = "", *_a, **_k) -> dict:
+        # PROMPT 26: no product alternatives from Gemini.
+        blob = (ingredients_text or "").casefold()
+        harmful: list[dict] = []
+        if "fragrance" in blob or "parfum" in blob:
+            harmful.append({"name": "Fragrance", "reason": "irritant"})
+        if "alcohol denat" in blob:
+            harmful.append({"name": "Alcohol Denat", "reason": "drying"})
         return {
-            "safety_score": 8,
-            "skin_type_compatibility": True,
-            "harmful_ingredients": [],
+            "safety_score": 5 if harmful else 8,
+            "skin_type_compatibility": not bool(harmful),
+            "harmful_ingredients": harmful,
             "medical_verdict": "",
             "natural_tip": "",
-            "recommended_alternatives": [
-                {
-                    "category_key": "best_overall",
-                    "product_type": "light gel moisturizer",
-                    "look_for": ["niacinamide", "glycerin", "non-comedogenic"],
-                    "avoid": ["fragrance / parfum", "essential oils"],
-                    "texture_price_hint": "gel texture — mid tier",
-                    "reason": "Matches oily skin without heavy oils.",
-                    "product_name": "",
-                    "brand": "",
-                },
-                {
-                    "category_key": "best_value",
-                    "product_type": "hydrating lotion",
-                    "look_for": ["ceramides", "panthenol"],
-                    "avoid": ["alcohol denat", "fragrance / parfum"],
-                    "texture_price_hint": "light lotion — budget to mid",
-                    "reason": "Barrier support at a gentler price band.",
-                    "product_name": "",
-                    "brand": "",
-                },
-                {
-                    "category_key": "best_budget",
-                    "product_type": "simple cream cleanser",
-                    "look_for": ["gentle surfactants", "glycerin"],
-                    "avoid": ["SLS", "essential oils"],
-                    "texture_price_hint": "cream wash — budget tier",
-                    "reason": "Cleans without stripping a reactive barrier.",
-                    "product_name": "",
-                    "brand": "",
-                },
-            ],
+            "recommended_alternatives": [],
         }
 
     def _fake_routine(*_a, **_k) -> dict:

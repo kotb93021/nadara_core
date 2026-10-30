@@ -36,6 +36,7 @@ from ai_service import (
 from lib.services.ingredient_lookup_service import (
     resolve_ingredients_by_product_identity,
 )
+from lib.services.ingredient_guidance import build_scan_guidance
 from database import create_db_and_tables, get_session
 from lib.services.conflict_checker_service import (
     conflict_checker_service,
@@ -849,6 +850,21 @@ class IngredientConflictBasicWarning(BaseModel):
     footer: str = ""
 
 
+class GuidanceLookForItem(BaseModel):
+    ingredient_type: str
+    why: str
+
+
+class ScanGuidance(BaseModel):
+    """Educational 'what to look for' — never brands or product picks."""
+
+    look_for: list[GuidanceLookForItem] = []
+    watch_out: list[str] = []
+    texture_tip: str = ""
+    disclaimer: str = ""
+    category: str = "general"
+
+
 class ScanAnalyzeResponse(BaseModel):
     scan_id: int
     compatibility_score: float
@@ -856,7 +872,12 @@ class ScanAnalyzeResponse(BaseModel):
     skin_type_compatibility: bool
     harmful_ingredients: list[HarmfulIngredient]
     medical_verdict: str
+    # Legacy — always empty after PROMPT 26 (old APKs must not crash).
     recommended_alternatives: list[RecommendedAlternative] = []
+    # Legacy alias some older clients may read.
+    alternatives: list[RecommendedAlternative] = []
+    # Deterministic educational guidance (computed on read; not Gemini).
+    guidance: ScanGuidance | None = None
     natural_tip: str = ""
     from_cache: bool = False
     ingredient_conflicts: list[IngredientConflictWarning] = []
@@ -927,7 +948,8 @@ def _save_scan_result(
         skin_type_compatibility=analysis["skin_type_compatibility"],
         harmful_ingredients=analysis["harmful_ingredients"],
         medical_verdict=analysis["medical_verdict"],
-        recommended_alternatives=analysis.get("recommended_alternatives") or [],
+        # PROMPT 26: stop writing alternatives; keep column for legacy rows.
+        recommended_alternatives=[],
         natural_tip=(analysis.get("natural_tip") or "").strip(),
         ingredient_conflicts=conflict_rows,
     )
@@ -1259,6 +1281,60 @@ def _personalize_scan_text(text: str, user_name: str) -> str:
     return " ".join(cleaned.split())
 
 
+def _latest_face_concerns(session: Session, user_id: int) -> list[str]:
+    row = session.exec(
+        select(FaceScan)
+        .where(FaceScan.user_id == user_id)
+        .order_by(FaceScan.scan_date.desc())
+    ).first()
+    if row is None:
+        return []
+    return [str(c) for c in (row.concerns or []) if str(c).strip()]
+
+
+def _guidance_for_scan(
+    *,
+    skin_type: str | None,
+    concerns: list[str] | None,
+    harmful_ingredients: list | None,
+    sensitivity_level: str | None = None,
+    language: str = "ar",
+    category: str = "general",
+) -> ScanGuidance:
+    allergies: list[str] = []
+    sens = (sensitivity_level or "").strip().lower()
+    if sens in {"high", "حساسة", "sensitive", "very_sensitive", "very-sensitive"}:
+        # Profile has no dedicated allergies column — surface high sensitivity
+        # as an educational caution, not a diagnosis.
+        allergies = (
+            ["حساسية عالية مسجّلة في ملفكِ"]
+            if (language or "ar").lower().startswith("ar")
+            else ["high sensitivity listed on your profile"]
+        )
+    raw = build_scan_guidance(
+        skin_type=skin_type,
+        concerns=concerns,
+        harmful_ingredients=harmful_ingredients,
+        allergies=allergies,
+        category=category,
+        language=language,
+    )
+    return ScanGuidance(
+        look_for=[
+            GuidanceLookForItem(
+                ingredient_type=str(item.get("ingredient_type") or ""),
+                why=str(item.get("why") or ""),
+            )
+            for item in (raw.get("look_for") or [])
+            if isinstance(item, dict)
+        ],
+        watch_out=[str(w) for w in (raw.get("watch_out") or [])],
+        texture_tip=str(raw.get("texture_tip") or ""),
+        disclaimer=str(raw.get("disclaimer") or ""),
+        category=str(raw.get("category") or "general"),
+    )
+
+
 def _build_scan_response(
     scan: ScanHistory,
     from_cache: bool,
@@ -1270,15 +1346,9 @@ def _build_scan_response(
     detected_product_name: str = "",
     detected_brand: str = "",
     user_name: str = "",
+    guidance: ScanGuidance | None = None,
 ) -> ScanAnalyzeResponse:
-    alts = scan.recommended_alternatives if scan.recommended_alternatives else []
-    parsed_alts: list[RecommendedAlternative] = []
-    for item in alts:
-        if isinstance(item, dict):
-            try:
-                parsed_alts.append(RecommendedAlternative.model_validate(item))
-            except Exception:
-                continue
+    # PROMPT 26: never return stored alternatives — old APKs get [].
     return ScanAnalyzeResponse(
         scan_id=scan.scan_id,
         compatibility_score=scan.compatibility_score,
@@ -1286,7 +1356,9 @@ def _build_scan_response(
         skin_type_compatibility=scan.skin_type_compatibility,
         harmful_ingredients=scan.harmful_ingredients,
         medical_verdict=_personalize_scan_text(scan.medical_verdict, user_name),
-        recommended_alternatives=parsed_alts,
+        recommended_alternatives=[],
+        alternatives=[],
+        guidance=guidance,
         natural_tip=_personalize_scan_text(
             getattr(scan, "natural_tip", "") or "", user_name
         ),
@@ -1401,17 +1473,17 @@ async def analyze_scan(
         dialect_bucket,
         sensitivity_level,
     )
-    allow_alternatives = can_access_feature(user, "smart_alternatives")
+    # soft-gate policy for smart_alternatives is unchanged in tier_gate.py;
+    # PROMPT 26 always returns [] regardless of tier (no product picks).
+    _ = can_access_feature(user, "smart_alternatives")
+
+    face_concerns = _latest_face_concerns(session, user_id)
 
     cached_scan = None
     if response_language == "ar":
         cached_scan = _find_cached_scan(session, ingredients_hash, skin_type)
-    cached_alts = (
-        getattr(cached_scan, "recommended_alternatives", None) or []
-        if cached_scan
-        else []
-    )
-    if cached_scan and len(cached_alts) >= 3:
+    # Cache no longer requires stored alternatives (PROMPT 26 removed them).
+    if cached_scan is not None:
         scan = _save_scan_result(
             session,
             user_id=user_id,
@@ -1423,7 +1495,7 @@ async def analyze_scan(
                 "skin_type_compatibility": cached_scan.skin_type_compatibility,
                 "harmful_ingredients": cached_scan.harmful_ingredients,
                 "medical_verdict": cached_scan.medical_verdict,
-                "recommended_alternatives": cached_alts if allow_alternatives else [],
+                "recommended_alternatives": [],
                 "natural_tip": getattr(cached_scan, "natural_tip", "") or "",
             },
         )
@@ -1448,6 +1520,13 @@ async def analyze_scan(
             )
         except Exception:
             logger.exception("points on product scan (cache) failed (non-fatal)")
+        guidance = _guidance_for_scan(
+            skin_type=skin_type,
+            concerns=face_concerns,
+            harmful_ingredients=scan.harmful_ingredients,
+            sensitivity_level=skin_profile.sensitivity_level,
+            language=response_language,
+        )
         return _build_scan_response(
             scan,
             from_cache=True,
@@ -1458,6 +1537,7 @@ async def analyze_scan(
             detected_product_name=detected_product_name,
             detected_brand=detected_brand,
             user_name=first_name(user.full_name),
+            guidance=guidance,
         )
 
     try:
@@ -1474,8 +1554,7 @@ async def analyze_scan(
     except Exception as exc:
         raise _http_502(exc, context="scan analyze_ingredients") from exc
 
-    if not allow_alternatives:
-        analysis["recommended_alternatives"] = []
+    analysis["recommended_alternatives"] = []
 
     scan = _save_scan_result(
         session,
@@ -1505,6 +1584,13 @@ async def analyze_scan(
         )
     except Exception:
         logger.exception("points on product scan failed (non-fatal)")
+    guidance = _guidance_for_scan(
+        skin_type=skin_type,
+        concerns=face_concerns,
+        harmful_ingredients=scan.harmful_ingredients,
+        sensitivity_level=skin_profile.sensitivity_level,
+        language=response_language,
+    )
     return _build_scan_response(
         scan,
         from_cache=False,
@@ -1515,6 +1601,7 @@ async def analyze_scan(
         detected_product_name=detected_product_name,
         detected_brand=detected_brand,
         user_name=first_name(user.full_name),
+        guidance=guidance,
     )
 
 
@@ -1540,14 +1627,9 @@ def _history_item_from_scan(
     *,
     user: User | None = None,
     language: str = "ar",
+    concerns: list[str] | None = None,
+    sensitivity_level: str | None = None,
 ) -> "ScanHistoryItemResponse":
-    alts: list[RecommendedAlternative] = []
-    for item in scan.recommended_alternatives or []:
-        if isinstance(item, dict):
-            try:
-                alts.append(RecommendedAlternative.model_validate(item))
-            except Exception:
-                continue
     stored_full: list[IngredientConflictWarning] = []
     for item in getattr(scan, "ingredient_conflicts", None) or []:
         if isinstance(item, dict):
@@ -1557,6 +1639,14 @@ def _history_item_from_scan(
                 continue
     vip_conflicts, basic_conflicts = _tier_conflict_payload(
         user, stored_full, language=language
+    )
+    # Guidance computed on read — never persisted; legacy alts stripped.
+    guidance = _guidance_for_scan(
+        skin_type=scan.skin_type,
+        concerns=concerns,
+        harmful_ingredients=scan.harmful_ingredients,
+        sensitivity_level=sensitivity_level,
+        language=language,
     )
     return ScanHistoryItemResponse(
         scan_id=scan.scan_id or 0,
@@ -1568,7 +1658,9 @@ def _history_item_from_scan(
         skin_type_compatibility=scan.skin_type_compatibility,
         harmful_ingredients=scan.harmful_ingredients,
         medical_verdict=_personalize_scan_text(scan.medical_verdict, user_name),
-        recommended_alternatives=alts,
+        recommended_alternatives=[],
+        alternatives=[],
+        guidance=guidance,
         natural_tip=_personalize_scan_text(
             getattr(scan, "natural_tip", "") or "", user_name
         ),
@@ -1589,6 +1681,8 @@ class ScanHistoryItemResponse(BaseModel):
     harmful_ingredients: list[HarmfulIngredient]
     medical_verdict: str
     recommended_alternatives: list[RecommendedAlternative] = []
+    alternatives: list[RecommendedAlternative] = []
+    guidance: ScanGuidance | None = None
     natural_tip: str = ""
     ingredient_conflicts: list[IngredientConflictWarning] = []
     ingredient_conflicts_basic: list[IngredientConflictBasicWarning] = []
@@ -1620,9 +1714,22 @@ def get_scan_history(
         cutoff_naive = cutoff.replace(tzinfo=None)
         query = query.where(ScanHistory.scan_date >= cutoff_naive)
     scans = session.exec(query.limit(limit)).all()
+    face_concerns = _latest_face_concerns(session, user_id)
+    skin_profile = session.exec(
+        select(SkinProfile).where(SkinProfile.user_id == user_id)
+    ).first()
+    sensitivity = getattr(skin_profile, "sensitivity_level", None) if skin_profile else None
+    lang = resolve_request_language(None, user) if user else "ar"
 
     return [
-        _history_item_from_scan(scan, user_name, user=user, language="ar")
+        _history_item_from_scan(
+            scan,
+            user_name,
+            user=user,
+            language=lang,
+            concerns=face_concerns,
+            sensitivity_level=sensitivity,
+        )
         for scan in scans
     ]
 
@@ -1641,7 +1748,20 @@ def get_scan_history_item(
         )
     user = session.get(User, user_id)
     user_name = first_name(getattr(user, "full_name", None))
-    return _history_item_from_scan(scan, user_name, user=user, language="ar")
+    face_concerns = _latest_face_concerns(session, user_id)
+    skin_profile = session.exec(
+        select(SkinProfile).where(SkinProfile.user_id == user_id)
+    ).first()
+    sensitivity = getattr(skin_profile, "sensitivity_level", None) if skin_profile else None
+    lang = resolve_request_language(None, user) if user else "ar"
+    return _history_item_from_scan(
+        scan,
+        user_name,
+        user=user,
+        language=lang,
+        concerns=face_concerns,
+        sensitivity_level=sensitivity,
+    )
 
 
 class TodayInsightResponse(BaseModel):
