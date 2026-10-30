@@ -132,9 +132,12 @@ def _generate_text_with_fallback(
 
 
 def _normalize_language(language: str | None) -> str:
-    if language and language.strip().lower().startswith("en"):
-        return "en"
-    return "ar"
+    """Normalize to 'ar' or 'en'. Only Arabic locales stay Arabic; unsupported
+    (fr/de/…) and empty/None fall back to English. Callers that want an Arabic
+    default (e.g. register) must pass \"ar\" explicitly."""
+    if language and language.strip().lower().startswith("ar"):
+        return "ar"
+    return "en"
 
 
 def _response_language_label(language: str) -> str:

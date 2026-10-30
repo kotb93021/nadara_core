@@ -180,25 +180,55 @@ SEED_RULES: list[dict[str, Any]] = [
 SEED_REWARDS: list[dict[str, Any]] = [
     {
         "title": "كوبون خصم",
+        "title_en": "Discount coupon",
         "description": "هنضيف المكافآت دي قريبًا",
+        "description_en": "We'll add these rewards soon",
         "type": "coupon",
     },
     {
         "title": "هدية للعناية بالبشرة",
+        "title_en": "Skincare gift",
         "description": "هنضيف المكافآت دي قريبًا",
+        "description_en": "We'll add these rewards soon",
         "type": "product",
     },
     {
         "title": "كود خصم حصري",
+        "title_en": "Exclusive promo code",
         "description": "هنضيف المكافآت دي قريبًا",
+        "description_en": "We'll add these rewards soon",
         "type": "code",
     },
     {
         "title": "مفاجأة",
+        "title_en": "Surprise",
         "description": "هنضيف المكافآت دي قريبًا",
+        "description_en": "We'll add these rewards soon",
         "type": "coupon",
     },
 ]
+
+# Fallback English when legacy rows lack title_en / description_en.
+_REWARD_EN_BY_AR_TITLE: dict[str, tuple[str, str]] = {
+    spec["title"]: (spec["title_en"], spec["description_en"]) for spec in SEED_REWARDS
+}
+
+
+def localized_reward_fields(row: Any, language: str) -> tuple[str, str]:
+    """Pick Arabic or English reward title/description for the request language."""
+    lang = (language or "en").lower()
+    title = getattr(row, "title", "") or ""
+    description = getattr(row, "description", "") or ""
+    if lang.startswith("ar"):
+        return title, description
+    title_en = (getattr(row, "title_en", None) or "").strip()
+    desc_en = (getattr(row, "description_en", None) or "").strip()
+    if not title_en or not desc_en:
+        mapped = _REWARD_EN_BY_AR_TITLE.get(title)
+        if mapped:
+            title_en = title_en or mapped[0]
+            desc_en = desc_en or mapped[1]
+    return title_en or title, desc_en or description
 
 
 @dataclass
@@ -360,6 +390,8 @@ def seed_rewards_placeholders(session: Session) -> int:
             Reward(
                 title=spec["title"],
                 description=spec["description"],
+                title_en=spec.get("title_en") or "",
+                description_en=spec.get("description_en") or "",
                 cost_points=None,
                 type=spec["type"],
                 partner_name=None,

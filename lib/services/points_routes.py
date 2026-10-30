@@ -18,12 +18,14 @@ from lib.services.points_service import (
     balance_payload,
     get_or_create_balance,
     ledger_rows,
+    localized_reward_fields,
     points_enabled,
     run_in_award_session,
     safe_award_event,
     validate_habit_day_key,
 )
-from models import Reward
+from lib.services.user_language import resolve_request_language
+from models import Reward, User
 from security import get_current_user_id
 
 router = APIRouter(prefix="/api/v1", tags=["points"])
@@ -153,29 +155,34 @@ def get_points_ledger(
 
 @router.get("/rewards", response_model=list[RewardItem])
 def list_rewards(
+    language: str | None = Query(default=None),
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
 ):
-    _ = user_id
+    user = session.get(User, user_id)
+    resolved = resolve_request_language(language, user)
     rows = session.exec(
         select(Reward).where(Reward.active == True).order_by(Reward.id)  # noqa: E712
     ).all()
-    return [
-        RewardItem(
-            id=int(r.id or 0),
-            title=r.title,
-            description=r.description,
-            cost_points=r.cost_points,
-            type=r.type,
-            partner_name=r.partner_name,
-            image_url=r.image_url,
-            stock=r.stock,
-            active=bool(r.active),
-            min_level=int(r.min_level or 0),
-            coming_soon=bool(r.coming_soon),
+    out: list[RewardItem] = []
+    for r in rows:
+        title, description = localized_reward_fields(r, resolved)
+        out.append(
+            RewardItem(
+                id=int(r.id or 0),
+                title=title,
+                description=description,
+                cost_points=r.cost_points,
+                type=r.type,
+                partner_name=r.partner_name,
+                image_url=r.image_url,
+                stock=r.stock,
+                active=bool(r.active),
+                min_level=int(r.min_level or 0),
+                coming_soon=bool(r.coming_soon),
+            )
         )
-        for r in rows
-    ]
+    return out
 
 
 @router.post("/rewards/{reward_id}/redeem")

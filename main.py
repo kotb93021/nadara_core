@@ -410,7 +410,7 @@ def update_my_language(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
 ):
-    """Persist app language preference (ar|en; unsupported → ar)."""
+    """Persist app language preference (ar|en; unsupported → en)."""
     user = session.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=401, detail="User not found.")

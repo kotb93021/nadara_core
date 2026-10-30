@@ -22,9 +22,9 @@ def test_normalize_user_language_matches_ai_contract():
     assert normalize_user_language("en") == "en"
     assert normalize_user_language("EN-US") == "en"
     assert normalize_user_language("ar") == "ar"
-    assert normalize_user_language("fr") == "ar"
-    assert normalize_user_language(None) == "ar"
-    assert normalize_user_language("") == "ar"
+    assert normalize_user_language("fr") == "en"
+    assert normalize_user_language(None) == "en"
+    assert normalize_user_language("") == "en"
 
 
 def test_resolve_request_language_falls_back_to_user(session: Session):
@@ -40,7 +40,7 @@ def test_resolve_request_language_falls_back_to_user(session: Session):
     assert resolve_request_language(None, user) == "en"
     assert resolve_request_language("", user) == "en"
     assert resolve_request_language("ar", user) == "ar"
-    assert resolve_request_language(None, None) == "ar"
+    assert resolve_request_language(None, None) == "en"
 
 
 def test_register_persists_language_default_and_override(client, session: Session):
@@ -74,7 +74,7 @@ def test_register_persists_language_default_and_override(client, session: Sessio
     assert r.status_code == 201, r.text
     assert r.json()["language"] == "en"
 
-    # Unsupported → ar
+    # Unsupported → en
     r = client.post(
         "/register",
         json={
@@ -85,7 +85,7 @@ def test_register_persists_language_default_and_override(client, session: Sessio
         },
     )
     assert r.status_code == 201, r.text
-    assert r.json()["language"] == "ar"
+    assert r.json()["language"] == "en"
 
 
 def test_me_language_endpoint(client, session: Session):
@@ -109,14 +109,14 @@ def test_me_language_endpoint(client, session: Session):
         json={"language": "de"},
     )
     assert r.status_code == 200
-    assert r.json()["language"] == "ar"
+    assert r.json()["language"] == "en"
 
 
 def test_email_subjects_and_bodies_ar_en_fallback():
     assert "أكّدي" in verification_email_subject("ar")
     assert "confirm" in verification_email_subject("en").lower()
-    assert "أكّدي" in verification_email_subject("fr")  # unsupported → ar
-    assert "أكّدي" in verification_email_subject(None)
+    assert "confirm" in verification_email_subject("fr").lower()  # unsupported → en
+    assert "confirm" in verification_email_subject(None).lower()
 
     assert "كلمة السر" in reset_password_email_subject("ar")
     assert "Reset" in reset_password_email_subject("en")

@@ -292,7 +292,7 @@ def _button(href: str, label: str) -> str:
 
 
 def _email_lang(language: str | None) -> str:
-    """ar | en — same normalizer as AI (unsupported → ar)."""
+    """ar | en — same normalizer as AI (unsupported → en)."""
     from lib.services.user_language import normalize_user_language
 
     return normalize_user_language(language)

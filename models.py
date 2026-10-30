@@ -470,6 +470,8 @@ class Reward(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     title: str = Field(default="")
     description: str = Field(default="")
+    title_en: str = Field(default="")
+    description_en: str = Field(default="")
     cost_points: Optional[int] = Field(default=None)
     # coupon | product | code
     type: str = Field(default="coupon", index=True)
