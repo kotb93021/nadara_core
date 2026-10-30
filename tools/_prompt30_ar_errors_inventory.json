@@ -1,0 +1,287 @@
+{
+  "total": 34,
+  "by_area": {
+    "auth": 5,
+    "onboarding": 6,
+    "other": 8,
+    "password": 1,
+    "points_rewards": 4,
+    "routine": 3,
+    "scan": 4,
+    "verification": 3
+  },
+  "hits": [
+    {
+      "path": "main.py",
+      "line": 151,
+      "area": "other",
+      "func": "_enforce_max_image_size",
+      "route": "",
+      "detail": "حجم الصورة كبير جداً. برجاء رفع صورة أصغر من 8 ميجابايت."
+    },
+    {
+      "path": "main.py",
+      "line": 260,
+      "area": "verification",
+      "func": "_register_user",
+      "route": "/verify-email",
+      "detail": "البريد الإلكتروني مسجّل مسبقًا"
+    },
+    {
+      "path": "main.py",
+      "line": 365,
+      "area": "auth",
+      "func": "login",
+      "route": "/login",
+      "detail": "البريد الإلكتروني أو كلمة المرور غير صحيحة"
+    },
+    {
+      "path": "main.py",
+      "line": 572,
+      "area": "onboarding",
+      "func": "save_profile",
+      "route": "/profile",
+      "detail": "تاريخ الميلاد غير صالح."
+    },
+    {
+      "path": "main.py",
+      "line": 646,
+      "area": "onboarding",
+      "func": "get_profile",
+      "route": "/profile",
+      "detail": "ملف البشرة غير موجود"
+    },
+    {
+      "path": "main.py",
+      "line": 705,
+      "area": "other",
+      "func": "log_period",
+      "route": "/period/log",
+      "detail": "المستخدمة غير موجودة"
+    },
+    {
+      "path": "main.py",
+      "line": 755,
+      "area": "other",
+      "func": "create_product",
+      "route": "/products",
+      "detail": "الباركود مسجّل مسبقًا"
+    },
+    {
+      "path": "main.py",
+      "line": 786,
+      "area": "other",
+      "func": "search_products",
+      "route": "/products/search",
+      "detail": "يجب توفير barcode أو query للبحث"
+    },
+    {
+      "path": "main.py",
+      "line": 1420,
+      "area": "scan",
+      "func": "analyze_scan",
+      "route": "/scan/analyze",
+      "detail": "الصورة المرسلة فارغة."
+    },
+    {
+      "path": "main.py",
+      "line": 1944,
+      "area": "routine",
+      "func": "generate_routine_from_products",
+      "route": "/routine/from-products",
+      "detail": "أضيفي منتجاً واحداً على الأقل."
+    },
+    {
+      "path": "main.py",
+      "line": 2249,
+      "area": "routine",
+      "func": "upsert_routine_daily_completion",
+      "route": "/routine/daily-completion",
+      "detail": "slot يجب أن يكون morning أو evening."
+    },
+    {
+      "path": "main.py",
+      "line": 2324,
+      "area": "routine",
+      "func": "_parse_routine_day",
+      "route": "/routine/daily-completion",
+      "detail": "تاريخ غير صالح. استخدمي YYYY-MM-DD."
+    },
+    {
+      "path": "main.py",
+      "line": 2357,
+      "area": "other",
+      "func": "submit_support_request",
+      "route": "/support/contact",
+      "detail": "اكتبي موضوعًا أوضح شوية."
+    },
+    {
+      "path": "main.py",
+      "line": 2362,
+      "area": "other",
+      "func": "submit_support_request",
+      "route": "/support/contact",
+      "detail": "اكتبي تفاصيل أكتر عن المشكلة."
+    },
+    {
+      "path": "main.py",
+      "line": 2369,
+      "area": "other",
+      "func": "submit_support_request",
+      "route": "/support/contact",
+      "detail": "إيميل التواصل غير صالح."
+    },
+    {
+      "path": "main.py",
+      "line": 2386,
+      "area": "other",
+      "func": "submit_support_request",
+      "route": "/support/contact",
+      "detail": "تعذّر إرسال الرسالة دلوقتي. حاولي بعد شوية."
+    },
+    {
+      "path": "main.py",
+      "line": 2412,
+      "area": "points_rewards",
+      "func": "analyze_face_shape_endpoint",
+      "route": "/face-shape",
+      "detail": "فيتشر شكل الوجه لم يعد متاحًا."
+    },
+    {
+      "path": "main.py",
+      "line": 2452,
+      "area": "points_rewards",
+      "func": "analyze_skin_type_endpoint",
+      "route": "/skin-type/analyze",
+      "detail": "الصورة المرسلة فارغة."
+    },
+    {
+      "path": "main.py",
+      "line": 2529,
+      "area": "onboarding",
+      "func": "update_skin_attributes",
+      "route": "/profile/skin-attributes",
+      "detail": "نوع بشرة غير صالح."
+    },
+    {
+      "path": "main.py",
+      "line": 2534,
+      "area": "onboarding",
+      "func": "update_skin_attributes",
+      "route": "/profile/skin-attributes",
+      "detail": "مستوى حساسية غير صالح."
+    },
+    {
+      "path": "main.py",
+      "line": 2543,
+      "area": "onboarding",
+      "func": "update_skin_attributes",
+      "route": "/profile/skin-attributes",
+      "detail": "ملف البشرة غير موجود"
+    },
+    {
+      "path": "main.py",
+      "line": 2556,
+      "area": "onboarding",
+      "func": "update_skin_attributes",
+      "route": "/profile/skin-attributes",
+      "detail": "بيانات الدورة غير موجودة"
+    },
+    {
+      "path": "main.py",
+      "line": 2589,
+      "area": "points_rewards",
+      "func": "analyze_color_endpoint",
+      "route": "/color-analysis",
+      "detail": "فيتشر تحليل الألوان الشخصية لم يعد متاحًا."
+    },
+    {
+      "path": "main.py",
+      "line": 2623,
+      "area": "scan",
+      "func": "analyze_face_scan",
+      "route": "/api/v1/face-scan/analyze",
+      "detail": "الصورة المرسلة فارغة."
+    },
+    {
+      "path": "main.py",
+      "line": 2789,
+      "area": "scan",
+      "func": "treatment_course_recommend",
+      "route": "/api/v1/face-scan/history",
+      "detail": "تعذر اقتراح منتجات للكورس العلاجي."
+    },
+    {
+      "path": "main.py",
+      "line": 2847,
+      "area": "scan",
+      "func": "check_ingredient_conflicts",
+      "route": "/api/v1/conflicts/check",
+      "detail": "أضيفي منتجاً واحداً على الأقل لفحص التعارض."
+    },
+    {
+      "path": "main.py",
+      "line": 3641,
+      "area": "points_rewards",
+      "func": "redeem_promo_code",
+      "route": "/api/v1/promo/redeem",
+      "detail": "كود غير صالح."
+    },
+    {
+      "path": "security.py",
+      "line": 59,
+      "area": "auth",
+      "func": "decode_access_token_user_id",
+      "route": "",
+      "detail": "توكن غير صالح"
+    },
+    {
+      "path": "security.py",
+      "line": 65,
+      "area": "auth",
+      "func": "decode_access_token_user_id",
+      "route": "",
+      "detail": "انتهت صلاحية التوكن"
+    },
+    {
+      "path": "security.py",
+      "line": 70,
+      "area": "auth",
+      "func": "decode_access_token_user_id",
+      "route": "",
+      "detail": "توكن غير صالح"
+    },
+    {
+      "path": "security.py",
+      "line": 94,
+      "area": "auth",
+      "func": "get_current_user_id",
+      "route": "",
+      "detail": "توكن غير صالح"
+    },
+    {
+      "path": "lib\\auth_email_routes.py",
+      "line": 186,
+      "area": "verification",
+      "func": "resend_verification",
+      "route": "",
+      "detail": "استني دقيقتين قبل ما تطلبي إيميل تحقق تاني."
+    },
+    {
+      "path": "lib\\auth_email_routes.py",
+      "line": 249,
+      "area": "password",
+      "func": "reset_password",
+      "route": "",
+      "detail": "رابط إعادة التعيين غير صالح أو منتهي الصلاحية."
+    },
+    {
+      "path": "lib\\auth_email_routes.py",
+      "line": 275,
+      "area": "verification",
+      "func": "verification_status",
+      "route": "",
+      "detail": "المستخدمة غير موجودة"
+    }
+  ]
+}

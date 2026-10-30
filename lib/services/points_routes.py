@@ -24,6 +24,7 @@ from lib.services.points_service import (
     safe_award_event,
     validate_habit_day_key,
 )
+from lib.services.api_errors import api_error
 from lib.services.user_language import resolve_request_language
 from models import Reward, User
 from security import get_current_user_id
@@ -67,22 +68,27 @@ class RewardItem(BaseModel):
 def post_points_event(
     request: Request,
     payload: PointsEventRequest,
+    language: str | None = Query(default=None),
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
 ):
     _ = request  # required by SlowAPI
+    user = session.get(User, user_id)
+    lang = resolve_request_language(language, user)
     event_type = (payload.event_type or "").strip()
     if event_type not in CLIENT_REPORTABLE_EVENTS:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="event_type غير مسموح من العميل.",
+        raise api_error(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "points_event_type_forbidden",
+            language=lang,
         )
     try:
         day = date.fromisoformat(payload.day_key.strip()[:10])
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="day_key غير صالح.",
+        raise api_error(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "points_day_key_invalid",
+            language=lang,
         ) from exc
 
     if not points_enabled():

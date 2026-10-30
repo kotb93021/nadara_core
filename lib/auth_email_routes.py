@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+
+from lib.services.api_errors import api_error
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, EmailStr, Field
 from sqlmodel import Session, select
@@ -183,9 +185,10 @@ async def resend_verification(
         ttl=_VERIFY_TTL,
         window=_RESEND_WINDOW,
     ):
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="استني دقيقتين قبل ما تطلبي إيميل تحقق تاني.",
+        raise api_error(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "verification_resend_wait",
+            language=payload.language,
         )
 
     # Unauthenticated: request language affects THIS email only — do not
@@ -246,9 +249,9 @@ def reset_password(
         payload.token,
         user.reset_password_token_expiry,
     ):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="رابط إعادة التعيين غير صالح أو منتهي الصلاحية.",
+        raise api_error(
+            status.HTTP_400_BAD_REQUEST,
+            "reset_link_invalid",
         )
 
     user.hashed_password = hash_password(payload.new_password)
@@ -272,7 +275,7 @@ def verification_status(
 ):
     user = session.get(User, user_id)
     if user is None:
-        raise HTTPException(status_code=404, detail="المستخدمة غير موجودة")
+        raise api_error(status.HTTP_404_NOT_FOUND, "user_not_found")
     return VerificationStatusResponse(
         email=user.email,
         email_verified=bool(user.email_verified),

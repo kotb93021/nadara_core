@@ -56,20 +56,26 @@ def decode_access_token_user_id(token: str) -> int:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         user_id = payload.get("user_id")
         if user_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="توكن غير صالح",
+            from lib.services.api_errors import api_error
+
+            raise api_error(
+                status.HTTP_401_UNAUTHORIZED,
+                "invalid_token",
             )
         return int(user_id)
     except jwt.ExpiredSignatureError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="انتهت صلاحية التوكن",
+        from lib.services.api_errors import api_error
+
+        raise api_error(
+            status.HTTP_401_UNAUTHORIZED,
+            "token_expired",
         ) from None
     except jwt.InvalidTokenError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="توكن غير صالح",
+        from lib.services.api_errors import api_error
+
+        raise api_error(
+            status.HTTP_401_UNAUTHORIZED,
+            "invalid_token",
         ) from None
 
 
@@ -91,8 +97,10 @@ def get_current_user_id(
     with Session(engine) as session:
         user = session.get(User, user_id)
         if user is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="توكن غير صالح",
+            from lib.services.api_errors import api_error
+
+            raise api_error(
+                status.HTTP_401_UNAUTHORIZED,
+                "invalid_token",
             )
     return user_id

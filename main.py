@@ -113,6 +113,10 @@ from lib.services.latest_routine import (
     KIND_OWNED_PRODUCTS,
     upsert_latest_routine,
 )
+from lib.services.api_errors import (
+    api_error,
+    register_api_error_handlers,
+)
 from lib.services.user_language import (
     apply_user_language,
     normalize_user_language,
@@ -132,25 +136,18 @@ logger = logging.getLogger(__name__)
 # Prevents memory exhaustion from oversized uploads (product photos / selfies).
 MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB
 
-# Generic client-facing 502 — never include exception text in the response.
-_CLIENT_502_DETAIL = "حصل خطأ، حاولي تاني."
-
-
 def _http_502(exc: BaseException, *, context: str) -> HTTPException:
     """Log the full exception server-side; return a safe generic detail."""
     # Prefer active exception traceback when called from an `except` block.
     logger.exception("%s (%s)", context, type(exc).__name__)
-    return HTTPException(
-        status_code=status.HTTP_502_BAD_GATEWAY,
-        detail=_CLIENT_502_DETAIL,
-    )
+    return api_error(status.HTTP_502_BAD_GATEWAY, "server_error_retry")
 
 
 def _enforce_max_image_size(image_bytes: bytes) -> None:
     if len(image_bytes) > MAX_IMAGE_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail="حجم الصورة كبير جداً. برجاء رفع صورة أصغر من 8 ميجابايت.",
+        raise api_error(
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            "image_too_large",
         )
 
 
@@ -187,6 +184,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Nadara Core | صيدلي البشرة الذكي", lifespan=lifespan)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+register_api_error_handlers(app)
 app.include_router(auth_email_router)
 app.include_router(points_router)
 
@@ -257,9 +255,10 @@ async def _register_user(
 ) -> RegisterResponse:
     existing_user = session.exec(select(User).where(User.email == payload.email)).first()
     if existing_user:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="البريد الإلكتروني مسجّل مسبقًا",
+        raise api_error(
+            status.HTTP_400_BAD_REQUEST,
+            "email_already_registered",
+            language=payload.language,
         )
 
     encrypted_pass = hash_password(payload.password)
@@ -362,9 +361,9 @@ def login(
 ):
     user = session.exec(select(User).where(User.email == payload.email)).first()
     if not user or not verify_password(payload.password, user.hashed_password):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="البريد الإلكتروني أو كلمة المرور غير صحيحة",
+        raise api_error(
+            status.HTTP_401_UNAUTHORIZED,
+            "invalid_credentials",
         )
 
     access_token = create_access_token(user.user_id)
@@ -569,9 +568,10 @@ def save_profile(
     resolved_age_range = payload.age_range.strip()
     if payload.birth_date is not None:
         if payload.birth_date > date.today():
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="تاريخ الميلاد غير صالح.",
+            raise api_error(
+                status.HTTP_400_BAD_REQUEST,
+                "invalid_birth_date",
+                language=getattr(payload, "language", None),
             )
         user.birth_date = payload.birth_date
         resolved_age_range = _age_range_from_birth_date(payload.birth_date)
@@ -643,10 +643,7 @@ def get_profile(
         select(SkinProfile).where(SkinProfile.user_id == user_id)
     ).first()
     if skin_profile is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="ملف البشرة غير موجود",
-        )
+        raise api_error(status.HTTP_404_NOT_FOUND, "profile_not_found")
 
     user = session.get(User, user_id)
     birth = getattr(user, "birth_date", None) if user is not None else None
@@ -702,10 +699,7 @@ def log_period(
 ):
     user = session.get(User, user_id)
     if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="المستخدمة غير موجودة",
-        )
+        raise api_error(status.HTTP_404_NOT_FOUND, "user_not_found")
 
     cycle = MenstrualCycle(
         user_id=user_id,
@@ -752,10 +746,7 @@ def create_product(
             select(Product).where(Product.barcode == payload.barcode)
         ).first()
         if existing_product:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="الباركود مسجّل مسبقًا",
-            )
+            raise api_error(status.HTTP_400_BAD_REQUEST, "barcode_already_registered")
 
     product = Product(
         product_name=payload.product_name,
@@ -783,10 +774,7 @@ def search_products(
     session: Session = Depends(get_session),
 ):
     if not barcode and not query:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="يجب توفير barcode أو query للبحث",
-        )
+        raise api_error(status.HTTP_400_BAD_REQUEST, "product_search_query_required")
 
     statement = select(Product)
 
@@ -1417,10 +1405,7 @@ async def analyze_scan(
     if image is not None:
         image_bytes = await image.read()
         if not image_bytes:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="الصورة المرسلة فارغة.",
-            )
+            raise api_error(status.HTTP_400_BAD_REQUEST, "empty_image")
         _enforce_max_image_size(image_bytes)
         mime_type = image.content_type or "image/jpeg"
         try:
@@ -1941,10 +1926,7 @@ def generate_routine_from_products(
     skin_profile = _require_skin_profile(session, user_id)
     cleaned = [p.strip() for p in payload.products if p and p.strip()]
     if not cleaned:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="أضيفي منتجاً واحداً على الأقل.",
-        )
+        raise api_error(status.HTTP_400_BAD_REQUEST, "routine_needs_product")
 
     cycle_phase = _user_cycle_phase(session, user_id)
     response_language = resolve_request_language(payload.language, user)
@@ -2246,10 +2228,7 @@ def upsert_routine_daily_completion(
     """Upsert morning/evening completed boolean; award points on False→True."""
     slot = (payload.slot or "").strip().lower()
     if slot not in {"morning", "evening"}:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="slot يجب أن يكون morning أو evening.",
-        )
+        raise api_error(status.HTTP_400_BAD_REQUEST, "routine_slot_invalid")
     day = _parse_routine_day(payload.date)
     row = session.exec(
         select(RoutineDailyCompletion).where(
@@ -2321,10 +2300,7 @@ def _parse_routine_day(raw: str | None) -> date:
     try:
         return date.fromisoformat(str(raw).strip()[:10])
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="تاريخ غير صالح. استخدمي YYYY-MM-DD.",
-        ) from exc
+        raise api_error(status.HTTP_400_BAD_REQUEST, "routine_date_invalid") from exc
 
 
 class SupportRequestPayload(BaseModel):
@@ -2354,22 +2330,13 @@ async def submit_support_request(
     subject = (payload.subject or "").strip()
     body = (payload.body or "").strip()
     if len(subject) < 3:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="اكتبي موضوعًا أوضح شوية.",
-        )
+        raise api_error(status.HTTP_400_BAD_REQUEST, "support_subject_required")
     if len(body) < 10:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="اكتبي تفاصيل أكتر عن المشكلة.",
-        )
+        raise api_error(status.HTTP_400_BAD_REQUEST, "support_details_required")
 
     contact = (payload.contact_email or user.email or "").strip()
     if "@" not in contact:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="إيميل التواصل غير صالح.",
-        )
+        raise api_error(status.HTTP_400_BAD_REQUEST, "support_email_invalid")
 
     from lib.services.email_service import send_support_request_email
 
@@ -2383,10 +2350,7 @@ async def submit_support_request(
         user_name=user.full_name or "",
     )
     if not sent:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="تعذّر إرسال الرسالة دلوقتي. حاولي بعد شوية.",
-        )
+        raise api_error(status.HTTP_502_BAD_GATEWAY, "support_send_failed")
 
     return SupportRequestResponse(
         message="وصلتنا رسالتك، هنرد عليكِ خلال 24-48 ساعة على إيميلك 🌸",
@@ -2409,10 +2373,7 @@ async def analyze_face_shape_endpoint(
 ):
     """Retired feature: no Gemini call and no database writes."""
     _ = user_id
-    raise HTTPException(
-        status_code=status.HTTP_410_GONE,
-        detail="فيتشر شكل الوجه لم يعد متاحًا.",
-    )
+    raise api_error(status.HTTP_410_GONE, "face_shape_unavailable")
 
 
 # Tunable: reject visual skin-type results below this Gemini confidence (%).
@@ -2449,10 +2410,7 @@ async def analyze_skin_type_endpoint(
     _require_skin_profile(session, user_id)
     image_bytes = await image.read()
     if not image_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="الصورة المرسلة فارغة.",
-        )
+        raise api_error(status.HTTP_400_BAD_REQUEST, "empty_image")
     _enforce_max_image_size(image_bytes)
 
     mime_type = image.content_type or "image/jpeg"
@@ -2526,24 +2484,15 @@ def update_skin_attributes(
     skin_type = payload.skin_type.strip().lower()
     sensitivity = payload.sensitivity_level.strip().lower()
     if skin_type not in SKIN_TYPE_IDS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="نوع بشرة غير صالح.",
-        )
+        raise api_error(status.HTTP_400_BAD_REQUEST, "invalid_skin_type")
     if sensitivity not in SENSITIVITY_LEVEL_IDS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="مستوى حساسية غير صالح.",
-        )
+        raise api_error(status.HTTP_400_BAD_REQUEST, "invalid_sensitivity")
 
     skin_profile = session.exec(
         select(SkinProfile).where(SkinProfile.user_id == user_id)
     ).first()
     if skin_profile is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="ملف البشرة غير موجود",
-        )
+        raise api_error(status.HTTP_404_NOT_FOUND, "profile_not_found")
 
     skin_profile.skin_type = skin_type
     skin_profile.sensitivity_level = sensitivity
@@ -2553,10 +2502,7 @@ def update_skin_attributes(
 
     cycle = _get_latest_cycle(session, user_id)
     if cycle is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="بيانات الدورة غير موجودة",
-        )
+        raise api_error(status.HTTP_404_NOT_FOUND, "cycle_data_missing")
 
     return ProfileSaveResponse(
         message="تم تحديث نوع البشرة والحساسية",
@@ -2586,10 +2532,7 @@ async def analyze_color_endpoint(
 ):
     """Retired feature: no Gemini call and no database writes."""
     _ = user_id
-    raise HTTPException(
-        status_code=status.HTTP_410_GONE,
-        detail="فيتشر تحليل الألوان الشخصية لم يعد متاحًا.",
-    )
+    raise api_error(status.HTTP_410_GONE, "color_analysis_unavailable")
 
 
 class FaceScanResponse(BaseModel):
@@ -2620,10 +2563,7 @@ async def analyze_face_scan(
     skin_profile = _require_skin_profile(session, user_id)
     image_bytes = await image.read()
     if not image_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="الصورة المرسلة فارغة.",
-        )
+        raise api_error(status.HTTP_400_BAD_REQUEST, "empty_image")
     _enforce_max_image_size(image_bytes)
 
     mime_type = image.content_type or "image/jpeg"
@@ -2786,10 +2726,7 @@ async def treatment_course_recommend(
         if isinstance(item, dict) and str(item.get("product_name") or "").strip()
     ]
     if not products:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="تعذر اقتراح منتجات للكورس العلاجي.",
-        )
+        raise api_error(status.HTTP_502_BAD_GATEWAY, "treatment_suggest_failed")
 
     return TreatmentCourseRecommendResponse(
         course_title=str(data.get("course_title") or "15-day glow course"),
@@ -2844,10 +2781,7 @@ def check_ingredient_conflicts(
     skipped_count = len(skipped_names)
 
     if checked_count < 1 and skipped_count < 1:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="أضيفي منتجاً واحداً على الأقل لفحص التعارض.",
-        )
+        raise api_error(status.HTTP_400_BAD_REQUEST, "conflicts_need_product")
 
     response_language = resolve_request_language(payload.language, user)
     if checked_count < 1:
@@ -3434,23 +3368,27 @@ def chat_send(
         raise HTTPException(status_code=401, detail="User not found.")
 
     message = (payload.message or "").strip()
+    chat_lang = resolve_request_language(payload.language, user)
     if not message:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="message_required",
+        raise api_error(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "message_required",
+            language=chat_lang,
         )
     if len(message) > CHAT_MAX_INPUT_CHARS:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="message_too_long",
+        raise api_error(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "message_too_long",
+            language=chat_lang,
         )
 
     try:
         source = validate_source(payload.source)
     except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="invalid_source",
+        raise api_error(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "invalid_source",
+            language=chat_lang,
         ) from None
 
     try:
@@ -3460,10 +3398,11 @@ def chat_send(
             source=source,
             context_id=payload.context_id,
         )
-    except PermissionError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=str(exc.args[0] if exc.args else "context_id_forbidden"),
+    except PermissionError:
+        raise api_error(
+            status.HTTP_403_FORBIDDEN,
+            "context_id_forbidden",
+            language=chat_lang,
         ) from None
 
     # Distress / self-harm / eating / appearance / minor+strong actives:
@@ -3523,14 +3462,16 @@ def chat_send(
     try:
         acquire_chat_inflight(user_id)
     except ChatInFlightError:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="chat_in_flight",
+        raise api_error(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "chat_in_flight",
+            language=chat_lang,
         ) from None
     except ChatRateLimitError:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="chat_min_interval",
+        raise api_error(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "chat_min_interval",
+            language=chat_lang,
         ) from None
 
     reserved = False
@@ -3638,10 +3579,7 @@ def redeem_promo_code(
 
     code = (payload.code or "").strip().upper()
     if not code or not PROMO_BETA_CODE or code != PROMO_BETA_CODE:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="كود غير صالح.",
-        )
+        raise api_error(status.HTTP_400_BAD_REQUEST, "promo_code_invalid")
 
     already = session.exec(
         select(PromoRedemption).where(
