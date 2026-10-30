@@ -22,6 +22,15 @@ from ai_service import (
     first_name,
     generate_chat_reply,
 )
+from lib.services.chat_context import (
+    ChatContextPayload,
+    build_chat_context_block,
+    context_rules_block,
+    feature_map_block,
+    normalize_context_language,
+    parse_context_payload,
+    whitelist_client_context,
+)
 from lib.services.chat_templates import (
     crisis_reply,
     mild_distress_reply,
@@ -55,6 +64,7 @@ ChatSource = Literal[
     "product_scan",
     "daily_tip",
     "treatment",
+    "safety_hub",
 ]
 
 CHAT_SOURCES: frozenset[str] = frozenset(
@@ -65,6 +75,7 @@ CHAT_SOURCES: frozenset[str] = frozenset(
         "product_scan",
         "daily_tip",
         "treatment",
+        "safety_hub",
     }
 )
 
@@ -479,8 +490,8 @@ def resolve_context_id(
             raise PermissionError("context_id_forbidden")
         return
 
-    # home / owned_routine / daily_tip: context_id is not used; reject if sent
-    # so clients cannot smuggle foreign ids.
+    # home / owned_routine / daily_tip / safety_hub: context_id is not used;
+    # reject if sent so clients cannot smuggle foreign ids.
     raise PermissionError("context_id_not_applicable")
 
 
@@ -503,13 +514,16 @@ def build_profile_summary(
     *,
     source: str = "home",
     context_id: int | None = None,
+    context: ChatContextPayload | dict | None = None,
+    client_context: dict | None = None,
+    language: str | None = None,
 ) -> tuple[str, str]:
     """Compact server-built summary. Returns (summary_text, locked_phase).
 
     Latest routine + owned products come from UserLatestRoutine (sanitized,
     treated as untrusted data in the prompt). Face-scan / product-scan rows
-    are included when context_id points at the user's own record, else the
-    latest face scan is used as a soft hint.
+    are included when context_id / context.id points at the user's own record.
+    Additive `context` + capped `client_context` deepen grounding (PROMPT 34A).
     """
     user_id = user.user_id or 0
     skin = session.exec(
@@ -517,6 +531,10 @@ def build_profile_summary(
     ).first()
     phase = _latest_cycle_phase(session, user_id)
     phase_lock = _PHASE_PROMPT_LOCK.get(phase, _PHASE_PROMPT_LOCK["normal"])
+    lang = normalize_context_language(language or getattr(user, "language", None))
+    payload = parse_context_payload(
+        context, fallback_source=source, fallback_id=context_id
+    )
 
     parts: list[str] = [
         f"- first_name: {first_name(user.full_name) or 'user'}",
@@ -529,8 +547,13 @@ def build_profile_summary(
     ]
 
     face: FaceScan | None = None
-    if context_id is not None and source in {"face_scan", "treatment"}:
-        face = session.get(FaceScan, context_id)
+    face_id = payload.id if payload.type in {"face_scan", "treatment"} else None
+    if face_id is None and context_id is not None and source in {"face_scan", "treatment"}:
+        face_id = context_id
+    if face_id is not None:
+        face = session.get(FaceScan, face_id)
+        if face is not None and face.user_id != user_id:
+            face = None
     if face is None:
         face = session.exec(
             select(FaceScan)
@@ -548,8 +571,13 @@ def build_profile_summary(
             f"summary={(face.summary or '')[:160]}"
         )
 
-    if context_id is not None and source == "product_scan":
-        scan = session.get(ScanHistory, context_id)
+    # Legacy thin product_scan line kept for older prompt shape / brand allowlist
+    # brackets; rich grounding lives in the ChatContextBuilder block below.
+    scan_id = payload.id if payload.type == "product_scan" else None
+    if scan_id is None and context_id is not None and source == "product_scan":
+        scan_id = context_id
+    if scan_id is not None:
+        scan = session.get(ScanHistory, scan_id)
         if scan is not None and scan.user_id == user_id:
             parts.append(
                 "- product_scan_context: "
@@ -585,12 +613,25 @@ def build_profile_summary(
         select(UserLatestRoutine).where(UserLatestRoutine.user_id == user_id)
     ).first()
     parts.extend(format_routine_prompt_lines(compact_routine_for_chat(latest)))
-    parts.append(f"- entry_source: {source}")
+    parts.append(f"- entry_source: {payload.type}")
+
+    # PROMPT 34A — rich grounded DATA block (budgeted, sanitized).
+    grounded = build_chat_context_block(
+        session,
+        user,
+        context=payload,
+        client_context=whitelist_client_context(client_context),
+        language=lang,
+    )
+    if grounded:
+        parts.append(grounded)
+        parts.append(feature_map_block(lang))
+        parts.append(context_rules_block(lang))
 
     summary = "\n".join(parts)
-    # Soft token budget: keep under ~600 tokens (~2.4k chars rough).
-    if len(summary) > 2400:
-        summary = summary[:2400] + "…"
+    # Soft overall cap (context block already self-budgets ~700 tokens).
+    if len(summary) > 4200:
+        summary = summary[:4200] + "…"
     return summary, phase
 
 
@@ -644,10 +685,18 @@ def generate_settled_reply(
     language: str,
     source: str,
     context_id: int | None,
+    context: ChatContextPayload | dict | None = None,
+    client_context: dict | None = None,
 ) -> str:
     """Call Gemini with DB profile + history. Raises on failure / phase block."""
     summary, phase = build_profile_summary(
-        session, user, source=source, context_id=context_id
+        session,
+        user,
+        source=source,
+        context_id=context_id,
+        context=context,
+        client_context=client_context,
+        language=language,
     )
     history_rows = load_chat_history(session, user_id=user.user_id or 0)
     history = [{"role": r.role, "text": r.text} for r in history_rows]

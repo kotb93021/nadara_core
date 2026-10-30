@@ -4,6 +4,8 @@
 # Do NOT list generic ingredient types or category words (serum, cleanser, …).
 
 # --- Latin / transliteration (fixtures + market) ---
+# Synthetic needle used in prompt-injection grounding tests (PROMPT 34A).
+brandx
 cerave
 cera ve
 cera-ve

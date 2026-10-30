@@ -79,6 +79,13 @@ from models import (
     User,
     UserLatestRoutine,
 )
+from lib.services.chat_context import (
+    build_contextual_greeting,
+    normalize_context_language,
+    parse_context_payload,
+    resolve_greeting_object_name,
+    whitelist_client_context,
+)
 from lib.services.chat_service import (
     CHAT_FEATURE,
     CHAT_MAX_INPUT_CHARS,
@@ -3252,6 +3259,11 @@ def delete_account(
 # never reserve — they do not consume.
 
 
+class ChatSuggestedQuestion(BaseModel):
+    code: str
+    text: str
+
+
 class ChatStatusResponse(BaseModel):
     allowed: bool
     tier: str
@@ -3262,6 +3274,17 @@ class ChatStatusResponse(BaseModel):
     required_tier: str | None = None
     # Documented for clients: quota day is UTC, not device-local checklist day.
     day_boundary: str = "utc"
+    # PROMPT 34A — deterministic greeting when context_type is supplied (no quota).
+    greeting: str | None = None
+    suggested_questions: list[ChatSuggestedQuestion] | None = None
+    greeting_context_type: str | None = None
+
+
+class ChatContextIn(BaseModel):
+    """Additive feature context. Old APKs omit this and keep using source/context_id."""
+
+    type: str
+    id: int | None = None
 
 
 class ChatSendRequest(BaseModel):
@@ -3269,8 +3292,12 @@ class ChatSendRequest(BaseModel):
     language: str | None = None
     source: str = "home"
     # Optional id that MUST belong to the auth user for face_scan/product_scan/
-    # treatment. Free-form client_context is intentionally not accepted.
+    # treatment. Kept for old APKs.
     context_id: int | None = None
+    # PROMPT 34A — preferred over source when present.
+    context: ChatContextIn | None = None
+    # Whitelisted, size-capped client hints only (routine summary, hub, tip…).
+    client_context: dict | None = None
 
 
 class ChatSendResponse(BaseModel):
@@ -3329,11 +3356,60 @@ def _chat_quota_snapshot(session: Session, user: User) -> ChatStatusResponse:
 def chat_status(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
+    context_type: str | None = Query(default=None),
+    context_id: int | None = Query(default=None),
+    language: str | None = Query(default=None),
 ):
+    """Quota snapshot. Optional context_type → deterministic greeting (no quota)."""
     user = session.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=401, detail="User not found.")
-    return _chat_quota_snapshot(session, user)
+    snap = _chat_quota_snapshot(session, user)
+    if context_type:
+        lang = normalize_context_language(
+            language or resolve_request_language(None, user)
+        )
+        payload = parse_context_payload(
+            {"type": context_type, "id": context_id},
+            fallback_source=context_type,
+            fallback_id=context_id,
+        )
+        # Ownership check when an id is supplied for scan types.
+        if payload.id is not None and payload.type in {
+            "product_scan",
+            "face_scan",
+            "treatment",
+        }:
+            try:
+                resolve_context_id(
+                    session,
+                    user_id=user_id,
+                    source=(
+                        "product_scan"
+                        if payload.type == "product_scan"
+                        else "face_scan"
+                    ),
+                    context_id=payload.id,
+                )
+            except PermissionError:
+                payload = parse_context_payload(
+                    {"type": payload.type, "id": None}
+                )
+        obj_name = resolve_greeting_object_name(
+            session, user, context=payload
+        )
+        greets = build_contextual_greeting(
+            context_type=payload.type,
+            object_name=obj_name,
+            language=lang,
+        )
+        snap.greeting = greets["greeting"]
+        snap.suggested_questions = [
+            ChatSuggestedQuestion(code=q["code"], text=q["text"])
+            for q in greets["suggested_questions"]
+        ]
+        snap.greeting_context_type = greets["context_type"]
+    return snap
 
 
 @app.get("/api/v1/chat/history", response_model=list[ChatHistoryItem])
@@ -3396,12 +3472,40 @@ def chat_send(
             language=chat_err_lang,
         ) from None
 
+    # Additive context object preferred; fall back to legacy source/context_id.
+    ctx_payload = parse_context_payload(
+        payload.context.model_dump() if payload.context is not None else None,
+        fallback_source=source,
+        fallback_id=payload.context_id,
+    )
+    # When context.type is a known source, align resolve_context_id source.
+    resolve_source = (
+        ctx_payload.type
+        if ctx_payload.type in {
+            "home",
+            "owned_routine",
+            "face_scan",
+            "product_scan",
+            "daily_tip",
+            "treatment",
+            "safety_hub",
+        }
+        else source
+    )
+    try:
+        source = validate_source(resolve_source)
+    except ValueError:
+        source = validate_source(payload.source)
+
+    effective_context_id = (
+        ctx_payload.id if ctx_payload.id is not None else payload.context_id
+    )
     try:
         resolve_context_id(
             session,
             user_id=user_id,
             source=source,
-            context_id=payload.context_id,
+            context_id=effective_context_id,
         )
     except PermissionError:
         raise api_error(
@@ -3409,6 +3513,8 @@ def chat_send(
             "context_id_forbidden",
             language=chat_err_lang,
         ) from None
+
+    client_ctx = whitelist_client_context(payload.client_context)
 
     # Distress / self-harm / eating / appearance / minor+strong actives:
     # canned reply, NO quota.
@@ -3508,7 +3614,9 @@ def chat_send(
                 message=message,
                 language=resolve_request_language(payload.language, user),
                 source=source,
-                context_id=payload.context_id,
+                context_id=effective_context_id,
+                context={"type": ctx_payload.type, "id": ctx_payload.id},
+                client_context=client_ctx,
             )
         except Exception as exc:
             # Release reservation on Gemini failure / phase fallback / empty.
