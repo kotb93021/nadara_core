@@ -78,15 +78,35 @@ def test_saved_on_general_generate(client, session):
 
 
 def test_saved_on_owned_products_and_overwrite(client, session):
+    from models import ScanHistory
+
     token = _paid(client, session, "lr.owned@example.com")
+    user = user_by_email(session, "lr.owned@example.com")
+    uid = user.user_id or 0
+    # PROMPT 27A: only scan-passing products are saved — seed eligible scans.
+    for label in ("CeraVe Foam", "La Roche Serum"):
+        session.add(
+            ScanHistory(
+                user_id=uid,
+                ingredients_text=f"PRODUCT: {label}\nAqua, Glycerin",
+                skin_type="oily",
+                ingredients_hash=f"lr-{label}",
+                compatibility_score=0.8,
+                safety_score=8,
+                skin_type_compatibility=True,
+                harmful_ingredients=[],
+                medical_verdict="",
+                recommended_alternatives=[],
+                natural_tip="",
+            )
+        )
+    session.commit()
     first = client.post(
         "/routine/from-products",
         headers=auth_header(token),
         json={"products": ["CeraVe Foam", "La Roche Serum"], "language": "ar"},
     )
     assert first.status_code == 200, first.text
-    user = user_by_email(session, "lr.owned@example.com")
-    uid = user.user_id or 0
     row = session.exec(
         select(UserLatestRoutine).where(UserLatestRoutine.user_id == uid)
     ).first()

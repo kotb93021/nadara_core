@@ -57,7 +57,31 @@ def _face(client, token: str):
     )
 
 
-def _from_products(client, token: str):
+def _from_products(client, token: str, session=None, email: str | None = None):
+    # PROMPT 27A: Gemini routine needs ≥1 eligible (scan-passing) product.
+    if session is not None and email:
+        from models import ScanHistory, User
+        from sqlmodel import select
+
+        user = session.exec(select(User).where(User.email == email)).first()
+        if user is not None:
+            for label in ("CeraVe Cleanser", "The Ordinary Niacinamide"):
+                session.add(
+                    ScanHistory(
+                        user_id=user.user_id,
+                        ingredients_text=f"PRODUCT: {label}\nAqua, Glycerin",
+                        skin_type="oily",
+                        ingredients_hash=f"tier-{email}-{label}",
+                        compatibility_score=0.8,
+                        safety_score=8,
+                        skin_type_compatibility=True,
+                        harmful_ingredients=[],
+                        medical_verdict="",
+                        recommended_alternatives=[],
+                        natural_tip="",
+                    )
+                )
+            session.commit()
     return client.post(
         "/routine/from-products",
         headers=auth_header(token),
@@ -145,8 +169,9 @@ def test_standard_face_scan_allowed(client, session):
 
 
 def test_standard_routine_from_products_allowed(client, session):
-    token = _user(client, session, "tier.std.rfp@example.com", "standard")
-    response = _from_products(client, token)
+    email = "tier.std.rfp@example.com"
+    token = _user(client, session, email, "standard")
+    response = _from_products(client, token, session=session, email=email)
     assert response.status_code == 200, response.text
     assert len(response.json()["morning_steps"]) >= 1
 
@@ -180,8 +205,9 @@ def test_vip_face_scan_allowed(client, session):
 
 
 def test_vip_routine_from_products_allowed(client, session):
-    token = _user(client, session, "tier.vip.rfp@example.com", "vip")
-    assert _from_products(client, token).status_code == 200
+    email = "tier.vip.rfp@example.com"
+    token = _user(client, session, email, "vip")
+    assert _from_products(client, token, session=session, email=email).status_code == 200
 
 
 def test_vip_conflicts_allowed(client, session):

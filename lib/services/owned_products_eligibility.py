@@ -1,0 +1,400 @@
+"""Eligibility + category grouping for /routine/from-products (PROMPT 27A).
+
+Eligibility reuses the mobile scan ``isSafe`` rule — invent no new thresholds.
+Category mapping is deterministic (keyword map); model classification is a
+last-resort hook that currently returns None (unknown).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from lib.services.ingredient_guidance import (
+    BANNED_BRAND_NEEDLES,
+    guidance_contains_banned_brand,
+    guidance_for_category,
+)
+
+# ---------------------------------------------------------------------------
+# Eligibility — same rule as Flutter ScanAnalysisResult.isSafe /
+# ScanHistoryItem.isSafe (lib/models/scan_analysis_result.dart).
+# ---------------------------------------------------------------------------
+SAFE_MIN_SAFETY_SCORE = 7  # from mobile isSafe
+
+ROUTINE_CATEGORIES: tuple[str, ...] = (
+    "cleanser",
+    "toner",
+    "treatment",
+    "moisturizer",
+    "sunscreen",
+    "exfoliant",
+    "mask",
+    "eye_care",
+    "unknown",
+)
+
+REQUIRED_CORE: tuple[str, ...] = ("cleanser", "moisturizer", "sunscreen")
+
+CHAT_PREFILL_KEY = "routine_from_products_missing"
+
+# Keyword map: category → needles (EN + AR). Longer / specific first via sorted match.
+_CATEGORY_NEEDLES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "sunscreen",
+        (
+            "sunscreen",
+            "sun screen",
+            "spf",
+            "واقي شمس",
+            "واقى شمس",
+            "sunblock",
+            "uv protection",
+        ),
+    ),
+    (
+        "exfoliant",
+        (
+            "exfoliant",
+            "exfoliating",
+            "peel",
+            "scrubs",
+            "scrub",
+            "aha",
+            "bha",
+            "مقشر",
+            "تقشير",
+            "retinoid",
+            "retinol",
+            "tretinoin",
+            "ريتينول",
+        ),
+    ),
+    (
+        "eye_care",
+        (
+            "eye cream",
+            "eye serum",
+            "eye care",
+            "under eye",
+            "كريم عين",
+            "حول العين",
+        ),
+    ),
+    (
+        "cleanser",
+        (
+            "cleanser",
+            "cleansing",
+            "face wash",
+            "facial wash",
+            "wash",
+            "foam cleanser",
+            "غسول",
+            "منظف",
+            "تنظيف",
+        ),
+    ),
+    (
+        "moisturizer",
+        (
+            "moisturizer",
+            "moisturiser",
+            "moisturizing",
+            "hydrating cream",
+            "face cream",
+            "مرطب",
+            "كريم مرطب",
+            "كريم وجه",
+        ),
+    ),
+    (
+        "toner",
+        (
+            "toner",
+            "toning",
+            "تونر",
+            "تونيك",
+        ),
+    ),
+    (
+        "treatment",
+        (
+            "serum",
+            "ampoule",
+            "treatment",
+            "active",
+            "سيروم",
+            "أمبول",
+            "امبول",
+        ),
+    ),
+    (
+        "mask",
+        (
+            "mask",
+            "sheet mask",
+            "clay mask",
+            "ماسك",
+            "قناع",
+        ),
+    ),
+)
+
+# When a name hits multiple categories, prefer this order (more specific first).
+_CATEGORY_PRIORITY: tuple[str, ...] = (
+    "sunscreen",
+    "exfoliant",
+    "eye_care",
+    "cleanser",
+    "moisturizer",
+    "toner",
+    "treatment",
+    "mask",
+)
+
+
+def scan_is_concerning(scan: Any) -> bool:
+    """True when the scan would NOT pass mobile ``isSafe``."""
+    if scan is None:
+        return True
+    score = int(getattr(scan, "safety_score", 0) or 0)
+    skin_ok = bool(getattr(scan, "skin_type_compatibility", False))
+    harmful = getattr(scan, "harmful_ingredients", None) or []
+    if score < SAFE_MIN_SAFETY_SCORE:
+        return True
+    if not skin_ok:
+        return True
+    if isinstance(harmful, list) and len(harmful) > 0:
+        return True
+    return False
+
+
+def allergy_or_sensitivity_hit(
+    ingredients_text: str,
+    *,
+    allergies: list[str] | None = None,
+) -> bool:
+    """True if any declared allergy needle appears in the INCI / label text."""
+    blob = (ingredients_text or "").casefold()
+    if not blob:
+        return False
+    for raw in allergies or []:
+        needle = str(raw or "").strip().casefold()
+        if len(needle) < 3:
+            continue
+        if needle in blob:
+            return True
+    return False
+
+
+def classify_product_category(
+    name: str,
+    *,
+    ingredients_text: str = "",
+    stored_category: str | None = None,
+) -> str:
+    """Category source order: stored → keyword map → model → unknown."""
+    stored = (stored_category or "").strip().lower().replace(" ", "_")
+    aliases = {
+        "serum": "treatment",
+        "cream": "moisturizer",
+        "lotion": "moisturizer",
+        "spf": "sunscreen",
+        "sun_screen": "sunscreen",
+        "peel": "exfoliant",
+        "eye": "eye_care",
+        "eye_cream": "eye_care",
+        "general": "unknown",
+    }
+    if stored in ROUTINE_CATEGORIES and stored != "unknown":
+        return stored
+    if stored in aliases and aliases[stored] in ROUTINE_CATEGORIES:
+        return aliases[stored]
+
+    blob = f"{name or ''} {ingredients_text or ''}".casefold()
+    hits: list[str] = []
+    for cat, needles in _CATEGORY_NEEDLES:
+        for needle in needles:
+            if needle.casefold() in blob:
+                hits.append(cat)
+                break
+    if hits:
+        for preferred in _CATEGORY_PRIORITY:
+            if preferred in hits:
+                return preferred
+        return hits[0]
+
+    model_guess = classify_category_via_model(name, ingredients_text)
+    if model_guess and model_guess in ROUTINE_CATEGORIES and model_guess != "unknown":
+        return model_guess
+    return "unknown"
+
+
+def classify_category_via_model(name: str, ingredients_text: str = "") -> str | None:
+    """Last-resort model classification — unused for now (returns None → unknown).
+
+    Kept as an explicit hook so PROMPT 27A's source order is complete without
+    inventing Gemini calls in tests.
+    """
+    _ = (name, ingredients_text)
+    return None
+
+
+def when_for_category(category: str, name: str = "") -> list[str]:
+    """Assign AM/PM slots. Sunscreen AM-only; exfoliant/retinoid PM-only."""
+    cat = (category or "unknown").strip().lower()
+    name_l = (name or "").casefold()
+    if cat == "sunscreen":
+        return ["am"]
+    if cat == "exfoliant":
+        return ["pm"]
+    if cat == "treatment" and any(
+        n in name_l for n in ("retinol", "retinoid", "tretinoin", "ريتينول")
+    ):
+        return ["pm"]
+    if cat in {"cleanser", "moisturizer", "toner", "treatment"}:
+        return ["am", "pm"]
+    if cat in {"mask", "eye_care"}:
+        return ["pm"]
+    return ["am", "pm"]
+
+
+def _missing_reason(key: str, *, arabic: bool, uncertain: bool) -> str:
+    # TODO(expert-review): short missing-category copy.
+    if uncertain:
+        return (
+            "في منتجات لسه مش متصنّفة — ممكن تغطي الفئة دي."
+            if arabic
+            else "Some products are still unclassified — they may cover this category."
+        )
+    reasons = {
+        "cleanser": (
+            "مفيش غسول واضح ضمن المنتجات المناسبة.",
+            "No clear cleanser among eligible products.",
+        ),
+        "moisturizer": (
+            "مفيش مرطب واضح ضمن المنتجات المناسبة.",
+            "No clear moisturizer among eligible products.",
+        ),
+        "sunscreen": (
+            "مفيش واقي شمس واضح ضمن المنتجات المناسبة.",
+            "No clear sunscreen among eligible products.",
+        ),
+    }
+    pair = reasons.get(key, ("فئة ناقصة من الروتين.", "A routine category is missing."))
+    return pair[0] if arabic else pair[1]
+
+
+def build_missing_entries(
+    present_categories: set[str],
+    *,
+    unknown_count: int,
+    language: str = "ar",
+    skin_type: str = "unknown",
+    concerns: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    arabic = (language or "ar").lower().startswith("ar")
+    missing: list[dict[str, Any]] = []
+    for key in REQUIRED_CORE:
+        if key in present_categories:
+            continue
+        uncertain = unknown_count > 0
+        guidance = guidance_for_category(
+            key, skin_type, concerns, language=language
+        )
+        # Strip any accidental brand needles (tests assert this).
+        if guidance_contains_banned_brand(guidance):
+            guidance = {
+                **guidance,
+                "look_for": [
+                    item
+                    for item in (guidance.get("look_for") or [])
+                    if not any(
+                        n in str(item).casefold() for n in BANNED_BRAND_NEEDLES
+                    )
+                ],
+            }
+        missing.append(
+            {
+                "key": key,
+                "required": True,
+                "reason_short": _missing_reason(
+                    key, arabic=arabic, uncertain=uncertain
+                ),
+                "guidance": guidance,
+                "uncertain": uncertain,
+            }
+        )
+    return missing
+
+
+def partition_owned_products(
+    product_names: list[str],
+    *,
+    match_scan,  # Callable[[str], Any | None]
+    allergies: list[str] | None = None,
+    stored_category_for=None,  # Callable[[str, Any | None], str | None]
+) -> dict[str, Any]:
+    """Split owned product names into eligible / excluded / unscanned + categories."""
+    eligible: list[dict[str, Any]] = []
+    excluded_ids: list[int] = []
+    unscanned_count = 0
+
+    for raw_name in product_names:
+        name = (raw_name or "").strip()
+        if not name:
+            continue
+        scan = match_scan(name)
+        if scan is None:
+            unscanned_count += 1
+            continue
+        scan_id = int(getattr(scan, "scan_id", 0) or 0)
+        ingredients = getattr(scan, "ingredients_text", "") or ""
+        if scan_is_concerning(scan) or allergy_or_sensitivity_hit(
+            ingredients, allergies=allergies
+        ):
+            if scan_id:
+                excluded_ids.append(scan_id)
+            continue
+        stored = None
+        if stored_category_for is not None:
+            stored = stored_category_for(name, scan)
+        category = classify_product_category(
+            name,
+            ingredients_text=ingredients,
+            stored_category=stored,
+        )
+        eligible.append(
+            {
+                "id": scan_id,
+                "name": name,
+                "when": when_for_category(category, name),
+                "category": category,
+            }
+        )
+
+    by_cat: dict[str, list[dict[str, Any]]] = {k: [] for k in ROUTINE_CATEGORIES}
+    for item in eligible:
+        cat = item["category"]
+        by_cat.setdefault(cat, []).append(
+            {"id": item["id"], "name": item["name"], "when": list(item["when"])}
+        )
+
+    categories = [
+        {"key": key, "products": products}
+        for key, products in by_cat.items()
+        if products
+    ]
+    present = {c["key"] for c in categories if c["key"] != "unknown"}
+    unknown_count = len(by_cat.get("unknown") or [])
+
+    return {
+        "eligible": eligible,
+        "eligible_names": [e["name"] for e in eligible],
+        "excluded_ids": excluded_ids,
+        "excluded_count": len(excluded_ids),
+        "unscanned_count": unscanned_count,
+        "categories": categories,
+        "present_categories": present,
+        "unknown_count": unknown_count,
+    }

@@ -37,6 +37,11 @@ from lib.services.ingredient_lookup_service import (
     resolve_ingredients_by_product_identity,
 )
 from lib.services.ingredient_guidance import build_scan_guidance
+from lib.services.owned_products_eligibility import (
+    CHAT_PREFILL_KEY,
+    build_missing_entries,
+    partition_owned_products,
+)
 from database import create_db_and_tables, get_session
 from lib.services.conflict_checker_service import (
     conflict_checker_service,
@@ -1833,6 +1838,25 @@ class RoutineGenerateRequest(BaseModel):
     for_language_change: bool = False
 
 
+class RoutineCategoryProduct(BaseModel):
+    id: int
+    name: str
+    when: list[str] = []
+
+
+class RoutineCategoryGroup(BaseModel):
+    key: str
+    products: list[RoutineCategoryProduct] = []
+
+
+class RoutineMissingCategory(BaseModel):
+    key: str
+    required: bool = True
+    reason_short: str = ""
+    guidance: dict[str, Any] = Field(default_factory=dict)
+    uncertain: bool = False
+
+
 class RoutineGenerateResponse(BaseModel):
     skin_type: str
     skin_concern: str
@@ -1844,6 +1868,13 @@ class RoutineGenerateResponse(BaseModel):
     ingredient_conflicts_basic: list[IngredientConflictBasicWarning] = []
     cycle_phase: str = "normal"
     cycle_adjusted: bool = False
+    # PROMPT 27A additive fields (old APKs ignore).
+    categories: list[RoutineCategoryGroup] = []
+    excluded_count: int = 0
+    excluded_ids: list[int] = []
+    unscanned_count: int = 0
+    missing: list[RoutineMissingCategory] = []
+    chat_prefill_key: str = ""
 
 
 def _user_cycle_phase(session: Session, user_id: int) -> str:
@@ -1862,6 +1893,8 @@ class RoutineFromProductsRequest(BaseModel):
     products: list[str]
     language: str | None = None
     for_language_change: bool = False
+    # Optional declared allergies / personal suspects (additive; old APKs omit).
+    allergies: list[str] = []
 
 
 @app.post("/routine/from-products", response_model=RoutineGenerateResponse)
@@ -1895,40 +1928,119 @@ def generate_routine_from_products(
     cycle_phase = _user_cycle_phase(session, user_id)
     response_language = resolve_request_language(payload.language, user)
 
-    try:
-        routine = generate_routine_from_owned_products(
-            skin_profile.skin_type,
-            cleaned,
-            response_language,
-            country_code=getattr(user, "country", None) or "EG",
-            user_name=first_name(user.full_name),
-            current_phase=cycle_phase,
-        )
-    except Exception as exc:
-        raise _http_502(exc, context="routine from_products") from exc
-
     history = session.exec(
         select(ScanHistory)
         .where(ScanHistory.user_id == user_id)
         .order_by(ScanHistory.scan_date.desc())
     ).all()
+    history_list = list(history)
+
+    def _match(name: str) -> ScanHistory | None:
+        return _match_scan_by_product_name(history_list, name)
+
+    def _stored_category(name: str, scan: ScanHistory | None) -> str | None:
+        # ScanHistory has no category column; Product.category is rare (optional FK).
+        if scan is None or not getattr(scan, "product_id", None):
+            return None
+        product = session.get(Product, scan.product_id)
+        if product is None:
+            return None
+        return (product.category or "").strip() or None
+
+    partitioned = partition_owned_products(
+        cleaned,
+        match_scan=_match,
+        allergies=list(payload.allergies or []),
+        stored_category_for=_stored_category,
+    )
+    eligible_names: list[str] = list(partitioned["eligible_names"])
+
+    if eligible_names:
+        try:
+            routine = generate_routine_from_owned_products(
+                skin_profile.skin_type,
+                eligible_names,
+                response_language,
+                country_code=getattr(user, "country", None) or "EG",
+                user_name=first_name(user.full_name),
+                current_phase=cycle_phase,
+            )
+        except Exception as exc:
+            raise _http_502(exc, context="routine from_products") from exc
+    else:
+        # Empty eligible set — no Gemini call; legacy fields stay valid lists.
+        if response_language == "en":
+            routine = {
+                "morning_steps": [],
+                "night_steps": [],
+                "expert_advice": (
+                    "None of the products you listed currently qualify for a "
+                    "routine based on their scan results. Scan products that "
+                    "suit you, then try again."
+                ),
+                "missing_essential_steps": [
+                    "cleanser",
+                    "moisturizer",
+                    "sunscreen",
+                ],
+            }
+        else:
+            routine = {
+                "morning_steps": [],
+                "night_steps": [],
+                "expert_advice": (
+                    "مفيش منتجات مناسبة حاليًا للروتين بناءً على نتائج الفحص. "
+                    "افحصي منتجات تناسبكِ وجرّبي تاني."
+                ),
+                "missing_essential_steps": [
+                    "غسول",
+                    "مرطب",
+                    "واقي شمس",
+                ],
+            }
+
     products_payload: list[dict[str, Any]] = []
     routine_slots: dict[str, str] = {}
     morning_steps = list(routine.get("morning_steps") or [])
     night_steps = list(routine.get("night_steps") or [])
-    for name in cleaned:
-        match = _match_scan_by_product_name(list(history), name)
+    # Conflicts ONLY on the eligible set (PROMPT 27A).
+    for name in eligible_names:
+        match = _match(name)
         products_payload.append(
             {
                 "name": name,
                 "ingredients_text": match.ingredients_text if match else name,
             }
         )
-        routine_slots[name] = _infer_routine_slot(name, morning_steps, night_steps)
-    raw = conflict_checker_service.check_products(
-        products_payload,
-        language=response_language,
-        routine_slots=routine_slots or None,
+        # Prefer deterministic when from category grouping when available.
+        eligible_row = next(
+            (e for e in partitioned["eligible"] if e["name"] == name),
+            None,
+        )
+        if eligible_row and eligible_row.get("when"):
+            whens = eligible_row["when"]
+            if whens == ["am"]:
+                routine_slots[name] = "am"
+            elif whens == ["pm"]:
+                routine_slots[name] = "pm"
+            elif set(whens) >= {"am", "pm"}:
+                routine_slots[name] = "both"
+            else:
+                routine_slots[name] = _infer_routine_slot(
+                    name, morning_steps, night_steps
+                )
+        else:
+            routine_slots[name] = _infer_routine_slot(
+                name, morning_steps, night_steps
+            )
+    raw = (
+        conflict_checker_service.check_products(
+            products_payload,
+            language=response_language,
+            routine_slots=routine_slots or None,
+        )
+        if products_payload
+        else []
     )
     full_conflicts = [
         IngredientConflictWarning.model_validate(item) for item in raw
@@ -1936,14 +2048,24 @@ def generate_routine_from_products(
     vip_conflicts, basic_conflicts = _tier_conflict_payload(
         user, full_conflicts, language=response_language
     )
+    # Persist ONLY the eligible set.
     upsert_latest_routine(
         session,
         user_id=user_id,
         kind=KIND_OWNED_PRODUCTS,
         morning_steps=routine["morning_steps"],
         night_steps=routine["night_steps"],
-        product_names=cleaned,
+        product_names=eligible_names,
         commit=True,
+    )
+
+    face_concerns = _latest_face_concerns(session, user_id)
+    missing_raw = build_missing_entries(
+        set(partitioned["present_categories"]),
+        unknown_count=int(partitioned["unknown_count"]),
+        language=response_language,
+        skin_type=skin_profile.skin_type,
+        concerns=face_concerns,
     )
 
     return RoutineGenerateResponse(
@@ -1957,6 +2079,25 @@ def generate_routine_from_products(
         ingredient_conflicts_basic=basic_conflicts,
         cycle_phase=cycle_phase,
         cycle_adjusted=_routine_cycle_adjusted(cycle_phase),
+        categories=[
+            RoutineCategoryGroup(
+                key=c["key"],
+                products=[
+                    RoutineCategoryProduct(
+                        id=int(p["id"]),
+                        name=str(p["name"]),
+                        when=list(p.get("when") or []),
+                    )
+                    for p in c.get("products") or []
+                ],
+            )
+            for c in partitioned["categories"]
+        ],
+        excluded_count=int(partitioned["excluded_count"]),
+        excluded_ids=[int(i) for i in partitioned["excluded_ids"]],
+        unscanned_count=int(partitioned["unscanned_count"]),
+        missing=[RoutineMissingCategory.model_validate(m) for m in missing_raw],
+        chat_prefill_key=CHAT_PREFILL_KEY,
     )
 
 
