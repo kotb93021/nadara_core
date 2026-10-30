@@ -1,34 +1,89 @@
 # Ciloria release checklist — first production push
 
-Ordered steps for pushing **nadara_core** (`main`) and **nadara_mobile** (`master`) after ~10 days of local commits. Production DB still has the **pre-push** schema; migrations run **automatically at API startup**.
+Omar works on **Windows PowerShell**. Commands below are PowerShell-native
+(`curl.exe`, `$Base`, backticks, `--data-binary "@file.json"`). Do **not** use
+bash `$BASE`, `/dev/null`, or PowerShell’s `curl` alias (that is `Invoke-WebRequest`).
 
-**Do not skip the DB backup.** Rollback of code is safe only because new columns are additive.
+Ordered steps for pushing **nadara_core** (`main`) and **nadara_mobile** (`master`)
+after ~10 days of local commits. Production DB still has the **pre-push** schema;
+migrations run **automatically at API startup**.
+
+Rollback of code is safe only because new columns are additive (nullable or
+defaulted — see §D).
 
 ---
 
-## A. Railway Postgres backup (before any push)
+## 0. WIP backup push (BOTH repos, before anything else)
+
+Creates remote backup branches **without** deploying (Railway deploys from `main` only).
+
+```powershell
+# nadara_core
+cd C:\Users\omar\Desktop\nadara_core
+git status --short
+git push origin HEAD:refs/heads/wip/backup-2026-10-31
+
+# nadara_mobile
+cd C:\Users\omar\Desktop\nadara_mobile
+git status --short
+git push origin HEAD:refs/heads/wip/backup-2026-10-31
+```
+
+Record that both pushes succeeded before continuing.
+
+---
+
+## A. Railway Postgres backup (before any production push)
+
+Production data is **test data**. A missed backup is a **risk, not a blocker**,
+but **record which option you used**.
+
+### Option 1 — Railway UI backup (preferred if the plan supports it)
 
 1. Open Railway → **nadara_core** → **Postgres** plugin → **Data** / **Backups**.
-2. Create a manual backup (or snapshot) and wait until status is complete.
-3. Optional CLI verification that you can connect (read-only):
+2. If Backups exist on this plan: create a manual backup/snapshot; wait until complete.
+3. If Backups are **not** available on the plan: skip to Option 2 and note
+   `backup=pg_dump` in your release notes.
 
-```bash
-# From a machine with psql + Railway DATABASE_URL (do not paste the URL into chat/logs)
-psql "$DATABASE_URL" -c "SELECT COUNT(*) FROM \"user\";"
-psql "$DATABASE_URL" -c "SELECT COUNT(*) FROM scanhistory;"
-psql "$DATABASE_URL" -c "SELECT COUNT(*) FROM rewards;"
-psql "$DATABASE_URL" -c "SELECT COUNT(*) FROM points_ledger;"
+### Option 2 — `pg_dump` fallback (PowerShell)
+
+Requires `pg_dump` on PATH and `DATABASE_URL` from Railway (do **not** paste the
+URL into chat/tickets).
+
+```powershell
+# Set once from Railway Variables (do not commit / do not paste into chat)
+$env:DATABASE_URL = "<paste-from-railway-postgres-variable>"
+
+$stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+$out = Join-Path $env:USERPROFILE "Desktop\nadara_pg_backup_$stamp.dump"
+pg_dump --format=custom --file=$out $env:DATABASE_URL
+Write-Host "Wrote $out"
+```
+
+### SQL verification (after deploy — §D)
+
+**Do not assume `psql` is installed.** Run the §D queries in
+**Railway → Postgres → Data → Query** if available, or with `psql` if installed:
+
+```powershell
+# Only if psql is on PATH:
+psql $env:DATABASE_URL -c 'SELECT COUNT(*) FROM "user";'
+psql $env:DATABASE_URL -c "SELECT COUNT(*) FROM scanhistory;"
+psql $env:DATABASE_URL -c "SELECT COUNT(*) FROM rewards;"
+psql $env:DATABASE_URL -c "SELECT COUNT(*) FROM points_ledger;"
 ```
 
 ---
 
 ## B. Push backend (`nadara_core` → `main`)
 
-```bash
-cd /path/to/nadara_core
-git status                    # working tree should be clean of intentional release files
+**Only after §0 + §A.** This is the production deploy trigger.
+
+```powershell
+cd C:\Users\omar\Desktop\nadara_core
+git status --short
 git log --oneline origin/main..HEAD
-git push origin main          # Railway deploys from main (Dockerfile + uvicorn)
+git push origin main
 ```
 
 Railway start command (from `railway.toml`):
@@ -38,11 +93,15 @@ uvicorn main:app --host 0.0.0.0 --port ${PORT:-8080}
 ```
 
 Migrations are **automatic**: FastAPI lifespan calls `create_db_and_tables()` at
-`main.py:178` → `database.py:55-61` (`SQLModel.metadata.create_all`,
-`_apply_lightweight_migrations`, seed + `backfill_reward_english`). **No manual
-migrate command.**
+`main.py` lifespan → `database.py` (`SQLModel.metadata.create_all`,
+`_apply_lightweight_migrations`, seed + `backfill_reward_english`), then
+`ensure_banned_brands_ready()`. **No manual migrate command.**
 
-### Env vars to confirm on Railway (already used; no new required vars in this push)
+Healthcheck: `railway.toml` sets `healthcheckPath = "/health"`
+(`healthcheckTimeout = 100`). A deploy whose startup fails must not replace the
+previous healthy deployment.
+
+### Env vars to confirm on Railway (already used; no new required vars)
 
 | Variable | Purpose |
 |---|---|
@@ -61,53 +120,72 @@ migrate command.**
 | `REWARDS_REDEMPTION_ENABLED` | Keep `false` until partner catalog live |
 | `PROMO_BETA_CODE` | Optional promo redeem code |
 
-**Ship with the deploy:** `lib/data/chat_banned_brands.txt` and chat modules
-(`chat_brand_ban.py`, `chat_context.py`, `chat_safety_assurance.py`,
-`chat_service.py`, `chat_templates.py`). Safety phrases live **in code**
-(`chat_safety_assurance.py` `_AR_PHRASES` / `_EN_PHRASES`), not a separate data file.
+### Packaging proof — `lib/data/chat_banned_brands.txt`
+
+- **No `.dockerignore`** in the repo.
+- `Dockerfile` does `COPY . .`, so `lib/data/chat_banned_brands.txt` is in the image.
+- Startup calls `ensure_banned_brands_ready()` and logs
+  `chat_banned_brands loaded: N entries`. **Missing/empty file aborts startup.**
+
+Also ship chat modules: `chat_brand_ban.py`, `chat_context.py`,
+`chat_safety_assurance.py`, `chat_service.py`, `chat_templates.py`.
+Safety phrases live **in code** (`_AR_PHRASES` / `_EN_PHRASES`).
 
 ---
 
 ## C. What to look for in Railway startup logs
 
 Healthy first boot after this push should show uvicorn listening and **no**
-traceback from `create_db_and_tables` / `_apply_lightweight_migrations`.
+traceback from `create_db_and_tables` / `_apply_lightweight_migrations` /
+`ensure_banned_brands_ready`.
 
-Expect (or tolerate as silent success):
+Expect:
 
-- App process starts; `GET /health` becomes 200.
+- Log line: `chat_banned_brands loaded: N entries` (N ≥ 10).
+- `GET /health` becomes 200 (Railway healthcheck).
 - Lightweight `ALTER TABLE … ADD COLUMN` for:
-  - `"user".language`
-  - `scanhistory.product_category`
-  - `rewards.title_en`, `rewards.description_en`
-  - (plus any older additive columns still no-op’ing)
-- Rewards English backfill for rows with empty `title_en` / `description_en`
-  (non-empty English must not be overwritten).
-- **Second restart** must be a no-op (no schema errors, row counts unchanged).
+  - `"user".language` (DEFAULT `'ar'`)
+  - `scanhistory.product_category` (nullable)
+  - `rewards.title_en`, `rewards.description_en` (DEFAULT `''`)
+- Rewards English backfill for rows with empty EN (non-empty EN not overwritten).
+- **Second restart** is a no-op (no schema errors; row counts unchanged).
 
 Fail the release if you see:
 
 - `UndefinedColumn` / `no such column` on `language`, `product_category`, `title_en`
 - Crash on `import ai_service` (`GEMINI_API_KEY` missing)
-- Repeated migration exceptions that leave the process down
+- `chat_banned_brands.txt missing` / `empty` RuntimeError
+- Healthcheck never passing
 
 ---
 
 ## D. SQL — verify new columns (real table names)
 
+Run in **Railway → Postgres → Data → Query** (or `psql` if installed).
+
+**Rollback note:** new columns must be **nullable or have a DEFAULT**. Otherwise a
+code rollback would break inserts from the old ORM (which omits the new columns).
+Verified in models/migrations:
+
+| Column | Model / migration |
+|---|---|
+| `user.language` | `Field(default="ar")` + `DEFAULT 'ar'` |
+| `scanhistory.product_category` | `Optional[str] = None` (nullable, no backfill) |
+| `rewards.title_en` / `description_en` | `default=""` + `DEFAULT ''` |
+
 ```sql
--- user.language
-SELECT column_name, data_type, column_default
+-- user.language (include is_nullable)
+SELECT column_name, data_type, column_default, is_nullable
 FROM information_schema.columns
 WHERE table_name = 'user' AND column_name = 'language';
 
 -- scanhistory.product_category
-SELECT column_name, data_type, is_nullable
+SELECT column_name, data_type, column_default, is_nullable
 FROM information_schema.columns
 WHERE table_name = 'scanhistory' AND column_name = 'product_category';
 
 -- rewards EN fields
-SELECT column_name, data_type, column_default
+SELECT column_name, data_type, column_default, is_nullable
 FROM information_schema.columns
 WHERE table_name = 'rewards'
   AND column_name IN ('title_en', 'description_en')
@@ -122,103 +200,183 @@ SELECT id, title, title_en, description_en FROM rewards ORDER BY id LIMIT 10;
 
 ---
 
-## E. Curl smoke tests (real routes)
+## E. Curl smoke tests (real routes) — PowerShell
 
-Replace `BASE` with the production API host (no trailing slash). Do **not** put
-real tokens or passwords in tickets/chat.
+Replace `$Base` with the production host after deploy. For local rehearsal use
+`http://127.0.0.1:8765`. Do **not** put real tokens/passwords in tickets/chat.
 
-```bash
-BASE="https://nadara-core-production.up.railway.app"
+```powershell
+$Base = "https://nadara-core-production.up.railway.app"
+# Local rehearsal: $Base = "http://127.0.0.1:8765"
 
-# Health
-curl -sS -o /dev/null -w "%{http_code}\n" "$BASE/health"
+function Get-HttpCode([string]$Method, [string]$Url, [string]$BodyFile = $null, [hashtable]$Headers = @{}) {
+  $args = @("-sS", "-o", "NUL", "-w", "%{http_code}", "-X", $Method, $Url)
+  foreach ($k in $Headers.Keys) { $args += @("-H", "$k: $($Headers[$k])") }
+  if ($BodyFile) { $args += @("-H", "Content-Type: application/json", "--data-binary", "@$BodyFile") }
+  & curl.exe @args
+  Write-Host ""
+}
+
+# --- Unauthenticated ---
+Write-Host "GET /health"; Get-HttpCode GET "$Base/health"
 # expect 200
 
-# Protected routes → 401 without token
-curl -sS -o /dev/null -w "%{http_code}\n" "$BASE/api/v1/chat/status"
-curl -sS -o /dev/null -w "%{http_code}\n" "$BASE/api/v1/rewards"
-curl -sS -o /dev/null -w "%{http_code}\n" "$BASE/api/v1/points/balance"
-curl -sS -o /dev/null -w "%{http_code}\n" "$BASE/scan/history"
-curl -sS -o /dev/null -w "%{http_code}\n" -X POST "$BASE/api/v1/conflicts/check" \
-  -H "Content-Type: application/json" -d '{}'
-# expect 401 (or 403) on each
+Write-Host "GET /api/v1/chat/status (no token)"; Get-HttpCode GET "$Base/api/v1/chat/status"
+Write-Host "GET /api/v1/rewards (no token)"; Get-HttpCode GET "$Base/api/v1/rewards"
+Write-Host "GET /api/v1/points/balance (no token)"; Get-HttpCode GET "$Base/api/v1/points/balance"
+Write-Host "GET /scan/history (no token)"; Get-HttpCode GET "$Base/scan/history"
 
-# Rewards with language=en (needs a real JWT)
-curl -sS "$BASE/api/v1/rewards?language=en" \
-  -H "Authorization: Bearer $TOKEN"
-# expect 200 JSON array; title/description English where backfilled
+$emptyJson = Join-Path $env:TEMP "ciloria_empty.json"
+Set-Content -Path $emptyJson -Value "{}" -Encoding ascii
+Write-Host "POST /api/v1/conflicts/check (no token)"; Get-HttpCode POST "$Base/api/v1/conflicts/check" $emptyJson
+# expect 401 on each protected route above (rehearsed locally 2026-10-31)
 
 # Auth error with language=en must include stable `code`
-curl -sS -X POST "$BASE/login?language=en" \
-  -H "Content-Type: application/json" \
-  -d '{"email":"nobody@example.com","password":"wrong-pass"}'
+$badLogin = Join-Path $env:TEMP "ciloria_bad_login.json"
+Set-Content -Path $badLogin -Value '{"email":"nobody@example.com","password":"wrong-pass"}' -Encoding ascii
+Write-Host "POST /login?language=en (bad creds)"
+curl.exe -sS -X POST "$Base/login?language=en" -H "Content-Type: application/json" --data-binary "@$badLogin"
+Write-Host ""
 # expect 401 JSON with "code":"invalid_credentials" and English detail
 
-# Chat status (auth) — greeting additive when context query present
-curl -sS "$BASE/api/v1/chat/status" -H "Authorization: Bearer $TOKEN"
-curl -sS "$BASE/api/v1/chat/status?context_type=home&language=en" \
-  -H "Authorization: Bearer $TOKEN"
+# --- Authenticated (after register/login locally or with a real JWT) ---
+# $Token = "<jwt>"
+# $auth = @{ Authorization = "Bearer $Token" }
+#
+# Write-Host "GET /api/v1/rewards?language=en"
+# curl.exe -sS "$Base/api/v1/rewards?language=en" -H "Authorization: Bearer $Token"
+# # expect 200 JSON array
+#
+# Write-Host "GET /api/v1/chat/status"
+# curl.exe -sS "$Base/api/v1/chat/status" -H "Authorization: Bearer $Token"
+# Write-Host "GET /api/v1/chat/status?context_type=home&language=en"
+# curl.exe -sS "$Base/api/v1/chat/status?context_type=home&language=en" -H "Authorization: Bearer $Token"
+# # expect 200 even on free tier (allowed may be false); home context adds greeting + suggested_questions
+#
+# $conflictBody = Join-Path $env:TEMP "ciloria_conflicts.json"
+# Set-Content -Path $conflictBody -Value '{"products":[{"name":"Retinol Serum","ingredients_text":"Retinol, Aqua"},{"name":"AHA Toner","ingredients_text":"Glycolic Acid, Aqua"}],"language":"en"}' -Encoding ascii
+# Write-Host "POST /api/v1/conflicts/check"
+# curl.exe -sS -X POST "$Base/api/v1/conflicts/check" -H "Authorization: Bearer $Token" -H "Content-Type: application/json" --data-binary "@$conflictBody"
+# # expect 200
 ```
 
-Optional authenticated smokes (same token): `POST /scan/analyze`,
-`POST /routine/from-products`, `POST /api/v1/conflicts/check`,
-`POST /api/v1/chat/messages` with and without `context` / `client_context`,
-and legacy `source` + `context_id` only.
+Register a throwaway user for authenticated smokes (local only):
+
+```powershell
+$reg = Join-Path $env:TEMP "ciloria_reg.json"
+$email = "prompt37_" + [guid]::NewGuid().ToString("N").Substring(0,8) + "@example.com"
+Set-Content -Path $reg -Value (@{
+  full_name = "Prompt37"
+  email = $email
+  password = "Test1234!"
+  birth_date = "1995-01-01"
+  city = "Cairo"
+  country = "EG"
+  language = "en"
+} | ConvertTo-Json -Compress) -Encoding utf8
+curl.exe -sS -X POST "$Base/register" -H "Content-Type: application/json" --data-binary "@$reg"
+
+$login = Join-Path $env:TEMP "ciloria_login.json"
+Set-Content -Path $login -Value (@{ email = $email; password = "Test1234!" } | ConvertTo-Json -Compress) -Encoding ascii
+$loginResp = curl.exe -sS -X POST "$Base/login" -H "Content-Type: application/json" --data-binary "@$login"
+$Token = ($loginResp | ConvertFrom-Json).access_token
+Write-Host "TOKEN_LEN=$($Token.Length)"
+```
+
+Optional further authenticated smokes: `POST /scan/analyze`,
+`POST /routine/from-products`, `POST /api/v1/chat/messages` with/without
+`context` / `client_context`, and legacy `source` + `context_id`.
 
 ---
 
 ## F. Rollback plan
 
-1. Railway → **nadara_core** → **Deployments** → redeploy the **previous successful** deployment (pre-push image).
+1. Railway → **nadara_core** → **Deployments** → redeploy the **previous successful**
+   deployment (pre-push image).
 2. Confirm `/health` 200 on the rolled-back revision.
-3. **Do not DROP** the new columns. They are additive (`user.language`,
-   `scanhistory.product_category`, `rewards.title_en`, `rewards.description_en`).
-   Old code ignores unknown columns; a code rollback alone is safe.
-4. Restore from the A-step backup **only** if data was corrupted (should not be
-   needed for this additive migration).
+3. **Do not DROP** the new columns. They are additive and defaulted/nullable
+   (`user.language`, `scanhistory.product_category`, `rewards.title_en`,
+   `rewards.description_en`). Old code ignores unknown columns; a code rollback
+   alone is safe.
+4. Restore from §A backup **only** if data was corrupted (should not be needed).
 
 ---
 
 ## G. Mobile (`nadara_mobile` → `master`) — APK
 
-```bash
-cd /path/to/nadara_mobile
-git status
+**Order matters:**
+
+1. **Bump versionCode first** (own commit): `1.1.0+10` → `1.1.0+11` in `pubspec.yaml`.
+2. **Wait** until backend §E smoke tests pass on production.
+3. **Then** push `master` and build the signed APK.
+
+```powershell
+cd C:\Users\omar\Desktop\nadara_mobile
+git status --short
 git log --oneline origin/master..HEAD
+# Only after backend smokes pass:
 git push origin master
 ```
 
-### VersionCode bump
-
-Current `pubspec.yaml`: `version: 1.1.0+10` → bump **versionCode** (after `+`)
-before store/APK release, e.g. `1.1.0+11` (or next Play integer).
-
-### Native plugins added since last released APK (vs `origin/master`)
+### Native plugins added since last released APK (vs prior `origin/master`)
 
 | Package | Role |
 |---|---|
 | `url_launcher` (^6.3.1) | Open maps / external clinic links (Routine Safety) |
-| `camera_platform_interface` / `plugin_platform_interface` | **dev_dependencies** only (fake camera tests) — not shipped in release APK |
+| `camera_platform_interface` / `plugin_platform_interface` | **dev_dependencies** only (fake camera tests) — not in release APK |
 
-Pre-existing native plugins still in the app: `camera`, `google_mlkit_face_detection`,
-`image_picker`, `flutter_local_notifications`, `webview_flutter`, `app_links`, etc.
+### Full release APK build (signed) — PowerShell
 
-### Full release APK build (signed)
-
-```bash
+```powershell
+cd C:\Users\omar\Desktop\nadara_mobile
 flutter clean
 flutter pub get
 flutter analyze
 flutter test
-python tools/_verify_contrast.py
+python tools\_verify_contrast.py
 flutter build apk --release
-# Artifact: build/app/outputs/flutter-apk/app-release.apk
+# Artifact: build\app\outputs\flutter-apk\app-release.apk
 ```
 
-Signing: use the existing Android release keystore / Play App Signing config
-already configured for Ciloria (do not commit keystore or passwords).
+### Signing — SAME key as installed APK v9
 
-### Ship notes for this APK
+The new APK **must** be signed with the **same** upload/release key as the
+currently installed v9. Otherwise Android refuses the update and the user must
+uninstall v9 first (losing local app data).
+
+Repo config (`android/app/build.gradle.kts`):
+
+- Release builds use `android/key.properties` → `signingConfigs.release`
+  (`storeFile`, `keyAlias`, passwords).
+- If `key.properties` is missing, Gradle falls back to the **debug** key — **do
+  not ship that**.
+
+Confirm before installing over v9:
+
+```powershell
+# Requires JDK keytool. Paths come from android/key.properties (do not commit).
+keytool -list -v -keystore "<storeFile-from-key.properties>" -alias "<keyAlias>"
+# Compare SHA-256 certificate fingerprint with the installed v9 APK:
+#   apksigner verify --print-certs path\to\v9.apk
+# Or: Android Studio → Build → Analyze APK → both APKs must share the same cert.
+```
+
+---
+
+## H. Compatibility check (old APK v9 AFTER backend deploy, BEFORE new APK)
+
+After §B–§E succeed and **before** installing the new APK:
+
+1. On one physical phone, keep **APK v9** installed (do not update yet).
+2. Point it at production (same Railway URL already baked into v9).
+3. Manually: **login → scan a product → open history → open chat → open rewards**.
+4. **Nothing may crash.** Additive API fields are fine; missing new fields on the
+   server must not break old parsers (already covered by mobile legacy tests).
+5. Only then install the new signed APK (`+11`) over v9.
+
+---
+
+## Ship notes (new APK)
 
 - Home quick-actions bar with labels.
 - Chat grounding (context chip, greeting, `context` / `client_context`).
