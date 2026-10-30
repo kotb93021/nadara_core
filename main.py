@@ -926,6 +926,10 @@ def _find_cached_scan(
     ).first()
 
 
+# Sentinel: analysis dicts from before PROMPT 30A omit product_category → keep NULL.
+_SCAN_CATEGORY_ABSENT = object()
+
+
 def _save_scan_result(
     session: Session,
     *,
@@ -936,6 +940,8 @@ def _save_scan_result(
     analysis: dict,
     ingredient_conflicts: list | None = None,
 ) -> ScanHistory:
+    from ai_service import coerce_product_category
+
     compatibility_score = analysis["safety_score"] / 10.0
     conflict_rows: list[dict] = []
     for item in ingredient_conflicts or []:
@@ -943,6 +949,15 @@ def _save_scan_result(
             conflict_rows.append(item.model_dump())
         elif isinstance(item, dict):
             conflict_rows.append(item)
+    # Only persist when the compact analysis included the field (legacy payloads → NULL).
+    raw_cat = analysis.get("product_category", _SCAN_CATEGORY_ABSENT)
+    product_category = (
+        None
+        if raw_cat is _SCAN_CATEGORY_ABSENT
+        else coerce_product_category(
+            raw_cat if isinstance(raw_cat, str) else None
+        )
+    )
     scan = ScanHistory(
         user_id=user_id,
         ingredients_text=normalize_ingredients(ingredients_text),
@@ -957,6 +972,7 @@ def _save_scan_result(
         recommended_alternatives=[],
         natural_tip=(analysis.get("natural_tip") or "").strip(),
         ingredient_conflicts=conflict_rows,
+        product_category=product_category,
     )
     session.add(scan)
     session.commit()
@@ -1939,10 +1955,21 @@ def generate_routine_from_products(
         return _match_scan_by_product_name(history_list, name)
 
     def _stored_category(name: str, scan: ScanHistory | None) -> str | None:
-        # ScanHistory has no category column; Product.category is rare (optional FK).
-        if scan is None or not getattr(scan, "product_id", None):
+        # Order: ScanHistory.product_category → Product.category → None (keyword map).
+        _ = name
+        if scan is None:
             return None
-        product = session.get(Product, scan.product_id)
+        from ai_service import coerce_product_category
+
+        scan_cat = getattr(scan, "product_category", None)
+        if scan_cat is not None and str(scan_cat).strip():
+            coerced = coerce_product_category(str(scan_cat))
+            if coerced != "unknown":
+                return coerced
+        product_id = getattr(scan, "product_id", None)
+        if not product_id:
+            return None
+        product = session.get(Product, product_id)
         if product is None:
             return None
         return (product.category or "").strip() or None

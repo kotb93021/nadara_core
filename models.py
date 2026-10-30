@@ -167,6 +167,8 @@ class ScanHistory(SQLModel, table=True):
     # VIP usage-guidance cards shown with the scan; persisted so history reopen
     # shows the same results (not recomputed from a drifted rule set alone).
     ingredient_conflicts: list = Field(default_factory=list, sa_column=Column(JSON))
+    # PROMPT 30A: routine category from compact scan analysis (nullable for legacy rows).
+    product_category: Optional[str] = Field(default=None, index=True)
     scan_date: datetime = Field(default_factory=datetime.utcnow)
 
     # الربط العكسي
