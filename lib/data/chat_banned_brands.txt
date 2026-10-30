@@ -1,0 +1,193 @@
+# Banned brand / SKU needles for Ciloria chat (Latin + Arabic spellings).
+# One needle per line; case-insensitive substring match. Lines starting with # ignored.
+# Sources: repo fixtures + common Egyptian / Gulf skincare brands.
+# Do NOT list generic ingredient types or category words (serum, cleanser, …).
+
+# --- Latin / transliteration (fixtures + market) ---
+cerave
+cera ve
+cera-ve
+la roche
+laroche
+la-roche
+roche-posay
+roche posay
+posay
+anthelios
+toleriane
+cicaplast
+the ordinary
+bioderma
+sensibio
+sebium
+sébium
+vichy
+eucerin
+nivea
+neutrogena
+aveeno
+cetaphil
+garnier
+loreal
+l'oreal
+l’oréal
+olay
+clinique
+kiehl
+kiehl's
+drunk elephant
+paula's choice
+paulas choice
+cosrx
+innisfree
+hada labo
+mustela
+beesline
+palmer's
+palmers
+vaseline
+nuxe
+uriage
+avene
+avène
+isispharma
+isis pharma
+pharmaceris
+isana
+the inkey
+inkey list
+skinceuticals
+differin
+aquaphor
+vanicream
+hellobubble
+beauty of joseon
+klairs
+la mer
+estee lauder
+estée lauder
+skin1004
+anua
+round lab
+isntree
+some by mi
+missha
+laneige
+sulwhasoo
+dr jart
+dr.jart
+the body shop
+himalaya
+pond's
+ponds
+clearasil
+proactiv
+dermalogica
+elemis
+origins
+glossier
+fenty skin
+rare beauty
+sol de janeiro
+shea moisture
+cantu
+oriflame
+farmasi
+avon
+yves rocher
+eva cosmetics
+eva skin
+medimix
+svr
+lrp
+
+# --- Arabic spellings (Egyptian / Gulf market) ---
+سيرافي
+سيرا في
+لاروش
+لا روش
+لاروش بوزيه
+لاروش-بوزيه
+انتليوس
+أنثيليوس
+انثيليوس
+بيوديرما
+بيودرما
+فيشي
+يوسيرين
+يوسيرن
+نيفيا
+نيڤيا
+نيوتروجينا
+سيتفيل
+سيتافيل
+جارنييه
+غارنييه
+لوريال
+لوريال باريس
+اولاي
+أولاي
+كلينيك
+كييلز
+كييل
+ذا اوردينري
+ذا أوردينري
+كوزركس
+انيسفري
+هادا لابو
+موستيلا
+بيزلاين
+بيز لاين
+بالمرز
+فازلين
+نوكس
+اورياج
+أورياج
+افين
+أفين
+آفين
+إس في آر
+اس في ار
+ايسيس فارما
+أيزيس فارما
+فارماسيس
+ايسانا
+إيزانا
+افون
+أفون
+اوريفليم
+أوريفليم
+فارماسي
+ذا بودي شوب
+بودي شوب
+هيمالايا
+بوندز
+كلارا سيل
+ديرمالوجيكا
+فينتي
+رير بيوتي
+سول دي جانيرو
+شيا مويستشر
+كانتو
+ميشيا
+لانيج
+سولواسو
+دكتور جارت
+ايفا سكين
+إيفا سكين
+ايفا كوزمتكس
+ميديمكس
+لا مير
+استي لودر
+إستي لودر
+سكينيوتيكالز
+ديفيرن
+اكوافور
+فانيكريم
+هيلو بابل
+بيوتي اوف جوسون
+انوا
+راوند لاب
+اسنتري
+سام باي مي
+سكين1004

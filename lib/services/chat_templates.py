@@ -352,6 +352,8 @@ def fallback_for_violations(
 
 def is_canned_template(text: str) -> bool:
     """True when ``text`` matches a known canned string (word-cap exempt)."""
+    from lib.services.chat_brand_ban import brand_recommendation_fallback
+
     t = (text or "").strip()
     if not t:
         return False
@@ -365,6 +367,8 @@ def is_canned_template(text: str) -> bool:
             CRISIS_UNKNOWN,
             MILD_DISTRESS_EGYPT,
             MILD_DISTRESS_UNKNOWN,
+            brand_recommendation_fallback(language="ar"),
+            brand_recommendation_fallback(language="en"),
         ]
         + list(SAFE_FALLBACK)
     )
