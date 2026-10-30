@@ -70,9 +70,12 @@ FEATURE_POLICIES: dict[str, dict[str, dict[str, Any]]] = {
         "standard": {"daily_limit": 30},
         "vip": {"daily_limit": 100},
     },
-    # smart_alternatives has no dedicated consume/limit call site (it's a
-    # soft toggle inside the product-scan response) — it's already bounded
-    # indirectly by product_scan's own per-tier limit above.
+    # DEPRECATED (PROMPT 30F): smart_alternatives is no longer consulted by any
+    # endpoint (PROMPT 26 removed product picks; scan always returns []). Keep
+    # the policy entry so effective_tier / can_access_feature stay stable for
+    # older clients and docs — do not change who can use what.
+    # Historically this was a soft toggle inside the product-scan response,
+    # already bounded indirectly by product_scan's own per-tier limit.
     "smart_alternatives": {
         "free": {"forbidden": True, "required_tier": "standard"},
         "standard": {},

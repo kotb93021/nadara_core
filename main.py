@@ -55,7 +55,6 @@ from lib.services.paymob_service import (
 from lib.services.tier_gate import (
     FEATURE_LIMIT_CODE,
     FEATURE_LOCKED_CODE,
-    can_access_feature,
     daily_limit_for,
     effective_tier,
     enforce_feature_access,
@@ -1479,9 +1478,8 @@ async def analyze_scan(
         dialect_bucket,
         sensitivity_level,
     )
-    # soft-gate policy for smart_alternatives is unchanged in tier_gate.py;
-    # PROMPT 26 always returns [] regardless of tier (no product picks).
-    _ = can_access_feature(user, "smart_alternatives")
+    # PROMPT 26/30F: product picks removed; smart_alternatives is deprecated
+    # and unused here (policy retained in tier_gate.py without call sites).
 
     face_concerns = _latest_face_concerns(session, user_id)
 
@@ -3368,18 +3366,25 @@ def chat_send(
         raise HTTPException(status_code=401, detail="User not found.")
 
     message = (payload.message or "").strip()
-    chat_lang = resolve_request_language(payload.language, user)
+    # Chat validation details were historically English machine codes. Keep that
+    # for legacy requests with no language; localize only when language=ar|en
+    # is explicit on the request (query / body / Accept-Language via middleware
+    # is applied only when payload.language is set).
+    _chat_lang_raw = (payload.language or "").strip()
+    chat_err_lang = (
+        "ar" if _chat_lang_raw.lower().startswith("ar") else "en"
+    )
     if not message:
         raise api_error(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             "message_required",
-            language=chat_lang,
+            language=chat_err_lang,
         )
     if len(message) > CHAT_MAX_INPUT_CHARS:
         raise api_error(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             "message_too_long",
-            language=chat_lang,
+            language=chat_err_lang,
         )
 
     try:
@@ -3388,7 +3393,7 @@ def chat_send(
         raise api_error(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             "invalid_source",
-            language=chat_lang,
+            language=chat_err_lang,
         ) from None
 
     try:
@@ -3402,7 +3407,7 @@ def chat_send(
         raise api_error(
             status.HTTP_403_FORBIDDEN,
             "context_id_forbidden",
-            language=chat_lang,
+            language=chat_err_lang,
         ) from None
 
     # Distress / self-harm / eating / appearance / minor+strong actives:
@@ -3465,13 +3470,13 @@ def chat_send(
         raise api_error(
             status.HTTP_429_TOO_MANY_REQUESTS,
             "chat_in_flight",
-            language=chat_lang,
+            language=chat_err_lang,
         ) from None
     except ChatRateLimitError:
         raise api_error(
             status.HTTP_429_TOO_MANY_REQUESTS,
             "chat_min_interval",
-            language=chat_lang,
+            language=chat_err_lang,
         ) from None
 
     reserved = False
