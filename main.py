@@ -3374,8 +3374,14 @@ def chat_status(
             fallback_source=context_type,
             fallback_id=context_id,
         )
-        # Ownership check when an id is supplied for scan types.
-        if payload.id is not None and payload.type in {
+        # PROMPT 35B — ownership / existence / invalid type all collapse to the
+        # same generic home greeting (no product name, no observable difference).
+        from lib.services.chat_context import CONTEXT_TYPES, ChatContextPayload
+
+        type_ok = (context_type or "").strip().lower() in CONTEXT_TYPES
+        if not type_ok:
+            payload = ChatContextPayload(type="home", id=None)
+        elif payload.id is not None and payload.type in {
             "product_scan",
             "face_scan",
             "treatment",
@@ -3392,9 +3398,8 @@ def chat_status(
                     context_id=payload.id,
                 )
             except PermissionError:
-                payload = parse_context_payload(
-                    {"type": payload.type, "id": None}
-                )
+                # Foreign id and missing id share this path — generic only.
+                payload = ChatContextPayload(type="home", id=None)
         obj_name = resolve_greeting_object_name(
             session, user, context=payload
         )
