@@ -19,7 +19,7 @@ from lib.services.latest_routine import (
     sanitize_product_names,
     sanitize_text,
 )
-from models import FaceScan, ScanHistory, SkinProfile, User, UserLatestRoutine
+from models import FaceScan, ScanHistory, SkinProfile, User, UserCourse, UserLatestRoutine
 
 CONTEXT_TOKEN_BUDGET = 700
 _CHARS_PER_TOKEN = 3.5
@@ -33,6 +33,7 @@ CONTEXT_TYPES: frozenset[str] = frozenset(
         "safety_hub",
         "daily_tip",
         "treatment",
+        "course",
     }
 )
 
@@ -45,6 +46,10 @@ _CLIENT_CONTEXT_KEYS = frozenset(
         "window",
         "tip_text",
         "conflicts",
+        "course_kind",
+        "week",
+        "duration_weeks",
+        "goals",
     }
 )
 
@@ -452,6 +457,60 @@ def build_face_scan_section(
     return _wrap_data_block("FACE_SCAN", body, language=language)
 
 
+def build_course_section(
+    session: Session,
+    user: User,
+    *,
+    course_id: int | None,
+    language: str = "en",
+) -> str:
+    """Focused CARE course DATA. Foreign ids → empty (never leaked)."""
+    if course_id is None:
+        return ""
+    user_id = user.user_id or 0
+    row = session.get(UserCourse, course_id)
+    if row is None or row.user_id != user_id:
+        return ""
+    plan = row.plan_json if isinstance(row.plan_json, dict) else {}
+    focus = row.focus if isinstance(row.focus, list) else []
+    cats: list[str] = []
+    for item in focus[:4]:
+        if isinstance(item, dict):
+            cat = sanitize_untrusted_text(item.get("category"), max_len=40)
+            if cat:
+                cats.append(cat)
+        elif item:
+            cats.append(sanitize_untrusted_text(item, max_len=40))
+    why_lines: list[str] = []
+    for item in focus[:4]:
+        if isinstance(item, dict) and item.get("why"):
+            why_lines.append(
+                sanitize_untrusted_text(item.get("why"), max_len=_MAX_REASON)
+            )
+    body_lines = [
+        f"course_type: {sanitize_untrusted_text(row.type, max_len=32)}",
+        f"status: {sanitize_untrusted_text(row.status, max_len=32)}",
+        f"duration_weeks: {row.duration_weeks}",
+        f"title: {sanitize_untrusted_text(plan.get('title'), max_len=_MAX_NAME)}",
+        f"focus_categories: {', '.join(cats) or '(none)'}",
+    ]
+    if why_lines:
+        body_lines.append("focus_why:")
+        body_lines.extend(f"  - {x}" for x in why_lines)
+    outline = plan.get("weekly_outline") or []
+    if isinstance(outline, list) and outline:
+        body_lines.append("weekly_outline_titles:")
+        for week in outline[:8]:
+            if isinstance(week, dict):
+                body_lines.append(
+                    f"  - week {week.get('week')}: "
+                    f"{sanitize_untrusted_text(week.get('title'), max_len=80)}"
+                )
+    if row.linked_face_scan_id:
+        body_lines.append(f"linked_face_scan_id: {row.linked_face_scan_id}")
+    return _wrap_data_block("COURSE", "\n".join(body_lines), language=language)
+
+
 def build_owned_routine_section(
     *,
     client_context: dict[str, Any],
@@ -597,6 +656,10 @@ def build_chat_context_block(
         focused = build_daily_tip_section(
             client_context=client, language=lang
         )
+    elif payload.type == "course":
+        focused = build_course_section(
+            session, user, course_id=payload.id, language=lang
+        )
 
     if focused:
         sections.append(f"ACTIVE_CONTEXT_TYPE: {payload.type}")
@@ -637,6 +700,10 @@ _GREETINGS: dict[str, dict[str, str]] = {
     "treatment": {
         "en": "I have your face-scan notes. How can I help?",
         "ar": "عندي ملاحظات مسح الوجه. أقدر أساعد بإيه؟",
+    },
+    "course": {
+        "en": "I can see your care course. Want to ask about this week?",
+        "ar": "شايفة كورس العناية بتاعكِ. تحبي تسألي عن الأسبوع ده؟",
     },
 }
 
@@ -725,6 +792,18 @@ _SUGGESTIONS: dict[str, dict[str, list[tuple[str, str]]]] = {
             ("gentle_next", "إيه الخطوة اللطيفة الجاية؟"),
         ],
     },
+    "course": {
+        "en": [
+            ("week_outline", "What's this week's outline?"),
+            ("apply_goals", "How do I apply course goals in my routine?"),
+            ("when_rescan", "When should I re-scan my face?"),
+        ],
+        "ar": [
+            ("week_outline", "خطة هذا الأسبوع إيه؟"),
+            ("apply_goals", "إزاي أطبّق أهداف الكورس في روتيني؟"),
+            ("when_rescan", "إمتى أعمل مسح وجه تاني؟"),
+        ],
+    },
 }
 
 
@@ -774,4 +853,10 @@ def resolve_greeting_object_name(
         face = session.get(FaceScan, context.id)
         if face is not None and face.user_id == user_id:
             return "face scan"
+    if context.type == "course" and context.id is not None:
+        course = session.get(UserCourse, context.id)
+        if course is not None and course.user_id == user_id:
+            plan = course.plan_json if isinstance(course.plan_json, dict) else {}
+            title = sanitize_untrusted_text(plan.get("title"), max_len=_MAX_NAME)
+            return title or "care course"
     return ""

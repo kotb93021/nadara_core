@@ -65,6 +65,7 @@ ChatSource = Literal[
     "daily_tip",
     "treatment",
     "safety_hub",
+    "course",
 ]
 
 CHAT_SOURCES: frozenset[str] = frozenset(
@@ -76,6 +77,7 @@ CHAT_SOURCES: frozenset[str] = frozenset(
         "daily_tip",
         "treatment",
         "safety_hub",
+        "course",
     }
 )
 
@@ -486,6 +488,14 @@ def resolve_context_id(
 
     if source == "product_scan":
         row = session.get(ScanHistory, context_id)
+        if row is None or row.user_id != user_id:
+            raise PermissionError("context_id_forbidden")
+        return
+
+    if source == "course":
+        from models import UserCourse
+
+        row = session.get(UserCourse, context_id)
         if row is None or row.user_id != user_id:
             raise PermissionError("context_id_forbidden")
         return

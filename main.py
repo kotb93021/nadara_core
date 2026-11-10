@@ -3741,6 +3741,7 @@ def chat_status(
             "product_scan",
             "face_scan",
             "treatment",
+            "course",
         }:
             try:
                 resolve_context_id(
@@ -3749,6 +3750,8 @@ def chat_status(
                     source=(
                         "product_scan"
                         if payload.type == "product_scan"
+                        else "course"
+                        if payload.type == "course"
                         else "face_scan"
                     ),
                     context_id=payload.id,
@@ -3850,6 +3853,7 @@ def chat_send(
             "daily_tip",
             "treatment",
             "safety_hub",
+            "course",
         }
         else source
     )
