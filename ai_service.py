@@ -1231,6 +1231,13 @@ def _build_weather_context(
     return "Live weather for the user right now:\n" + "\n".join(details) + "\n"
 
 
+def tip_cache_key(*, user_id: int | str, local_date: str, language: str) -> str:
+    """PROMPT 41A — one tip per user + local calendar date + language."""
+    lang = _normalize_language(language)
+    day = (local_date or "").strip() or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return f"tip|v3|{user_id}|{day}|{lang}"
+
+
 def generate_daily_tip(
     skin_type: str,
     current_phase: str,
@@ -1242,6 +1249,9 @@ def generate_daily_tip(
     uv_index: float | None = None,
     weather_condition: str | None = None,
     user_name: str = "",
+    user_id: int | str = 0,
+    local_date: str | None = None,
+    tz_offset_minutes: int | None = None,
 ) -> str:
     """
     توليد نصيحة يومية مخصصة بناءً على نوع البشرة والمرحلة الهرمونية والطقس.
@@ -1256,19 +1266,24 @@ def generate_daily_tip(
         uv_index: مؤشر الأشعة فوق البنفسجية (اختياري).
         weather_condition: وصف حالة الجو (اختياري، مثل Sunny/Humid/Hot).
         user_name: اسم المستخدمة الأول لمخاطبتها به بدل الألقاب العامة.
+        user_id: cache-scopes tip per account (PROMPT 41A).
+        local_date: YYYY-MM-DD in the user's local calendar (PROMPT 41A).
+        tz_offset_minutes: unused for generation; accepted for call-site clarity.
 
     Returns:
         نصيحة بلغة التطبيق المختارة لا تتجاوز سطرين.
     """
+    del tz_offset_minutes  # reserved for callers / future personalization
     lang = _normalize_language(language)
     lang_label = _response_language_label(lang)
     country = _normalize_country_code(country_code) or "XX"
     phase = _normalize_cycle_phase(current_phase)
     skin = (skin_type or "").strip().lower() or "unknown"
-    bucket = weather_bucket(temperature, humidity, uv_index, weather_condition)
-    day_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    # v2: phase-lock prompt + wrong-phase validation (invalidate older cache).
-    cache_key = f"tip|v2|{day_key}|{lang}|{country}|{skin}|{phase}|{bucket}"
+    day_key = (local_date or "").strip() or datetime.now(timezone.utc).strftime(
+        "%Y-%m-%d"
+    )
+    # v3: user + local calendar date + language (PROMPT 41A).
+    cache_key = tip_cache_key(user_id=user_id, local_date=day_key, language=lang)
 
     cached = daily_tip_cache.get(cache_key)
     if cached is not None:

@@ -1868,6 +1868,35 @@ class TodayInsightResponse(BaseModel):
     skin_type: str
     current_phase: str
     tip: str
+    local_date: str | None = None
+
+
+def resolve_tip_local_date(
+    *,
+    local_date: str | None,
+    tz_offset_minutes: int | None,
+    now_utc: datetime | None = None,
+) -> str:
+    """PROMPT 41A — prefer client YYYY-MM-DD; else derive from tz offset."""
+    raw = (local_date or "").strip()
+    if raw:
+        try:
+            date.fromisoformat(raw)
+            return raw
+        except ValueError:
+            pass
+    from lib.services.points_service import (
+        DEFAULT_UTC_OFFSET_MINUTES,
+        local_date_for,
+    )
+
+    now = now_utc or datetime.now(timezone.utc)
+    offset = (
+        DEFAULT_UTC_OFFSET_MINUTES
+        if tz_offset_minutes is None
+        else int(tz_offset_minutes)
+    )
+    return local_date_for(now, offset).isoformat()
 
 
 @app.get("/insights/today", response_model=TodayInsightResponse)
@@ -1883,6 +1912,14 @@ def get_today_insight(
     weather_condition: Optional[str] = Query(
         default=None,
         description="وصف حالة الجو (مثل Sunny/Humid/Hot)",
+    ),
+    local_date: Optional[str] = Query(
+        default=None,
+        description="User local calendar date YYYY-MM-DD (PROMPT 41A)",
+    ),
+    tz_offset_minutes: Optional[int] = Query(
+        default=None,
+        description="Minutes east of UTC for the device/local tip day",
     ),
 ):
     user = session.get(User, user_id)
@@ -1901,6 +1938,10 @@ def get_today_insight(
     current_phase = latest_cycle.current_phase if latest_cycle else "normal"
     response_language = resolve_request_language(language, user)
     condition = (weather_condition or "").strip() or None
+    tip_day = resolve_tip_local_date(
+        local_date=local_date,
+        tz_offset_minutes=tz_offset_minutes,
+    )
 
     try:
         tip = generate_daily_tip(
@@ -1913,6 +1954,9 @@ def get_today_insight(
             uv_index=uv_index,
             weather_condition=condition,
             user_name=first_name(user.full_name),
+            user_id=user_id,
+            local_date=tip_day,
+            tz_offset_minutes=tz_offset_minutes,
         )
     except Exception as exc:
         raise _http_502(exc, context="insights generate_daily_tip") from exc
@@ -1921,6 +1965,7 @@ def get_today_insight(
         skin_type=skin_profile.skin_type,
         current_phase=current_phase,
         tip=tip,
+        local_date=tip_day,
     )
 
 
