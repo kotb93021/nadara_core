@@ -896,6 +896,9 @@ class ScanAnalyzeResponse(BaseModel):
     ingredients_source_label: str = ""
     detected_product_name: str = ""
     detected_brand: str = ""
+    # PROMPT 41B — additive; old clients ignore.
+    product_category: str = "unknown"
+    display_name: str = ""
 
 
 # Wall-clock bound for a single /scan/analyze (OCR + lookup + Gemini).
@@ -946,6 +949,8 @@ def _save_scan_result(
     ingredients_hash: str,
     analysis: dict,
     ingredient_conflicts: list | None = None,
+    detected_brand: str = "",
+    detected_product_name: str = "",
 ) -> ScanHistory:
     from ai_service import coerce_product_category
 
@@ -965,6 +970,10 @@ def _save_scan_result(
             raw_cat if isinstance(raw_cat, str) else None
         )
     )
+    brand = (detected_brand or analysis.get("detected_brand") or "").strip() or None
+    pname = (
+        detected_product_name or analysis.get("detected_product_name") or ""
+    ).strip() or None
     scan = ScanHistory(
         user_id=user_id,
         ingredients_text=normalize_ingredients(ingredients_text),
@@ -980,6 +989,8 @@ def _save_scan_result(
         natural_tip=(analysis.get("natural_tip") or "").strip(),
         ingredient_conflicts=conflict_rows,
         product_category=product_category,
+        product_brand=brand,
+        product_name=pname,
     )
     session.add(scan)
     session.commit()
@@ -1376,7 +1387,29 @@ def _build_scan_response(
     user_name: str = "",
     guidance: ScanGuidance | None = None,
     saved: bool = True,
+    language: str = "ar",
 ) -> ScanAnalyzeResponse:
+    from ai_service import coerce_product_category
+    from lib.services.scan_display import build_display_name, resolve_scan_category
+
+    brand = (detected_brand or getattr(scan, "product_brand", None) or "").strip()
+    pname = (
+        detected_product_name or getattr(scan, "product_name", None) or ""
+    ).strip()
+    category = resolve_scan_category(
+        product_category=getattr(scan, "product_category", None),
+        brand=brand,
+        product_name=pname,
+        ingredients_text=scan.ingredients_text,
+    )
+    display = build_display_name(
+        brand=brand,
+        product_name=pname,
+        custom_display_name=getattr(scan, "custom_display_name", None),
+        category=category,
+        ingredients_text=scan.ingredients_text,
+        language=language,
+    )
     # PROMPT 26: never return stored alternatives — old APKs get [].
     return ScanAnalyzeResponse(
         scan_id=scan.scan_id or 0,
@@ -1397,8 +1430,10 @@ def _build_scan_response(
         ingredient_conflicts_basic=ingredient_conflicts_basic or [],
         ingredients_source=ingredients_source or "label",
         ingredients_source_label=ingredients_source_label or "",
-        detected_product_name=detected_product_name or "",
-        detected_brand=detected_brand or "",
+        detected_product_name=pname,
+        detected_brand=brand,
+        product_category=coerce_product_category(category),
+        display_name=display,
     )
 
 
@@ -1571,7 +1606,12 @@ async def analyze_scan(
                 "medical_verdict": cached_scan.medical_verdict,
                 "recommended_alternatives": [],
                 "natural_tip": getattr(cached_scan, "natural_tip", "") or "",
+                "product_category": getattr(cached_scan, "product_category", None),
             },
+            detected_brand=detected_brand
+            or (getattr(cached_scan, "product_brand", None) or ""),
+            detected_product_name=detected_product_name
+            or (getattr(cached_scan, "product_name", None) or ""),
         )
         # Always compute + store full tips (no Gemini). Tier the response shape.
         full_conflicts = _conflicts_for_candidate_vs_history(
@@ -1612,6 +1652,7 @@ async def analyze_scan(
             detected_brand=detected_brand,
             user_name=first_name(user.full_name),
             guidance=guidance,
+            language=response_language,
         )
 
     try:
@@ -1644,6 +1685,8 @@ async def analyze_scan(
             skin_type=skin_type,
             ingredients_hash=ingredients_hash,
             analysis=analysis,
+            detected_brand=detected_brand,
+            detected_product_name=detected_product_name,
         )
     except Exception:
         logger.exception("scan history save failed — returning unsaved analysis")
@@ -1702,6 +1745,7 @@ async def analyze_scan(
         user_name=first_name(user.full_name),
         guidance=guidance,
         saved=saved,
+        language=response_language,
     )
 
 
@@ -1748,9 +1792,12 @@ def _history_item_from_scan(
         sensitivity_level=sensitivity_level,
         language=language,
     )
+    from lib.services.scan_display import scan_identity_fields
+
+    identity = scan_identity_fields(scan, language=language)
     return ScanHistoryItemResponse(
         scan_id=scan.scan_id or 0,
-        product_label=_scan_product_label(scan.ingredients_text),
+        product_label=identity["product_label"],
         ingredients_text=scan.ingredients_text,
         skin_type=scan.skin_type,
         compatibility_score=scan.compatibility_score,
@@ -1767,6 +1814,10 @@ def _history_item_from_scan(
         ingredient_conflicts=vip_conflicts,
         ingredient_conflicts_basic=basic_conflicts,
         scan_date=scan.scan_date,
+        brand=identity["brand"],
+        product_name=identity["product_name"],
+        display_name=identity["display_name"],
+        category=identity["category"],
     )
 
 
@@ -1787,6 +1838,11 @@ class ScanHistoryItemResponse(BaseModel):
     ingredient_conflicts: list[IngredientConflictWarning] = []
     ingredient_conflicts_basic: list[IngredientConflictBasicWarning] = []
     scan_date: datetime
+    # PROMPT 41B — additive fields for Brand+Name titles.
+    brand: str = ""
+    product_name: str = ""
+    display_name: str = ""
+    category: str = "unknown"
 
 
 @app.get("/scan/history", response_model=list[ScanHistoryItemResponse])
@@ -1846,6 +1902,52 @@ def get_scan_history_item(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Scan not found.",
         )
+    user = session.get(User, user_id)
+    user_name = first_name(getattr(user, "full_name", None))
+    face_concerns = _latest_face_concerns(session, user_id)
+    skin_profile = session.exec(
+        select(SkinProfile).where(SkinProfile.user_id == user_id)
+    ).first()
+    sensitivity = getattr(skin_profile, "sensitivity_level", None) if skin_profile else None
+    lang = resolve_request_language(None, user) if user else "ar"
+    return _history_item_from_scan(
+        scan,
+        user_name,
+        user=user,
+        language=lang,
+        concerns=face_concerns,
+        sensitivity_level=sensitivity,
+    )
+
+
+class ScanHistoryRenameRequest(BaseModel):
+    display_name: str = Field(..., min_length=1, max_length=80)
+
+
+@app.patch("/scan/history/{scan_id}", response_model=ScanHistoryItemResponse)
+def rename_scan_history_item(
+    scan_id: int,
+    body: ScanHistoryRenameRequest,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    """PROMPT 41B — rename a scan product; ownership-checked."""
+    scan = session.get(ScanHistory, scan_id)
+    if scan is None or scan.user_id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Scan not found.",
+        )
+    name = (body.display_name or "").strip()
+    if not name:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="display_name is required.",
+        )
+    scan.custom_display_name = name[:80]
+    session.add(scan)
+    session.commit()
+    session.refresh(scan)
     user = session.get(User, user_id)
     user_name = first_name(getattr(user, "full_name", None))
     face_concerns = _latest_face_concerns(session, user_id)

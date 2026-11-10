@@ -99,6 +99,10 @@ def _apply_lightweight_migrations() -> None:
         "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS ingredient_conflicts JSON",
         # PROMPT 30A — nullable so old rows stay NULL (do not backfill unknown).
         "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS product_category VARCHAR",
+        # PROMPT 41B — brand / name / user rename for history titles.
+        "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS product_brand VARCHAR",
+        "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS product_name VARCHAR",
+        "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS custom_display_name VARCHAR",
         "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS is_premium BOOLEAN DEFAULT FALSE",
         "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS subscription_tier VARCHAR DEFAULT 'free'",
         "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS subscription_expires_at TIMESTAMP",
@@ -131,6 +135,9 @@ def _apply_lightweight_migrations() -> None:
             "ALTER TABLE scanhistory ADD COLUMN natural_tip VARCHAR DEFAULT ''",
             "ALTER TABLE scanhistory ADD COLUMN ingredient_conflicts JSON",
             "ALTER TABLE scanhistory ADD COLUMN product_category VARCHAR",
+            "ALTER TABLE scanhistory ADD COLUMN product_brand VARCHAR",
+            "ALTER TABLE scanhistory ADD COLUMN product_name VARCHAR",
+            "ALTER TABLE scanhistory ADD COLUMN custom_display_name VARCHAR",
             "ALTER TABLE user ADD COLUMN is_premium BOOLEAN DEFAULT 0",
             "ALTER TABLE user ADD COLUMN subscription_tier VARCHAR DEFAULT 'free'",
             "ALTER TABLE user ADD COLUMN subscription_expires_at DATETIME",

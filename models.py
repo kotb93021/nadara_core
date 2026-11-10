@@ -169,6 +169,10 @@ class ScanHistory(SQLModel, table=True):
     ingredient_conflicts: list = Field(default_factory=list, sa_column=Column(JSON))
     # PROMPT 30A: routine category from compact scan analysis (nullable for legacy rows).
     product_category: Optional[str] = Field(default=None, index=True)
+    # PROMPT 41B — brand/name for history titles (never ingredient text).
+    product_brand: Optional[str] = Field(default=None)
+    product_name: Optional[str] = Field(default=None)
+    custom_display_name: Optional[str] = Field(default=None)
     scan_date: datetime = Field(default_factory=datetime.utcnow)
 
     # الربط العكسي
