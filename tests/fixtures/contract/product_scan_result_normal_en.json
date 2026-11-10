@@ -1,0 +1,53 @@
+{
+  "alternatives": [],
+  "compatibility_score": 0.8,
+  "detected_brand": "",
+  "detected_product_name": "",
+  "display_name": "Unnamed moisturizer",
+  "from_cache": false,
+  "guidance": {
+    "category": "moisturizers_barrier",
+    "disclaimer": "This is general educational guidance — not a medical diagnosis or a product recommendation.",
+    "look_for": [
+      {
+        "ingredient_type": "moisturizer matched to your skin",
+        "why": "Hydration is a routine foundation."
+      },
+      {
+        "ingredient_type": "niacinamide",
+        "why": "Helps with the look of pores and oiliness feel."
+      },
+      {
+        "ingredient_type": "light humectants like glycerin",
+        "why": "Hydration without a heavy feel."
+      },
+      {
+        "ingredient_type": "gel / light lotion textures",
+        "why": "Less likely to feel greasy on oily skin."
+      },
+      {
+        "ingredient_type": "non-comedogenic (on-pack claim)",
+        "why": "Treat the claim as a search hint — not a guarantee."
+      }
+    ],
+    "scan_next": "When you find a product that fits, scan it in the app before adding it to your routine.",
+    "texture_tip": "Try a gel or light lotion — if it feels oily, refine cleansing rather than piling on heavy cream.",
+    "watch_out": [
+      "Listed sensitivity: high sensitivity listed on your profile"
+    ],
+    "why": "Hydration is a routine foundation."
+  },
+  "harmful_ingredients": [],
+  "ingredient_conflicts": [],
+  "ingredient_conflicts_basic": [],
+  "ingredients_source": "label",
+  "ingredients_source_label": "",
+  "medical_verdict": "Looks suitable for oily skin.",
+  "natural_tip": "Patch test new actives.",
+  "product_category": "moisturizers_barrier",
+  "recommended_alternatives": [],
+  "safety_score": 8,
+  "saved": true,
+  "scan_id": 1,
+  "skin_type_compatibility": true
+}

@@ -1,0 +1,55 @@
+{
+  "level": 0,
+  "level_progress": {
+    "current_threshold": 0,
+    "level": 0,
+    "next_threshold": 150,
+    "points_into_level": 10,
+    "points_to_next": 140,
+    "progress_ratio": 0.06666666666666667
+  },
+  "lifetime_points": 10,
+  "spendable_balance": 10,
+  "streak": {
+    "best": 0,
+    "current": 0,
+    "grace_available": true
+  },
+  "today": {
+    "daily_cap_remaining": 60,
+    "day_key": "2026-11-11",
+    "earned_today": 0,
+    "missions": [
+      {
+        "done": false,
+        "event_type": "app_open",
+        "points": 3
+      },
+      {
+        "done": false,
+        "event_type": "routine_morning",
+        "points": 5
+      },
+      {
+        "done": false,
+        "event_type": "routine_evening",
+        "points": 5
+      },
+      {
+        "done": false,
+        "event_type": "routine_both_bonus",
+        "points": 3
+      },
+      {
+        "done": false,
+        "event_type": "scan_daily",
+        "points": 2
+      }
+    ]
+  },
+  "week": {
+    "goal": 5,
+    "routine_days": 0,
+    "week_key": "2026-11-07"
+  }
+}

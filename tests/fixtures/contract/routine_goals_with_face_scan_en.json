@@ -1,0 +1,16 @@
+{
+  "face_scan_id": 1,
+  "goals": [
+    {
+      "code": "acne"
+    },
+    {
+      "code": "pigmentation"
+    },
+    {
+      "code": "radiance"
+    }
+  ],
+  "max_select": 3,
+  "source": "face_scan"
+}

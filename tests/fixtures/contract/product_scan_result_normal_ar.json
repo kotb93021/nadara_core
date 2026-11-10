@@ -1,0 +1,53 @@
+{
+  "alternatives": [],
+  "compatibility_score": 0.8,
+  "detected_brand": "",
+  "detected_product_name": "",
+  "display_name": "مرطب بدون اسم",
+  "from_cache": false,
+  "guidance": {
+    "category": "moisturizers_barrier",
+    "disclaimer": "ده توجيه تعليمي عام مش تشخيص طبي ولا ترشيح لمنتج معيّن.",
+    "look_for": [
+      {
+        "ingredient_type": "مرطب يناسب نوع بشرتكِ",
+        "why": "الترطيب أساس الروتين."
+      },
+      {
+        "ingredient_type": "نياسيناميد",
+        "why": "بيساعد على مظهر المسام وتنظيم الإحساس بالدهنية."
+      },
+      {
+        "ingredient_type": "مرطبات خفيفة زي الجليسرين",
+        "why": "ترطيب من غير قوام تقيل."
+      },
+      {
+        "ingredient_type": "قوام جل / لوشن خفيف",
+        "why": "أقل عرضة يحسّس باللزوجة على البشرة الدهنية."
+      },
+      {
+        "ingredient_type": "غير كوميدوجينيك (مذكور على العبوة)",
+        "why": "ادوري على الادّعاء ده كإشارة بحث — مش ضمان."
+      }
+    ],
+    "scan_next": "لما تلاقي منتج مناسب، امسحيه في التطبيق قبل ما تضيفه للروتين.",
+    "texture_tip": "جرّبي جل أو لوشن خفيف — لو حسّيتي بدهنية زودي الغسول اللطيف مش الترطيب التقيل.",
+    "watch_out": [
+      "حساسية مسجّلة عندكِ: حساسية عالية مسجّلة في ملفكِ"
+    ],
+    "why": "الترطيب أساس الروتين."
+  },
+  "harmful_ingredients": [],
+  "ingredient_conflicts": [],
+  "ingredient_conflicts_basic": [],
+  "ingredients_source": "label",
+  "ingredients_source_label": "",
+  "medical_verdict": "Looks suitable for oily skin.",
+  "natural_tip": "Patch test new actives.",
+  "product_category": "moisturizers_barrier",
+  "recommended_alternatives": [],
+  "safety_score": 8,
+  "saved": true,
+  "scan_id": 1,
+  "skin_type_compatibility": true
+}

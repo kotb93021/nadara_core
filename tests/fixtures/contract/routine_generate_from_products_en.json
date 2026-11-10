@@ -1,0 +1,136 @@
+{
+  "categories": [
+    {
+      "key": "cleansers_removers",
+      "products": [
+        {
+          "id": 1,
+          "name": "Unnamed cleanser",
+          "when": [
+            "am",
+            "pm"
+          ]
+        }
+      ]
+    },
+    {
+      "key": "moisturizers_barrier",
+      "products": [
+        {
+          "id": 2,
+          "name": "Unnamed moisturizer",
+          "when": [
+            "am",
+            "pm"
+          ]
+        }
+      ]
+    }
+  ],
+  "chat_prefill_key": "routine_from_products_missing",
+  "cycle_adjusted": true,
+  "cycle_phase": "luteal",
+  "excluded_count": 0,
+  "excluded_ids": [],
+  "expert_advice": "نصيحة تجريبية  Goals in focus: hydration, barrier.",
+  "goal_notes": [
+    {
+      "goal": "hydration",
+      "note": "Hydration stays steady morning and night for a comfortable feel."
+    },
+    {
+      "goal": "barrier",
+      "note": "The routine keeps the «barrier» goal in mind."
+    }
+  ],
+  "ingredient_conflicts": [],
+  "ingredient_conflicts_basic": [],
+  "legacy_categories": [
+    {
+      "key": "cleanser",
+      "products": [
+        {
+          "id": 3,
+          "name": "Unnamed cleanser",
+          "when": [
+            "am",
+            "pm"
+          ]
+        }
+      ]
+    },
+    {
+      "key": "moisturizer",
+      "products": [
+        {
+          "id": 4,
+          "name": "Unnamed moisturizer",
+          "when": [
+            "am",
+            "pm"
+          ]
+        }
+      ]
+    }
+  ],
+  "missing": [
+    {
+      "guidance": {
+        "category": "sun_care",
+        "disclaimer": "This is general educational guidance — not a medical diagnosis or a product recommendation.",
+        "look_for": [
+          {
+            "ingredient_type": "daily sunscreen with suitable SPF",
+            "why": "Sun protection is part of care."
+          },
+          {
+            "ingredient_type": "niacinamide",
+            "why": "Helps with the look of pores and oiliness feel."
+          },
+          {
+            "ingredient_type": "light humectants like glycerin",
+            "why": "Hydration without a heavy feel."
+          },
+          {
+            "ingredient_type": "gel / light lotion textures",
+            "why": "Less likely to feel greasy on oily skin."
+          },
+          {
+            "ingredient_type": "non-comedogenic (on-pack claim)",
+            "why": "Treat the claim as a search hint — not a guarantee."
+          }
+        ],
+        "scan_next": "When you find a product that fits, scan it in the app before adding it to your routine.",
+        "texture_tip": "Try a gel or light lotion — if it feels oily, refine cleansing rather than piling on heavy cream.",
+        "watch_out": [],
+        "why": "Sun protection is part of care."
+      },
+      "key": "sun_care",
+      "left_out_ids": [],
+      "reason_code": "none_owned",
+      "reason_short": "No clear sun care among products that passed her scan.",
+      "required": true,
+      "uncertain": false
+    }
+  ],
+  "missing_essential_steps": [],
+  "morning_steps": [
+    "غسول",
+    "مرطب",
+    "واقي شمس"
+  ],
+  "night_steps": [
+    "غسول",
+    "سيروم",
+    "مرطب"
+  ],
+  "personalized_from": [
+    "scan_history",
+    "skin_type",
+    "cycle"
+  ],
+  "skin_concern": "owned_products",
+  "skin_type": "oily",
+  "unscanned_count": 0,
+  "unscanned_names": []
+}

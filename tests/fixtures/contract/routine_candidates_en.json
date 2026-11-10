@@ -1,0 +1,38 @@
+{
+  "categories": {
+    "cleansers_removers": [
+      {
+        "brand": "",
+        "category": "cleansers_removers",
+        "display_name": "Unnamed cleanser",
+        "last_scanned": "2026-01-15T12:00:00Z",
+        "scan_id": 1
+      }
+    ],
+    "exfoliators": [],
+    "eye_care": [],
+    "masks_extras": [],
+    "moisturizers_barrier": [
+      {
+        "brand": "",
+        "category": "moisturizers_barrier",
+        "display_name": "Unnamed moisturizer",
+        "last_scanned": "2026-01-15T12:00:00Z",
+        "scan_id": 2
+      }
+    ],
+    "serums_treatments": [],
+    "sun_care": [],
+    "toners_mists": []
+  },
+  "excluded_count": 0,
+  "unknown_category": [
+    {
+      "brand": "",
+      "category": "unknown",
+      "display_name": "mystery unknowncat cyclopentasiloxane",
+      "last_scanned": "2026-01-15T12:00:00Z",
+      "scan_id": 3
+    }
+  ]
+}

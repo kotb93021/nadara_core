@@ -1,0 +1,58 @@
+[
+  {
+    "active": true,
+    "code": "discount_coupon",
+    "coming_soon": true,
+    "cost_points": null,
+    "description": "We'll add these rewards soon",
+    "id": 1,
+    "image_url": null,
+    "min_level": 0,
+    "partner_name": null,
+    "stock": null,
+    "title": "Discount coupon",
+    "type": "coupon"
+  },
+  {
+    "active": true,
+    "code": "skincare_gift",
+    "coming_soon": true,
+    "cost_points": null,
+    "description": "We'll add these rewards soon",
+    "id": 2,
+    "image_url": null,
+    "min_level": 0,
+    "partner_name": null,
+    "stock": null,
+    "title": "Skincare gift",
+    "type": "product"
+  },
+  {
+    "active": true,
+    "code": "exclusive_promo_code",
+    "coming_soon": true,
+    "cost_points": null,
+    "description": "We'll add these rewards soon",
+    "id": 3,
+    "image_url": null,
+    "min_level": 0,
+    "partner_name": null,
+    "stock": null,
+    "title": "Exclusive promo code",
+    "type": "code"
+  },
+  {
+    "active": true,
+    "code": "surprise",
+    "coming_soon": true,
+    "cost_points": null,
+    "description": "We'll add these rewards soon",
+    "id": 4,
+    "image_url": null,
+    "min_level": 0,
+    "partner_name": null,
+    "stock": null,
+    "title": "Surprise",
+    "type": "coupon"
+  }
+]

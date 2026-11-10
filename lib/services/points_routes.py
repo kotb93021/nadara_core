@@ -27,7 +27,7 @@ from lib.services.points_service import (
 )
 from lib.services.api_errors import api_error
 from lib.services.user_language import resolve_request_language
-from models import Reward, User
+from models import PointsRule, Reward, User
 from security import get_current_user_id
 
 router = APIRouter(prefix="/api/v1", tags=["points"])
@@ -64,6 +64,13 @@ class RewardItem(BaseModel):
     active: bool
     min_level: int
     coming_soon: bool
+
+
+class PointsRuleItem(BaseModel):
+    event_type: str
+    points: int
+    cadence: str
+    active: bool
 
 
 @router.post("/points/events", response_model=PointsEventResponse)
@@ -151,6 +158,36 @@ def get_points_balance(
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     return balance_payload(session, user_id)
+
+
+@router.get("/points/summary")
+def get_points_summary(
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    """Alias of balance — contract / older clients may call /summary."""
+    return balance_payload(session, user_id)
+
+
+@router.get("/points/rules", response_model=list[PointsRuleItem])
+def get_points_rules(
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    """Active award rules (post-halving amounts). Auth required."""
+    _ = user_id
+    rows = session.exec(
+        select(PointsRule).where(PointsRule.active == True).order_by(PointsRule.event_type)  # noqa: E712
+    ).all()
+    return [
+        PointsRuleItem(
+            event_type=str(r.event_type),
+            points=int(r.points or 0),
+            cadence=str(getattr(r, "cadence", "") or ""),
+            active=bool(r.active),
+        )
+        for r in rows
+    ]
 
 
 @router.get("/points/ledger")

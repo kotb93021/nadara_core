@@ -1,0 +1,58 @@
+[
+  {
+    "active": true,
+    "code": "discount_coupon",
+    "coming_soon": true,
+    "cost_points": null,
+    "description": "هنضيف المكافآت دي قريبًا",
+    "id": 1,
+    "image_url": null,
+    "min_level": 0,
+    "partner_name": null,
+    "stock": null,
+    "title": "كوبون خصم",
+    "type": "coupon"
+  },
+  {
+    "active": true,
+    "code": "skincare_gift",
+    "coming_soon": true,
+    "cost_points": null,
+    "description": "هنضيف المكافآت دي قريبًا",
+    "id": 2,
+    "image_url": null,
+    "min_level": 0,
+    "partner_name": null,
+    "stock": null,
+    "title": "هدية للعناية بالبشرة",
+    "type": "product"
+  },
+  {
+    "active": true,
+    "code": "exclusive_promo_code",
+    "coming_soon": true,
+    "cost_points": null,
+    "description": "هنضيف المكافآت دي قريبًا",
+    "id": 3,
+    "image_url": null,
+    "min_level": 0,
+    "partner_name": null,
+    "stock": null,
+    "title": "كود خصم حصري",
+    "type": "code"
+  },
+  {
+    "active": true,
+    "code": "surprise",
+    "coming_soon": true,
+    "cost_points": null,
+    "description": "هنضيف المكافآت دي قريبًا",
+    "id": 4,
+    "image_url": null,
+    "min_level": 0,
+    "partner_name": null,
+    "stock": null,
+    "title": "مفاجأة",
+    "type": "coupon"
+  }
+]

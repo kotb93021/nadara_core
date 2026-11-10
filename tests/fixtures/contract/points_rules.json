@@ -1,0 +1,86 @@
+[
+  {
+    "active": true,
+    "cadence": "daily",
+    "event_type": "app_open",
+    "points": 3
+  },
+  {
+    "active": true,
+    "cadence": "once",
+    "event_type": "email_verified",
+    "points": 10
+  },
+  {
+    "active": true,
+    "cadence": "once",
+    "event_type": "first_routine",
+    "points": 10
+  },
+  {
+    "active": true,
+    "cadence": "once",
+    "event_type": "first_scan",
+    "points": 10
+  },
+  {
+    "active": true,
+    "cadence": "once",
+    "event_type": "profile_complete",
+    "points": 10
+  },
+  {
+    "active": true,
+    "cadence": "daily",
+    "event_type": "routine_both_bonus",
+    "points": 3
+  },
+  {
+    "active": true,
+    "cadence": "daily",
+    "event_type": "routine_evening",
+    "points": 5
+  },
+  {
+    "active": true,
+    "cadence": "daily",
+    "event_type": "routine_morning",
+    "points": 5
+  },
+  {
+    "active": true,
+    "cadence": "daily",
+    "event_type": "scan_daily",
+    "points": 2
+  },
+  {
+    "active": true,
+    "cadence": "streak_milestone",
+    "event_type": "streak_14",
+    "points": 25
+  },
+  {
+    "active": true,
+    "cadence": "streak_milestone",
+    "event_type": "streak_3",
+    "points": 5
+  },
+  {
+    "active": true,
+    "cadence": "streak_milestone",
+    "event_type": "streak_30",
+    "points": 50
+  },
+  {
+    "active": true,
+    "cadence": "streak_milestone",
+    "event_type": "streak_7",
+    "points": 13
+  },
+  {
+    "active": true,
+    "cadence": "weekly",
+    "event_type": "weekly_routine_goal",
+    "points": 15
+  }
+]

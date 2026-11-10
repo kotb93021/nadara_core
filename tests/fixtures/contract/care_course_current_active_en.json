@@ -1,0 +1,281 @@
+{
+  "cautions": [
+    "Introduce retinoids and acids slowly — one new active at a time; pause if sting lasts.",
+    "If pregnant or nursing, skip strong actives and ask your clinician what fits.",
+    "Findings look intense or lasting — see a dermatologist for personal guidance."
+  ],
+  "disclaimer": "General Ciloria care-course guidance — not a substitute for specialist advice.",
+  "duration_days": 56,
+  "duration_weeks": 8,
+  "focus": [
+    {
+      "category": "serums_treatments",
+      "concern": "acne",
+      "duration_days": 56,
+      "look_for": [
+        "serum actives started gently — Slow introduction lowers irritation risk.",
+        "niacinamide — Helps with the look of pores and oiliness feel.",
+        "light humectants like glycerin — Hydration without a heavy feel.",
+        "gel / light lotion textures — Less likely to feel greasy on oily skin."
+      ],
+      "reason": "Your face scan pointed to breakout-prone areas, so this step supports a clearer look."
+    },
+    {
+      "category": "moisturizers_barrier",
+      "concern": "dryness",
+      "duration_days": 56,
+      "look_for": [
+        "moisturizer matched to your skin — Hydration is a routine foundation.",
+        "niacinamide — Helps with the look of pores and oiliness feel.",
+        "light humectants like glycerin — Hydration without a heavy feel.",
+        "gel / light lotion textures — Less likely to feel greasy on oily skin."
+      ],
+      "reason": "Comfort looked low, so barrier moisture is a focus for steadier softness."
+    },
+    {
+      "category": "serums_treatments",
+      "concern": "dullness",
+      "duration_days": 56,
+      "look_for": [
+        "serum actives started gently — Slow introduction lowers irritation risk.",
+        "niacinamide — Helps with the look of pores and oiliness feel.",
+        "light humectants like glycerin — Hydration without a heavy feel.",
+        "gel / light lotion textures — Less likely to feel greasy on oily skin."
+      ],
+      "reason": "Softer glow scores mean this category helps bring back a fresher look."
+    }
+  ],
+  "id": 1,
+  "linked_face_scan_id": 3,
+  "plan": {
+    "cautions": [
+      "Introduce retinoids and acids slowly — one new active at a time; pause if sting lasts.",
+      "If pregnant or nursing, skip strong actives and ask your clinician what fits.",
+      "Findings look intense or lasting — see a dermatologist for personal guidance."
+    ],
+    "cycle_phase": "luteal",
+    "disclaimer": "General Ciloria care-course guidance — not a substitute for specialist advice.",
+    "duration_days": 56,
+    "duration_weeks": 8,
+    "focus": [
+      {
+        "category": "serums_treatments",
+        "concern": "acne",
+        "duration_days": 56,
+        "look_for": [
+          "serum actives started gently — Slow introduction lowers irritation risk.",
+          "niacinamide — Helps with the look of pores and oiliness feel.",
+          "light humectants like glycerin — Hydration without a heavy feel.",
+          "gel / light lotion textures — Less likely to feel greasy on oily skin."
+        ],
+        "reason": "Your face scan pointed to breakout-prone areas, so this step supports a clearer look."
+      },
+      {
+        "category": "moisturizers_barrier",
+        "concern": "dryness",
+        "duration_days": 56,
+        "look_for": [
+          "moisturizer matched to your skin — Hydration is a routine foundation.",
+          "niacinamide — Helps with the look of pores and oiliness feel.",
+          "light humectants like glycerin — Hydration without a heavy feel.",
+          "gel / light lotion textures — Less likely to feel greasy on oily skin."
+        ],
+        "reason": "Comfort looked low, so barrier moisture is a focus for steadier softness."
+      },
+      {
+        "category": "serums_treatments",
+        "concern": "dullness",
+        "duration_days": 56,
+        "look_for": [
+          "serum actives started gently — Slow introduction lowers irritation risk.",
+          "niacinamide — Helps with the look of pores and oiliness feel.",
+          "light humectants like glycerin — Hydration without a heavy feel.",
+          "gel / light lotion textures — Less likely to feel greasy on oily skin."
+        ],
+        "reason": "Softer glow scores mean this category helps bring back a fresher look."
+      }
+    ],
+    "focus_areas": [
+      {
+        "category": "serums_treatments",
+        "concern": "acne",
+        "duration_days": 56,
+        "look_for": [
+          "serum actives started gently — Slow introduction lowers irritation risk.",
+          "niacinamide — Helps with the look of pores and oiliness feel.",
+          "light humectants like glycerin — Hydration without a heavy feel.",
+          "gel / light lotion textures — Less likely to feel greasy on oily skin."
+        ],
+        "reason": "Your face scan pointed to breakout-prone areas, so this step supports a clearer look."
+      },
+      {
+        "category": "moisturizers_barrier",
+        "concern": "dryness",
+        "duration_days": 56,
+        "look_for": [
+          "moisturizer matched to your skin — Hydration is a routine foundation.",
+          "niacinamide — Helps with the look of pores and oiliness feel.",
+          "light humectants like glycerin — Hydration without a heavy feel.",
+          "gel / light lotion textures — Less likely to feel greasy on oily skin."
+        ],
+        "reason": "Comfort looked low, so barrier moisture is a focus for steadier softness."
+      },
+      {
+        "category": "serums_treatments",
+        "concern": "dullness",
+        "duration_days": 56,
+        "look_for": [
+          "serum actives started gently — Slow introduction lowers irritation risk.",
+          "niacinamide — Helps with the look of pores and oiliness feel.",
+          "light humectants like glycerin — Hydration without a heavy feel.",
+          "gel / light lotion textures — Less likely to feel greasy on oily skin."
+        ],
+        "reason": "Softer glow scores mean this category helps bring back a fresher look."
+      }
+    ],
+    "repeating": false,
+    "rescan_checkpoint_week": 8,
+    "sensitivity": "high",
+    "skin_type": "oily",
+    "title": "Care course",
+    "type": "care",
+    "weekly_outline": [
+      {
+        "bullets": [
+          "Keep cleanser and moisturizer steady.",
+          "Notice comfort; add one new step only when ready."
+        ],
+        "title": "Gentle adaptation",
+        "week": 1
+      },
+      {
+        "bullets": [
+          "Keep cleanser and moisturizer steady.",
+          "Notice comfort; add one new step only when ready."
+        ],
+        "title": "Gentle adaptation",
+        "week": 2
+      },
+      {
+        "bullets": [
+          "Introduce one product in serums_treatments for acne.",
+          "Keep prior steps; one new active only."
+        ],
+        "title": "Add focus — acne",
+        "week": 3
+      },
+      {
+        "bullets": [
+          "Introduce one product in moisturizers_barrier for dryness.",
+          "Keep prior steps; one new active only."
+        ],
+        "title": "Add focus — dryness",
+        "week": 4
+      },
+      {
+        "bullets": [
+          "Introduce one product in serums_treatments for dullness.",
+          "Keep prior steps; one new active only."
+        ],
+        "title": "Add focus — dullness",
+        "week": 5
+      },
+      {
+        "bullets": [
+          "Introduce one product in serums_treatments for dullness.",
+          "Keep prior steps; one new active only."
+        ],
+        "title": "Add focus — dullness",
+        "week": 6
+      },
+      {
+        "bullets": [
+          "Introduce one product in serums_treatments for dullness.",
+          "Keep prior steps; one new active only."
+        ],
+        "title": "Add focus — dullness",
+        "week": 7
+      },
+      {
+        "bullets": [
+          "Review what felt comfortable.",
+          "Re-scan your face; compare focus: acne, dryness, dullness."
+        ],
+        "title": "Re-scan checkpoint",
+        "week": 8
+      }
+    ]
+  },
+  "repeating": false,
+  "rescan_checkpoint_week": 8,
+  "start_at": "2026-01-15T12:00:00Z",
+  "status": "active",
+  "title": "Care course",
+  "type": "care",
+  "weekly_outline": [
+    {
+      "bullets": [
+        "Keep cleanser and moisturizer steady.",
+        "Notice comfort; add one new step only when ready."
+      ],
+      "title": "Gentle adaptation",
+      "week": 1
+    },
+    {
+      "bullets": [
+        "Keep cleanser and moisturizer steady.",
+        "Notice comfort; add one new step only when ready."
+      ],
+      "title": "Gentle adaptation",
+      "week": 2
+    },
+    {
+      "bullets": [
+        "Introduce one product in serums_treatments for acne.",
+        "Keep prior steps; one new active only."
+      ],
+      "title": "Add focus — acne",
+      "week": 3
+    },
+    {
+      "bullets": [
+        "Introduce one product in moisturizers_barrier for dryness.",
+        "Keep prior steps; one new active only."
+      ],
+      "title": "Add focus — dryness",
+      "week": 4
+    },
+    {
+      "bullets": [
+        "Introduce one product in serums_treatments for dullness.",
+        "Keep prior steps; one new active only."
+      ],
+      "title": "Add focus — dullness",
+      "week": 5
+    },
+    {
+      "bullets": [
+        "Introduce one product in serums_treatments for dullness.",
+        "Keep prior steps; one new active only."
+      ],
+      "title": "Add focus — dullness",
+      "week": 6
+    },
+    {
+      "bullets": [
+        "Introduce one product in serums_treatments for dullness.",
+        "Keep prior steps; one new active only."
+      ],
+      "title": "Add focus — dullness",
+      "week": 7
+    },
+    {
+      "bullets": [
+        "Review what felt comfortable.",
+        "Re-scan your face; compare focus: acne, dryness, dullness."
+      ],
+      "title": "Re-scan checkpoint",
+      "week": 8
+    }
+  ]
+}

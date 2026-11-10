@@ -1,0 +1,136 @@
+{
+  "categories": [
+    {
+      "key": "cleansers_removers",
+      "products": [
+        {
+          "id": 1,
+          "name": "غسول بدون اسم",
+          "when": [
+            "am",
+            "pm"
+          ]
+        }
+      ]
+    },
+    {
+      "key": "moisturizers_barrier",
+      "products": [
+        {
+          "id": 2,
+          "name": "مرطب بدون اسم",
+          "when": [
+            "am",
+            "pm"
+          ]
+        }
+      ]
+    }
+  ],
+  "chat_prefill_key": "routine_from_products_missing",
+  "cycle_adjusted": true,
+  "cycle_phase": "luteal",
+  "excluded_count": 0,
+  "excluded_ids": [],
+  "expert_advice": "نصيحة تجريبية  الأهداف اللي في التركيز: hydration, barrier.",
+  "goal_notes": [
+    {
+      "goal": "hydration",
+      "note": "الترطيب ثابت صباحًا ومساءً عشان الإحساس بالراحة."
+    },
+    {
+      "goal": "barrier",
+      "note": "الروتين بيأخذ هدف «barrier» في الحسبان."
+    }
+  ],
+  "ingredient_conflicts": [],
+  "ingredient_conflicts_basic": [],
+  "legacy_categories": [
+    {
+      "key": "cleanser",
+      "products": [
+        {
+          "id": 3,
+          "name": "غسول بدون اسم",
+          "when": [
+            "am",
+            "pm"
+          ]
+        }
+      ]
+    },
+    {
+      "key": "moisturizer",
+      "products": [
+        {
+          "id": 4,
+          "name": "مرطب بدون اسم",
+          "when": [
+            "am",
+            "pm"
+          ]
+        }
+      ]
+    }
+  ],
+  "missing": [
+    {
+      "guidance": {
+        "category": "sun_care",
+        "disclaimer": "ده توجيه تعليمي عام مش تشخيص طبي ولا ترشيح لمنتج معيّن.",
+        "look_for": [
+          {
+            "ingredient_type": "واقي شمس يومي spf مناسب",
+            "why": "حماية الشمس جزء من العناية."
+          },
+          {
+            "ingredient_type": "نياسيناميد",
+            "why": "بيساعد على مظهر المسام وتنظيم الإحساس بالدهنية."
+          },
+          {
+            "ingredient_type": "مرطبات خفيفة زي الجليسرين",
+            "why": "ترطيب من غير قوام تقيل."
+          },
+          {
+            "ingredient_type": "قوام جل / لوشن خفيف",
+            "why": "أقل عرضة يحسّس باللزوجة على البشرة الدهنية."
+          },
+          {
+            "ingredient_type": "غير كوميدوجينيك (مذكور على العبوة)",
+            "why": "ادوري على الادّعاء ده كإشارة بحث — مش ضمان."
+          }
+        ],
+        "scan_next": "لما تلاقي منتج مناسب، امسحيه في التطبيق قبل ما تضيفه للروتين.",
+        "texture_tip": "جرّبي جل أو لوشن خفيف — لو حسّيتي بدهنية زودي الغسول اللطيف مش الترطيب التقيل.",
+        "watch_out": [],
+        "why": "حماية الشمس جزء من العناية."
+      },
+      "key": "sun_care",
+      "left_out_ids": [],
+      "reason_code": "none_owned",
+      "reason_short": "مفيش واقي شمس واضح ضمن المنتجات اللي عدّت فحصها.",
+      "required": true,
+      "uncertain": false
+    }
+  ],
+  "missing_essential_steps": [],
+  "morning_steps": [
+    "غسول",
+    "مرطب",
+    "واقي شمس"
+  ],
+  "night_steps": [
+    "غسول",
+    "سيروم",
+    "مرطب"
+  ],
+  "personalized_from": [
+    "scan_history",
+    "skin_type",
+    "cycle"
+  ],
+  "skin_concern": "owned_products",
+  "skin_type": "oily",
+  "unscanned_count": 0,
+  "unscanned_names": []
+}

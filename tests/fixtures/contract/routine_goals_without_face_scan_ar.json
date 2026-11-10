@@ -1,0 +1,22 @@
+{
+  "face_scan_id": null,
+  "goals": [
+    {
+      "code": "pigmentation"
+    },
+    {
+      "code": "acne"
+    },
+    {
+      "code": "radiance"
+    },
+    {
+      "code": "hydration"
+    },
+    {
+      "code": "oil_control"
+    }
+  ],
+  "max_select": 3,
+  "source": "general"
+}

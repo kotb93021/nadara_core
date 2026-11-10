@@ -1,0 +1,26 @@
+{
+  "allowed": true,
+  "daily_limit": 20,
+  "day_boundary": "utc",
+  "greeting": "أهلاً — موجودة لأسئلة العناية ببشرتكِ.",
+  "greeting_context_type": "home",
+  "remaining": 20,
+  "required_tier": null,
+  "resets_at": "2026-01-15T12:00:00Z",
+  "suggested_questions": [
+    {
+      "code": "routine_help",
+      "text": "ساعديني في الروتين."
+    },
+    {
+      "code": "scan_product",
+      "text": "عايزة أفهم منتج مسحته."
+    },
+    {
+      "code": "sensitive_skin",
+      "text": "نصائح لبشرتي الحساسة؟"
+    }
+  ],
+  "tier": "vip",
+  "used": 0
+}
