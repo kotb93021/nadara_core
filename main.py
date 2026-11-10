@@ -1906,11 +1906,23 @@ def _routine_cycle_adjusted(phase: str) -> bool:
 
 
 class RoutineFromProductsRequest(BaseModel):
-    products: list[str]
+    products: list[str] = []
+    # Legacy alias used by some older clients / scripts (PROMPT 39).
+    product_names: list[str] = []
     language: str | None = None
     for_language_change: bool = False
     # Optional declared allergies / personal suspects (additive; old APKs omit).
     allergies: list[str] = []
+
+    def resolved_products(self) -> list[str]:
+        primary = [p.strip() for p in (self.products or []) if p and str(p).strip()]
+        if primary:
+            return primary
+        return [
+            p.strip()
+            for p in (self.product_names or [])
+            if p and str(p).strip()
+        ]
 
 
 @app.post("/routine/from-products", response_model=RoutineGenerateResponse)
@@ -1934,7 +1946,7 @@ def generate_routine_from_products(
     )
 
     skin_profile = _require_skin_profile(session, user_id)
-    cleaned = [p.strip() for p in payload.products if p and p.strip()]
+    cleaned = payload.resolved_products()
     if not cleaned:
         raise api_error(status.HTTP_400_BAD_REQUEST, "routine_needs_product")
 
