@@ -67,13 +67,15 @@ def test_start_current_stop_one_active(client: TestClient, session: Session):
     assert 2 <= len(body["focus"]) <= 4
     course_id = body["id"]
 
-    # One active — second start rejected
+    # PROMPT 46: second start replaces the active course
     again = client.post(
         "/api/v1/care-course/start",
         headers=auth_header(token),
         json={"course_type": "care", "language": "en"},
     )
-    assert again.status_code == 409
+    assert again.status_code == 200, again.text
+    assert again.json()["id"] != course_id
+    course_id = again.json()["id"]
 
     current = client.get(
         "/api/v1/care-course/current",

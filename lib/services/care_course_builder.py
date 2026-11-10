@@ -1,26 +1,29 @@
-"""PROMPT 43A — deterministic face-scan CARE course builder (no model call).
+"""PROMPT 43A/46 — deterministic face-scan CARE course builder (no model call).
 
-Care course = كورس عناية. Never use treat/cure/treatment/علاجي or safe/آمن.
-Every user-facing string is TODO(expert-review) until a clinician signs off.
+Care course = كورس عناية. Never treat/cure/علاجي or آمن/"safe".
+User-visible strings must NOT contain TODO(expert-review); see docs/EXPERT_REVIEW.md.
 """
 
 from __future__ import annotations
 
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
-# The 8 care-focus categories (skin findings — not product slots).
-CARE_FOCUS_CATEGORIES: tuple[str, ...] = (
+from lib.services.ingredient_guidance import guidance_for_category
+from lib.services.routine_taxonomy import CANONICAL_CATEGORIES
+
+# Concern codes derived from face-scan findings (NOT product categories).
+CONCERN_CODES: tuple[str, ...] = (
     "acne",
     "pigmentation",
     "dullness",
-    "dehydration",
+    "dryness",
     "oiliness",
-    "redness",
+    "sensitivity",
     "texture",
     "barrier",
 )
 
-# Issue-code aliases → one of the 8.
 _ISSUE_ALIASES: dict[str, str] = {
     "acne": "acne",
     "blemishes": "acne",
@@ -36,21 +39,21 @@ _ISSUE_ALIASES: dict[str, str] = {
     "radiance": "dullness",
     "glow": "dullness",
     "بهتان": "dullness",
-    "dehydration": "dehydration",
-    "dryness": "dehydration",
-    "dry": "dehydration",
-    "جفاف": "dehydration",
+    "dehydration": "dryness",
+    "dryness": "dryness",
+    "dry": "dryness",
+    "جفاف": "dryness",
     "oiliness": "oiliness",
     "oily": "oiliness",
     "shine": "oiliness",
+    "pores": "oiliness",
     "لمعان": "oiliness",
     "دهنية": "oiliness",
-    "redness": "redness",
-    "sensitivity": "redness",
-    "irritation": "redness",
-    "احمرار": "redness",
+    "redness": "sensitivity",
+    "sensitivity": "sensitivity",
+    "irritation": "sensitivity",
+    "احمرار": "sensitivity",
     "texture": "texture",
-    "pores": "texture",
     "roughness": "texture",
     "مسام": "texture",
     "barrier": "barrier",
@@ -58,174 +61,92 @@ _ISSUE_ALIASES: dict[str, str] = {
     "flaky": "barrier",
 }
 
-# Guidance table: look_for + base frequency. TODO(expert-review) on every line.
-_GUIDANCE: dict[str, dict[str, dict[str, str]]] = {
+# Concern → preferred product category (official 8).
+_CONCERN_TO_CATEGORY: dict[str, str] = {
+    "acne": "serums_treatments",
+    "pigmentation": "serums_treatments",
+    "dullness": "serums_treatments",
+    "dryness": "moisturizers_barrier",
+    "oiliness": "cleansers_removers",
+    "sensitivity": "moisturizers_barrier",
+    "texture": "exfoliators",
+    "barrier": "moisturizers_barrier",
+}
+
+# Short reason copy keyed by concern. Reviewed offline — see docs/EXPERT_REVIEW.md.
+_REASON: dict[str, dict[str, str]] = {
     "acne": {
-        "en": {
-            "why": "TODO(expert-review): Clarity cues in the scan pointed here.",
-            "look_for": "TODO(expert-review): Calmer midday comfort and fewer fresh marks.",
-            "freq": "TODO(expert-review): Keep one clarifying step most evenings.",
-            "freq_sensitive": "TODO(expert-review): Patch-test and use clarifying step slowly, 2–3 evenings/week.",
-        },
-        "ar": {
-            "why": "TODO(expert-review): إشارات الصفاوة في المسح وجّهتنا هنا.",
-            "look_for": "TODO(expert-review): راقبي راحة منتصف اليوم وقلّة العلامات الجديدة.",
-            "freq": "TODO(expert-review): خطوة توضيح واحدة واحدة في معظم الأمسيات.",
-            "freq_sensitive": "TODO(expert-review): اختبري على رقعة واستخدمي الخطوة ببطء، ٢–٣ أمسيات/أسبوع.",
-        },
+        "en": "Your face scan pointed to breakout-prone areas, so this step supports a clearer look.",
+        "ar": "مسح الوجه أشار لمناطق عرضة للحبوب، فالخطوة دي بتدعم مظهر أصفا.",
     },
     "pigmentation": {
-        "en": {
-            "why": "TODO(expert-review): Tone evenness looked softer in the scan.",
-            "look_for": "TODO(expert-review): Softer contrast in areas that catch light.",
-            "freq": "TODO(expert-review): Daily daytime protection plus one even-tone step at night.",
-            "freq_sensitive": "TODO(expert-review): Daily protection; add even-tone step every other night, slowly.",
-        },
-        "ar": {
-            "why": "TODO(expert-review): توحيد اللون ظهر أضعف في المسح.",
-            "look_for": "TODO(expert-review): راقبي تباين أخف في المناطق اللي بتلمع أكتر.",
-            "freq": "TODO(expert-review): حماية نهارية يومية مع خطوة توحيد بالليل.",
-            "freq_sensitive": "TODO(expert-review): حماية يومية؛ أضيفي خطوة التوحيد ليلة بعد ليلة بهدوء.",
-        },
+        "en": "Tone unevenness in the scan steers this category toward evening the look of dark spots.",
+        "ar": "عدم تساوي اللون في المسح يوجّه الفئة دي نحو مظهر أهدأ للبقع.",
     },
     "dullness": {
-        "en": {
-            "why": "TODO(expert-review): Glow / freshness scored softer.",
-            "look_for": "TODO(expert-review): An even soft glow without a heavy feel.",
-            "freq": "TODO(expert-review): Steady cleanser + moisturizer morning and night.",
-            "freq_sensitive": "TODO(expert-review): Ultra-gentle cleanse; moisturize morning and night.",
-        },
-        "ar": {
-            "why": "TODO(expert-review): درجة الإشراق كانت أضعف.",
-            "look_for": "TODO(expert-review): بريق لطيف متساوٍ من غير إحساس ثقيل.",
-            "freq": "TODO(expert-review): غسول ومرطب ثابتين صباحًا ومساءً.",
-            "freq_sensitive": "TODO(expert-review): غسول لطيف جدًا؛ رطّبي صباحًا ومساءً.",
-        },
+        "en": "Softer glow scores mean this category helps bring back a fresher look.",
+        "ar": "درجات الإشراق الأضعف تعني إن الفئة دي تساعد على مظهر أنضر.",
     },
-    "dehydration": {
-        "en": {
-            "why": "TODO(expert-review): Moisture comfort needed steadier support.",
-            "look_for": "TODO(expert-review): Morning softness and less tight feel after washing.",
-            "freq": "TODO(expert-review): Layer light hydration morning and night.",
-            "freq_sensitive": "TODO(expert-review): Simple hydrating layers only; avoid stacking actives.",
-        },
-        "ar": {
-            "why": "TODO(expert-review): الراحة من الترطيب محتاجة دعم أثبَت.",
-            "look_for": "TODO(expert-review): ليونة صباحية وقلّة الشدّ بعد الغسيل.",
-            "freq": "TODO(expert-review): طبقات ترطيب خفيفة صباحًا ومساءً.",
-            "freq_sensitive": "TODO(expert-review): طبقات ترطيب بسيطة فقط؛ بلا تكديس نشطات.",
-        },
+    "dryness": {
+        "en": "Comfort looked low, so barrier moisture is a focus for steadier softness.",
+        "ar": "الراحة كانت منخفضة، فترطيب الحاجز تركيز لتثبيت الليونة.",
     },
     "oiliness": {
-        "en": {
-            "why": "TODO(expert-review): Shine balance was a louder cue.",
-            "look_for": "TODO(expert-review): Less midday shine with comfort still intact.",
-            "freq": "TODO(expert-review): Light textures twice daily; skip heavy layers.",
-            "freq_sensitive": "TODO(expert-review): Light textures twice daily; change one product at a time.",
-        },
-        "ar": {
-            "why": "TODO(expert-review): توازن اللمعان كان أوضح في المسح.",
-            "look_for": "TODO(expert-review): لمعان منتصف يوم أقل مع راحة مستمرة.",
-            "freq": "TODO(expert-review): قوام خفيف مرتين يوميًا؛ بلا طبقات ثقيلة.",
-            "freq_sensitive": "TODO(expert-review): قوام خفيف مرتين يوميًا؛ غيّري منتج واحد في المرة.",
-        },
+        "en": "Oiliness cues guide cleansing toward a lighter midday feel.",
+        "ar": "إشارات الدهنية توجّه التنظيف نحو إحساس أخف في منتصف اليوم.",
     },
-    "redness": {
-        "en": {
-            "why": "TODO(expert-review): Comfort / calm cues asked for a quieter plan.",
-            "look_for": "TODO(expert-review): Less visible flush after cleansing or weather shifts.",
-            "freq": "TODO(expert-review): Keep the base routine simple every day.",
-            "freq_sensitive": "TODO(expert-review): Keep the base routine minimal; pause new actives.",
-        },
-        "ar": {
-            "why": "TODO(expert-review): إشارات الراحة طلبت خطة أهدأ.",
-            "look_for": "TODO(expert-review): احمرار أقل بعد الغسول أو تغيّر الجو.",
-            "freq": "TODO(expert-review): خلّي الأساس بسيط كل يوم.",
-            "freq_sensitive": "TODO(expert-review): أساس بسيط جدًا؛ أوقفي أي نشط جديد.",
-        },
+    "sensitivity": {
+        "en": "Redness or reactivity cues keep this category gentle and simple.",
+        "ar": "إشارات الاحمرار أو الحساسية تخلي الفئة دي لطيفة وبسيطة.",
     },
     "texture": {
-        "en": {
-            "why": "TODO(expert-review): Surface smoothness looked uneven.",
-            "look_for": "TODO(expert-review): Softness to the touch over 2–3 weeks.",
-            "freq": "TODO(expert-review): One texture step a few evenings per week.",
-            "freq_sensitive": "TODO(expert-review): One gentle texture step, slowly, after patch-test.",
-        },
-        "ar": {
-            "why": "TODO(expert-review): نعومة السطح ظهرت غير متساوية.",
-            "look_for": "TODO(expert-review): نعومة عند اللمس خلال ٢–٣ أسابيع.",
-            "freq": "TODO(expert-review): خطوة ملمس بضع أمسيات في الأسبوع.",
-            "freq_sensitive": "TODO(expert-review): خطوة ملمس لطيفة ببطء بعد اختبار رقعة.",
-        },
+        "en": "Texture cues suggest spaced, gentle refining — never every night at once.",
+        "ar": "إشارات الملمس تقترح تقشيرًا لطيفًا متباعدًا — مش كل ليلة دفعة واحدة.",
     },
     "barrier": {
-        "en": {
-            "why": "TODO(expert-review): Barrier comfort needed priority in the plan.",
-            "look_for": "TODO(expert-review): Less tightness and fewer dry patches.",
-            "freq": "TODO(expert-review): Moisturize morning and night without skipping.",
-            "freq_sensitive": "TODO(expert-review): Moisturize morning and night; hold off strong actives.",
-        },
-        "ar": {
-            "why": "TODO(expert-review): راحة الحاجز محتاجة أولوية في الخطة.",
-            "look_for": "TODO(expert-review): شدّ أقل وبقع جافة أقل.",
-            "freq": "TODO(expert-review): رطّبي صباحًا ومساءً من غير تخطّي.",
-            "freq_sensitive": "TODO(expert-review): رطّبي صباحًا ومساءً؛ أجّلي النشطات القوية.",
-        },
+        "en": "Barrier comfort is the priority so skin feels calmer day to day.",
+        "ar": "راحة الحاجز أولوية عشان البشرة تحس بهدوء يوم ورا يوم.",
     },
 }
 
 _TITLES = {
     "care": {
-        "en": "TODO(expert-review): Care course",
-        "ar": "TODO(expert-review): كورس عناية",
-    },
-    "improvement": {
-        "en": "TODO(expert-review): Improvement course",
-        "ar": "TODO(expert-review): كورس تحسين",
+        "en": "Care course",
+        "ar": "كورس عناية",
     },
     "maintenance": {
-        "en": "TODO(expert-review): Maintenance & care course",
-        "ar": "TODO(expert-review): كورس الحفاظ والعناية",
-    },
-}
-
-_CAUTIONS = {
-    "en": {
-        "retinoid_acid": (
-            "TODO(expert-review): Go slow with retinoids and acids — "
-            "one new active at a time, and pause if sting lasts."
-        ),
-        "pregnancy": (
-            "TODO(expert-review): If pregnant or breastfeeding, skip strong "
-            "actives and ask your clinician what fits."
-        ),
-        "dermatologist": (
-            "TODO(expert-review): Findings look intense or lasting — "
-            "see a dermatologist for personal guidance."
-        ),
-    },
-    "ar": {
-        "retinoid_acid": (
-            "TODO(expert-review): خدي الريتينويد والأحماض بهدوء — "
-            "نشط جديد واحد في المرة، ووقّفي لو اللسعة استمرت."
-        ),
-        "pregnancy": (
-            "TODO(expert-review): لو حامل أو مرضعة، تجنّبي النشطات القوية "
-            "واسألي أخصائيتكِ إيه المناسب."
-        ),
-        "dermatologist": (
-            "TODO(expert-review): الإشارات قوية أو مستمرة — "
-            "راجعي طبيبة جلدية لإرشاد شخصي."
-        ),
+        "en": "Maintenance care course",
+        "ar": "كورس عناية للمحافظة",
     },
 }
 
 
-def course_types_for_score(overall_score: float) -> tuple[str, ...]:
-    """Below 9 → care only; 9+ → improvement or maintenance choice."""
-    if float(overall_score) < 9:
-        return ("care",)
-    return ("improvement", "maintenance")
+def parse_overall_score(raw: Any) -> Decimal | None:
+    """Parse score as Decimal rounded to 1 decimal place; None if missing/invalid."""
+    if raw is None:
+        return None
+    if isinstance(raw, str) and not raw.strip():
+        return None
+    try:
+        value = Decimal(str(raw).strip())
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    return value.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+
+
+def course_type_for_score(raw: Any) -> str:
+    """score < 9.0 → care; 9.0–10 → maintenance. Missing → care."""
+    score = parse_overall_score(raw)
+    if score is None:
+        return "care"
+    if score < Decimal("9.0"):
+        return "care"
+    return "maintenance"
+
+
+# Backward-compatible alias used by older tests / imports.
+def course_types_for_score(overall_score: Any) -> tuple[str, ...]:
+    return (course_type_for_score(overall_score),)
 
 
 def normalize_issue_codes(issue_codes: list[str] | None) -> list[str]:
@@ -233,13 +154,13 @@ def normalize_issue_codes(issue_codes: list[str] | None) -> list[str]:
     seen: set[str] = set()
     for raw in issue_codes or []:
         key = str(raw or "").strip().lower().replace(" ", "_")
-        cat = _ISSUE_ALIASES.get(key) or (
-            key if key in CARE_FOCUS_CATEGORIES else None
+        concern = _ISSUE_ALIASES.get(key) or (
+            key if key in CONCERN_CODES else None
         )
-        if cat is None or cat in seen:
+        if concern is None or concern in seen:
             continue
-        seen.add(cat)
-        out.append(cat)
+        seen.add(concern)
+        out.append(concern)
     return out
 
 
@@ -252,224 +173,265 @@ def _is_sensitive(sensitivity: str | None) -> bool:
     return s in {"high", "medium", "sensitive", "مرتفعة", "متوسطة"}
 
 
-def _duration_weeks(
-    course_type: str,
-    *,
-    overall_score: float,
-    findings: list[str],
-) -> int:
-    if course_type in {"improvement", "maintenance"}:
-        return 4
-    # care: 6 or 8 by number/severity
-    severe = float(overall_score) <= 5 or len(findings) >= 3
-    return 8 if severe else 6
+def _duration_days(course_type: str, *, overall_score: Decimal | None, findings: list[str]) -> int:
+    if course_type == "maintenance":
+        return 28
+    score = overall_score if overall_score is not None else Decimal("5.0")
+    severe = score <= Decimal("5.0") or len(findings) >= 3
+    return 56 if severe else 42
 
 
-def _pick_focus(
+def _pick_concerns(
     findings: list[str],
     *,
-    overall_score: float,
+    overall_score: Decimal | None,
     course_type: str,
 ) -> list[str]:
     picks = list(findings)
-    # Score-driven fallbacks when few issue codes.
-    if float(overall_score) < 7 and "dullness" not in picks:
+    score = overall_score if overall_score is not None else Decimal("5.0")
+    if score < Decimal("7.0") and "dullness" not in picks:
         picks.append("dullness")
-    if float(overall_score) <= 5 and "barrier" not in picks:
+    if score <= Decimal("5.0") and "barrier" not in picks:
         picks.append("barrier")
     if course_type == "maintenance" and not picks:
         picks = ["barrier", "dullness"]
     if not picks:
         picks = ["dullness"]
-    # Cap 2–4
     if len(picks) == 1 and course_type != "maintenance":
-        # Keep at least 2 when possible by adding a soft companion.
         companion = "barrier" if picks[0] != "barrier" else "dullness"
         picks.append(companion)
     return picks[:4]
 
 
-def _focus_areas(
-    categories: list[str],
+def _look_for_bullets(
+    category: str,
+    *,
+    skin_type: str | None,
+    concern: str,
+    language: str,
+) -> list[str]:
+    g = guidance_for_category(
+        category,
+        skin_type or "unknown",
+        [concern],
+        language=language,
+    )
+    bullets: list[str] = []
+    for item in g.get("look_for") or []:
+        if isinstance(item, dict):
+            label = str(item.get("ingredient_type") or "").strip()
+            why = str(item.get("why") or "").strip()
+            text = f"{label} — {why}" if label and why else (label or why)
+        else:
+            text = str(item).strip()
+        if text and text not in bullets:
+            bullets.append(text)
+        if len(bullets) >= 4:
+            break
+    # Guarantee >= 2
+    if len(bullets) < 2:
+        if language.startswith("ar"):
+            bullets.extend(
+                [
+                    "مكوّنات واضحة على العبوة تقدري تفحصيها.",
+                    "قوام يناسب بشرتكِ من غير إحساس ثقل زيادة.",
+                ]
+            )
+        else:
+            bullets.extend(
+                [
+                    "Clear on-pack ingredients you can scan.",
+                    "A texture that feels comfortable on your skin.",
+                ]
+            )
+    return bullets[:5]
+
+
+def _focus_items(
+    concerns: list[str],
     *,
     language: str,
-    sensitive: bool,
-) -> list[dict[str, str]]:
+    skin_type: str | None,
+    duration_days: int,
+) -> list[dict[str, Any]]:
     lang = _lang(language)
-    areas: list[dict[str, str]] = []
-    for cat in categories:
-        row = _GUIDANCE[cat][lang]
-        areas.append(
+    items: list[dict[str, Any]] = []
+    used_categories: set[str] = set()
+    for concern in concerns:
+        category = _CONCERN_TO_CATEGORY.get(concern, "moisturizers_barrier")
+        if category not in CANONICAL_CATEGORIES:
+            category = "moisturizers_barrier"
+        # Prefer unique categories; if clash, still emit with same category.
+        used_categories.add(category)
+        reason = _REASON.get(concern, {}).get(lang) or _REASON["dullness"][lang]
+        items.append(
             {
-                "category": cat,
-                "why": row["why"],
-                "look_for": row["look_for"],
-                "frequency_note": row["freq_sensitive"] if sensitive else row["freq"],
+                "category": category,
+                "concern": concern,
+                "reason": reason,
+                "look_for": _look_for_bullets(
+                    category,
+                    skin_type=skin_type,
+                    concern=concern,
+                    language=lang,
+                ),
+                "duration_days": int(duration_days),
             }
         )
-    return areas
+    return items
 
 
 def _weekly_outline(
     *,
     weeks: int,
-    focus_categories: list[str],
+    focus_items: list[dict[str, Any]],
     language: str,
-    sensitive: bool,
 ) -> list[dict[str, Any]]:
     lang = _lang(language)
-    focus_hint = ", ".join(focus_categories[:3]) or ("care" if lang == "en" else "عناية")
+    concerns = [f.get("concern") for f in focus_items if f.get("concern")]
+    hint = ", ".join(str(c) for c in concerns[:3]) or ("care" if lang == "en" else "عناية")
     out: list[dict[str, Any]] = []
     for w in range(1, weeks + 1):
         if w <= 2:
-            title = (
-                "TODO(expert-review): Gentle adaptation"
-                if lang == "en"
-                else "TODO(expert-review): تأقلم لطيف"
-            )
+            title = "Gentle adaptation" if lang == "en" else "تأقلم لطيف"
             bullets = (
                 [
-                    "TODO(expert-review): Keep cleanser + moisturizer only.",
-                    "TODO(expert-review): Notice comfort; no new actives yet.",
+                    "Keep cleanser and moisturizer steady.",
+                    "Notice comfort; add one new step only when ready.",
                 ]
                 if lang == "en"
                 else [
-                    "TODO(expert-review): غسول ومرطب فقط.",
-                    "TODO(expert-review): راقبي الراحة؛ من غير نشطات جديدة.",
+                    "ثبّتي الغسول والمرطب.",
+                    "راقبي الراحة؛ أضيفي خطوة جديدة واحدة لما تكوني جاهزة.",
                 ]
             )
-            if sensitive and lang == "en":
-                bullets.append(
-                    "TODO(expert-review): Patch-test anything new before full face."
-                )
-            elif sensitive:
-                bullets.append(
-                    "TODO(expert-review): اختبري أي جديد على رقعة قبل الوجه كامل."
-                )
         elif w == weeks:
-            title = (
-                "TODO(expert-review): Re-scan checkpoint"
-                if lang == "en"
-                else "TODO(expert-review): نقطة إعادة المسح"
-            )
+            title = "Re-scan checkpoint" if lang == "en" else "نقطة إعادة المسح"
             bullets = (
                 [
-                    "TODO(expert-review): Review what felt comfortable.",
-                    f"TODO(expert-review): Re-scan face; compare focus: {focus_hint}.",
+                    "Review what felt comfortable.",
+                    f"Re-scan your face; compare focus: {hint}.",
                 ]
                 if lang == "en"
                 else [
-                    "TODO(expert-review): راجعي إيه اللي حسّيتي براحته.",
-                    f"TODO(expert-review): أعيدي مسح الوجه؛ قارني التركيز: {focus_hint}.",
+                    "راجعي إيه اللي حسّيتي براحته.",
+                    f"أعيدي مسح الوجه؛ قارني التركيز: {hint}.",
                 ]
             )
         else:
-            # Add focus one active at a time after week 2.
-            idx = min(w - 3, len(focus_categories) - 1)
-            active = focus_categories[max(0, idx)]
+            idx = min(w - 3, len(focus_items) - 1)
+            active = focus_items[max(0, idx)]
+            concern = active.get("concern") or "care"
+            cat = active.get("category") or "moisturizers_barrier"
             title = (
-                f"TODO(expert-review): Add focus — {active}"
+                f"Add focus — {concern}"
                 if lang == "en"
-                else f"TODO(expert-review): أضيفي التركيز — {active}"
+                else f"أضيفي التركيز — {concern}"
             )
             bullets = (
                 [
-                    f"TODO(expert-review): Introduce one step for {active}.",
-                    "TODO(expert-review): Keep prior steps; one new active only.",
+                    f"Introduce one product in {cat} for {concern}.",
+                    "Keep prior steps; one new active only.",
                 ]
                 if lang == "en"
                 else [
-                    f"TODO(expert-review): أدخلي خطوة واحدة لـ {active}.",
-                    "TODO(expert-review): حافظي على السابق؛ نشط جديد واحد فقط.",
+                    f"أدخلي منتجًا واحدًا في {cat} لـ {concern}.",
+                    "حافظي على السابق؛ نشط جديد واحد فقط.",
                 ]
             )
         out.append({"week": w, "title": title, "bullets": bullets})
     return out
 
 
-def _cautions(
-    *,
-    language: str,
-    overall_score: float,
-    findings: list[str],
-    sensitive: bool,
-) -> list[str]:
+def _cautions(*, language: str, overall_score: Decimal | None, findings: list[str], sensitive: bool) -> list[str]:
     lang = _lang(language)
-    rows = _CAUTIONS[lang]
-    out = [rows["retinoid_acid"], rows["pregnancy"]]
-    severe = float(overall_score) <= 5 or (
-        sensitive and len(findings) >= 3
-    ) or ("redness" in findings and float(overall_score) <= 6)
+    if lang == "ar":
+        out = [
+            "خدي الريتينويد والأحماض بهدوء — نشط جديد واحد في المرة، ووقّفي لو اللسعة استمرت.",
+            "لو حامل أو مرضعة، تجنّبي النشطات القوية واسألي أخصائيتكِ إيه المناسب.",
+        ]
+    else:
+        out = [
+            "Introduce retinoids and acids slowly — one new active at a time; pause if sting lasts.",
+            "If pregnant or nursing, skip strong actives and ask your clinician what fits.",
+        ]
+    score = overall_score if overall_score is not None else Decimal("5.0")
+    severe = score <= Decimal("5.0") or (sensitive and len(findings) >= 3) or (
+        "sensitivity" in findings and score <= Decimal("6.0")
+    )
     if severe:
-        out.append(rows["dermatologist"])
+        out.append(
+            "Findings look intense or lasting — see a dermatologist for personal guidance."
+            if lang == "en"
+            else "الإشارات قوية أو مستمرة — راجعي طبيبة جلدية لإرشاد شخصي."
+        )
     return out
 
 
 def build_care_course(
     *,
-    overall_score: float,
+    overall_score: Any,
     issue_codes: list[str] | None,
     skin_type: str | None = None,
     sensitivity: str | None = None,
     cycle_phase: str | None = None,
-    course_type: str,
+    course_type: str | None = None,
     language: str = "en",
 ) -> dict[str, Any]:
-    """Pure deterministic builder. Raises ValueError on type/score mismatch."""
-    allowed = course_types_for_score(overall_score)
-    kind = str(course_type or "").strip().lower()
-    if kind not in allowed:
+    """Pure deterministic builder. Type is derived from score when omitted."""
+    score = parse_overall_score(overall_score)
+    derived = course_type_for_score(overall_score)
+    kind = str(course_type or derived).strip().lower() or derived
+    if kind not in {"care", "maintenance"}:
+        raise ValueError(f"course_type={kind!r} invalid")
+    if kind != derived:
+        # Client may still send type; it must match the score rule.
         raise ValueError(
             f"course_type={kind!r} not allowed for overall_score={overall_score}"
         )
 
     findings = normalize_issue_codes(issue_codes)
     sensitive = _is_sensitive(sensitivity)
-    # High sensitivity always gentler path even if coded medium above.
     if str(sensitivity or "").strip().lower() == "high":
         sensitive = True
 
-    focus_cats = _pick_focus(
-        findings, overall_score=float(overall_score), course_type=kind
-    )
-    weeks = _duration_weeks(
-        kind, overall_score=float(overall_score), findings=focus_cats
-    )
+    concerns = _pick_concerns(findings, overall_score=score, course_type=kind)
+    days = _duration_days(kind, overall_score=score, findings=concerns)
+    weeks = max(1, int(days // 7))
     lang = _lang(language)
-    title = _TITLES[kind][lang]
+    focus = _focus_items(
+        concerns,
+        language=lang,
+        skin_type=skin_type,
+        duration_days=days,
+    )
 
     plan: dict[str, Any] = {
         "type": kind,
-        "title": title,
+        "title": _TITLES[kind][lang],
         "duration_weeks": weeks,
+        "duration_days": days,
         "repeating": kind == "maintenance",
-        "focus_areas": _focus_areas(
-            focus_cats, language=lang, sensitive=sensitive
-        ),
+        "focus": focus,
+        # Keep focus_areas alias for older mobile parsers (same payload).
+        "focus_areas": focus,
         "weekly_outline": _weekly_outline(
-            weeks=weeks,
-            focus_categories=focus_cats,
-            language=lang,
-            sensitive=sensitive,
+            weeks=weeks, focus_items=focus, language=lang
         ),
         "rescan_checkpoint_week": weeks,
         "cautions": _cautions(
             language=lang,
-            overall_score=float(overall_score),
-            findings=focus_cats,
+            overall_score=score,
+            findings=concerns,
             sensitive=sensitive,
         ),
         "skin_type": (skin_type or "").strip().lower() or None,
         "sensitivity": (sensitivity or "").strip().lower() or None,
         "cycle_phase": (cycle_phase or "").strip().lower() or None,
         "disclaimer": (
-            "TODO(expert-review): General Ciloria care-course guidance — "
-            "not a substitute for specialist advice."
+            "General Ciloria care-course guidance — not a substitute for specialist advice."
             if lang == "en"
-            else "TODO(expert-review): إرشاد عام لكورس عناية سيلوريا — "
-            "مش بديل عن استشارة متخصصة."
+            else "إرشاد عام لكورس عناية سيلوريا — مش بديل عن استشارة متخصصة."
         ),
     }
-    # cycle_phase currently informational only (reserved for future nudges).
-    _ = skin_type
     return plan

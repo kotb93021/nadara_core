@@ -274,7 +274,7 @@ def _missing_reason(
     arabic: bool,
     reason_code: str,
 ) -> str:
-    # TODO(expert-review): short missing-category copy keyed by reason_code.
+    # short missing-category copy keyed by reason_code.
     if reason_code == "left_out_by_scan":
         return (
             "عندكِ منتج في الفئة دي، بس نتيجة الفحص استبعدته من الروتين."

@@ -1,4 +1,4 @@
-"""PROMPT 43A — persist / load care courses (one active per user)."""
+"""PROMPT 43A/46 — persist / load care courses (one active per user)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import Any
 
 from sqlmodel import Session, select
 
-from lib.services.care_course_builder import build_care_course, course_types_for_score
+from lib.services.care_course_builder import build_care_course, course_type_for_score
 from models import FaceScan, SkinProfile, UserCourse
 
 
@@ -39,13 +39,16 @@ def latest_face_scan(session: Session, user_id: int) -> FaceScan | None:
 
 def course_to_dict(row: UserCourse) -> dict[str, Any]:
     plan = dict(row.plan_json or {})
+    focus = list(row.focus or []) or list(plan.get("focus") or plan.get("focus_areas") or [])
     return {
         "id": row.id,
         "type": row.type,
         "status": row.status,
         "start_at": row.start_at.isoformat() if row.start_at else None,
         "duration_weeks": row.duration_weeks,
-        "focus": list(row.focus or []),
+        "duration_days": plan.get("duration_days")
+        or (int(row.duration_weeks or 0) * 7),
+        "focus": focus,
         "linked_face_scan_id": row.linked_face_scan_id,
         "title": plan.get("title"),
         "weekly_outline": plan.get("weekly_outline") or [],
@@ -61,22 +64,35 @@ def start_care_course(
     session: Session,
     *,
     user_id: int,
-    course_type: str,
+    course_type: str | None = None,
     language: str = "en",
     cycle_phase: str | None = None,
+    replace_active: bool = True,
 ) -> UserCourse:
-    if get_active_course(session, user_id) is not None:
-        raise RuntimeError("care_course_already_active")
+    """Create a course from the latest face scan.
 
+    PROMPT 46: replaces any active course (one source of truth on the server).
+    Type is derived from overall_score (<9 care, else maintenance).
+    """
     face = latest_face_scan(session, user_id)
     if face is None:
         raise RuntimeError("care_course_face_scan_required")
 
-    overall = float(face.overall_score or 0)
-    kind = str(course_type or "").strip().lower()
-    allowed = course_types_for_score(overall)
-    if kind not in allowed:
+    overall = getattr(face, "overall_score", None)
+    derived = course_type_for_score(overall)
+    kind = str(course_type or derived).strip().lower() or derived
+    if kind not in {"care", "maintenance"}:
         raise RuntimeError("care_course_type_invalid")
+    if kind != derived:
+        raise RuntimeError("care_course_type_invalid")
+
+    if replace_active:
+        active = get_active_course(session, user_id)
+        if active is not None:
+            active.status = "stopped"
+            active.updated_at = datetime.utcnow()
+            session.add(active)
+            session.commit()
 
     profile = session.exec(
         select(SkinProfile).where(SkinProfile.user_id == user_id)
@@ -99,7 +115,7 @@ def start_care_course(
         type=kind,
         start_at=datetime.utcnow(),
         duration_weeks=int(plan["duration_weeks"]),
-        focus=list(plan.get("focus_areas") or []),
+        focus=list(plan.get("focus") or []),
         status="active",
         linked_face_scan_id=face.face_scan_id,
         plan_json=plan,
@@ -121,9 +137,6 @@ def set_course_status(
     row = get_course_for_user(session, user_id, course_id)
     if row is None:
         raise RuntimeError("care_course_not_found")
-    if row.status != "active" and status in {"stopped", "completed"}:
-        # Idempotent: already ended.
-        return row
     row.status = status
     row.updated_at = datetime.utcnow()
     session.add(row)

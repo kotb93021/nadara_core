@@ -15,7 +15,7 @@ from lib.services.routine_taxonomy import CANONICAL_CATEGORIES, to_canonical_cat
 from lib.services.scan_display import scan_identity_fields
 
 _GOAL_NOTES: dict[str, tuple[str, str]] = {
-    # TODO(expert-review)
+    # Offline review: docs/EXPERT_REVIEW.md (routine.goal_notes)
     "acne": (
         "الروتين بيركّز على تهدئة مظهر الحبوب من غير قسوة.",
         "The routine focuses on calming the look of breakouts without harsh steps.",

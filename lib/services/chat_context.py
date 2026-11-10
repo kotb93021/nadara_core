@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sqlmodel import Session, select
@@ -477,35 +478,63 @@ def build_course_section(
     course_id: int | None,
     language: str = "en",
 ) -> str:
-    """Focused CARE course DATA. Foreign ids → empty (never leaked)."""
-    if course_id is None:
-        return ""
+    """Focused CARE course DATA from the ACTIVE SERVER course (PROMPT 46).
+
+    Prefer ``course_id`` when owned; otherwise fall back to the active row.
+    Foreign ids → empty (never leaked).
+    """
     user_id = user.user_id or 0
-    row = session.get(UserCourse, course_id)
-    if row is None or row.user_id != user_id:
+    row: UserCourse | None = None
+    if course_id is not None:
+        candidate = session.get(UserCourse, course_id)
+        if candidate is not None and candidate.user_id == user_id:
+            row = candidate
+    if row is None:
+        row = session.exec(
+            select(UserCourse)
+            .where(UserCourse.user_id == user_id)
+            .where(UserCourse.status == "active")
+            .order_by(UserCourse.start_at.desc())
+        ).first()
+    if row is None:
         return ""
     plan = row.plan_json if isinstance(row.plan_json, dict) else {}
     focus = row.focus if isinstance(row.focus, list) else []
     cats: list[str] = []
+    concerns: list[str] = []
+    why_lines: list[str] = []
     for item in focus[:4]:
         if isinstance(item, dict):
             cat = sanitize_untrusted_text(item.get("category"), max_len=40)
+            concern = sanitize_untrusted_text(item.get("concern"), max_len=40)
+            reason = sanitize_untrusted_text(
+                item.get("reason") or item.get("why"), max_len=_MAX_REASON
+            )
             if cat:
                 cats.append(cat)
+            if concern:
+                concerns.append(concern)
+            if reason:
+                why_lines.append(reason)
         elif item:
             cats.append(sanitize_untrusted_text(item, max_len=40))
-    why_lines: list[str] = []
-    for item in focus[:4]:
-        if isinstance(item, dict) and item.get("why"):
-            why_lines.append(
-                sanitize_untrusted_text(item.get("why"), max_len=_MAX_REASON)
-            )
+    # Day index from start_at (1-based, capped).
+    day = 1
+    if row.start_at is not None:
+        try:
+            delta = datetime.utcnow() - row.start_at.replace(tzinfo=None)
+            day = max(1, int(delta.days) + 1)
+        except Exception:
+            day = 1
     body_lines = [
         f"course_type: {sanitize_untrusted_text(row.type, max_len=32)}",
         f"status: {sanitize_untrusted_text(row.status, max_len=32)}",
+        f"day: {day}",
         f"duration_weeks: {row.duration_weeks}",
+        f"duration_days: {plan.get('duration_days') or int(row.duration_weeks or 0) * 7}",
         f"title: {sanitize_untrusted_text(plan.get('title'), max_len=_MAX_NAME)}",
         f"focus_categories: {', '.join(cats) or '(none)'}",
+        f"focus_concerns: {', '.join(concerns) or '(none)'}",
     ]
     if why_lines:
         body_lines.append("focus_why:")

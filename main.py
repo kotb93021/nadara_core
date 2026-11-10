@@ -3205,7 +3205,8 @@ async def treatment_course_recommend(
 
 
 class CareCourseStartRequest(BaseModel):
-    course_type: str
+    # Optional; when omitted, type is derived from the latest face-scan score.
+    course_type: str | None = None
     language: str | None = None
 
 
@@ -3215,6 +3216,7 @@ class CareCourseOut(BaseModel):
     status: str
     start_at: str | None = None
     duration_weeks: int
+    duration_days: int = 0
     focus: list = []
     linked_face_scan_id: int | None = None
     title: str | None = None
@@ -3232,6 +3234,7 @@ def care_course_start(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
 ):
+    """PROMPT 46: creates/replaces the active course from the latest face scan."""
     user = session.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=401, detail="User not found.")
@@ -3243,11 +3246,10 @@ def care_course_start(
             course_type=payload.course_type,
             language=language,
             cycle_phase=_user_cycle_phase(session, user_id),
+            replace_active=True,
         )
     except RuntimeError as exc:
         code = str(exc)
-        if code == "care_course_already_active":
-            raise api_error(status.HTTP_409_CONFLICT, code) from exc
         if code == "care_course_face_scan_required":
             raise api_error(status.HTTP_404_NOT_FOUND, code) from exc
         if code == "care_course_type_invalid":

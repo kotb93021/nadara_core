@@ -1,7 +1,7 @@
 """Deterministic educational ingredient guidance for scan reports.
 
 No Gemini call. No brand / product names. No cure claims.
-Every copy block is marked TODO(expert-review) until a clinician signs off.
+Copy is reviewed offline — see docs/EXPERT_REVIEW.md (no markers in user strings).
 Prompt 27A reuses [guidance_for_category].
 """
 
@@ -92,7 +92,7 @@ _FLAG_WATCH: tuple[tuple[str, str, str], ...] = (
     ("sls", "سرفكتانت قوي (SLS)", "strong surfactant (SLS)"),
 )
 
-# TODO(expert-review): short texture tips by skin.
+# short texture tips by skin.
 _TEXTURE_TIP: dict[str, tuple[str, str]] = {
     "oily": (
         "جرّبي جل أو لوشن خفيف — لو حسّيتي بدهنية زودي الغسول اللطيف مش الترطيب التقيل.",
@@ -121,13 +121,13 @@ _TEXTURE_GENERIC = (
     "Choose a texture that feels good on your skin, and scan ingredients before you buy.",
 )
 
-# TODO(expert-review): disclaimer — educational only.
+# disclaimer — educational only.
 _DISCLAIMER = (
     "ده توجيه تعليمي عام مش تشخيص طبي ولا ترشيح لمنتج معيّن.",
     "This is general educational guidance — not a medical diagnosis or a product recommendation.",
 )
 
-# TODO(expert-review): per-category nudges (prompt 27A).
+# per-category nudges (prompt 27A).
 _CATEGORY_NUDGE: dict[str, tuple[str, str, str, str]] = {
     # type_ar, type_en, why_ar, why_en
     "cleansers_removers": (
@@ -149,8 +149,8 @@ _CATEGORY_NUDGE: dict[str, tuple[str, str, str, str]] = {
         "Sun protection is part of care.",
     ),
     "serums_treatments": (
-        "علاج فعّال بتركيز هادي في البداية",
-        "treatment actives started gently",
+        "سيروم بتركيز هادي في البداية",
+        "serum actives started gently",
         "التدريج بيقلل التهيج.",
         "Slow introduction lowers irritation risk.",
     ),
@@ -250,7 +250,7 @@ def _norm_category(category: str | None) -> str:
 def _skin_look_for_rows(
     skin: str,
 ) -> list[tuple[tuple[str, str], tuple[str, str]]]:
-    """TODO(expert-review): educational look-for rows by skin type."""
+    """educational look-for rows by skin type."""
     table: dict[str, list[tuple[tuple[str, str], tuple[str, str]]]] = {
         "oily": [
             (
@@ -418,7 +418,7 @@ def _skin_look_for_rows(
 def _concern_rows(
     concern: str,
 ) -> list[tuple[tuple[str, str], tuple[str, str]]]:
-    """TODO(expert-review): concern overlays."""
+    """concern overlays."""
     table: dict[str, list[tuple[tuple[str, str], tuple[str, str]]]] = {
         "acne": [
             (
