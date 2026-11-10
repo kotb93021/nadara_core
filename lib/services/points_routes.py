@@ -19,6 +19,7 @@ from lib.services.points_service import (
     get_or_create_balance,
     ledger_rows,
     localized_reward_fields,
+    reward_code_for,
     points_enabled,
     run_in_award_session,
     safe_award_event,
@@ -55,6 +56,8 @@ class RewardItem(BaseModel):
     description: str
     cost_points: Optional[int] = None
     type: str
+    # Stable catalog code — prefer over display text for client l10n.
+    code: str = "discount_coupon"
     partner_name: Optional[str] = None
     image_url: Optional[str] = None
     stock: Optional[int] = None
@@ -180,6 +183,7 @@ def list_rewards(
                 description=description,
                 cost_points=r.cost_points,
                 type=r.type,
+                code=reward_code_for(r),
                 partner_name=r.partner_name,
                 image_url=r.image_url,
                 stock=r.stock,

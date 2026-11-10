@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
@@ -213,9 +214,37 @@ _REWARD_EN_BY_AR_TITLE: dict[str, tuple[str, str]] = {
     spec["title"]: (spec["title_en"], spec["description_en"]) for spec in SEED_REWARDS
 }
 
+_REWARD_CODE_BY_AR_TITLE: dict[str, str] = {
+    "كوبون خصم": "discount_coupon",
+    "هدية للعناية بالبشرة": "skincare_gift",
+    "كود خصم حصري": "exclusive_promo_code",
+    "مفاجأة": "surprise",
+}
+
+_REWARD_CODE_BY_TYPE: dict[str, str] = {
+    "coupon": "discount_coupon",
+    "product": "skincare_gift",
+    "code": "exclusive_promo_code",
+}
+
+_ARABIC_SCRIPT = re.compile(r"[\u0600-\u06FF]")
+
+
+def reward_code_for(row: Any) -> str:
+    """Stable catalog code — clients should localize from this, not display text."""
+    title = (getattr(row, "title", None) or "").strip()
+    if title in _REWARD_CODE_BY_AR_TITLE:
+        return _REWARD_CODE_BY_AR_TITLE[title]
+    rtype = (getattr(row, "type", None) or "coupon").strip().lower()
+    return _REWARD_CODE_BY_TYPE.get(rtype, "discount_coupon")
+
 
 def localized_reward_fields(row: Any, language: str) -> tuple[str, str]:
-    """Pick Arabic or English reward title/description for the request language."""
+    """Pick Arabic or English reward title/description for the request language.
+
+    English responses must never contain Arabic-script display text. Prefer
+    title_en / description_en, then seed map by Arabic title, then type map.
+    """
     lang = (language or "en").lower()
     title = getattr(row, "title", "") or ""
     description = getattr(row, "description", "") or ""
@@ -228,7 +257,18 @@ def localized_reward_fields(row: Any, language: str) -> tuple[str, str]:
         if mapped:
             title_en = title_en or mapped[0]
             desc_en = desc_en or mapped[1]
-    return title_en or title, desc_en or description
+    if not title_en or _ARABIC_SCRIPT.search(title_en):
+        # Last resort by type so EN never leaks Arabic titles.
+        code = reward_code_for(row)
+        title_en = {
+            "discount_coupon": "Discount coupon",
+            "skincare_gift": "Skincare gift",
+            "exclusive_promo_code": "Exclusive promo code",
+            "surprise": "Surprise",
+        }.get(code, "Reward")
+    if not desc_en or _ARABIC_SCRIPT.search(desc_en):
+        desc_en = "We'll add these rewards soon"
+    return title_en, desc_en
 
 
 @dataclass
