@@ -57,9 +57,21 @@ def create_db_and_tables() -> None:
     """Create all tables defined in models.py."""
     SQLModel.metadata.create_all(engine)
     _apply_lightweight_migrations()
+    _backfill_product_categories()
     _dedupe_feature_usage()
     _apply_index_and_constraint_migrations()
     _seed_points_data()
+
+
+def _backfill_product_categories() -> None:
+    """PROMPT 42A — idempotent legacy→canonical product_category rewrite."""
+    from lib.services.routine_taxonomy import backfill_scan_product_categories
+
+    with Session(engine) as session:
+        try:
+            backfill_scan_product_categories(session)
+        except Exception:
+            pass
 
 
 def _seed_points_data() -> None:

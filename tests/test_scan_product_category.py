@@ -20,10 +20,11 @@ from models import Product, ScanHistory, User
 
 
 def test_coerce_invalid_model_value_to_unknown():
-    assert coerce_product_category("sunscreen") == "sunscreen"
-    assert coerce_product_category("moisturizer") == "moisturizer"
-    # Model values outside the enum coerce to unknown (aliases are for Product.category only).
-    assert coerce_product_category("serum") == "unknown"
+    assert coerce_product_category("sun_care") == "sun_care"
+    assert coerce_product_category("moisturizers_barrier") == "moisturizers_barrier"
+    # Legacy aliases map onto the official taxonomy; junk → unknown.
+    assert coerce_product_category("serum") == "serums_treatments"
+    assert coerce_product_category("cleanser") == "cleansers_removers"
     assert coerce_product_category("haircare") == "unknown"
     assert coerce_product_category("") == "unknown"
     assert coerce_product_category(None) == "unknown"
@@ -43,13 +44,13 @@ def test_compact_schema_and_prompt_contain_enum():
     )
     assert "product_category" in prompt
     for cat in (
-        "cleanser",
-        "toner",
-        "treatment",
-        "moisturizer",
-        "sunscreen",
-        "exfoliant",
-        "mask",
+        "cleansers_removers",
+        "toners_mists",
+        "serums_treatments",
+        "moisturizers_barrier",
+        "sun_care",
+        "exfoliators",
+        "masks_extras",
         "eye_care",
         "unknown",
     ):
@@ -70,9 +71,9 @@ def test_expand_includes_coerced_category():
         safety_score=8,
         skin_ok=True,
         flags=[CompactFlag(id="Fragrance", why="irritant")],
-        product_category="moisturizer",
+        product_category="moisturizers_barrier",
     )
-    assert _expand_compact_analysis(compact2)["product_category"] == "moisturizer"
+    assert _expand_compact_analysis(compact2)["product_category"] == "moisturizers_barrier"
 
 
 def test_old_payload_without_product_category_still_saves(session: Session):
@@ -132,7 +133,7 @@ def test_save_writes_product_category(session: Session):
         "medical_verdict": "",
         "natural_tip": "",
         "recommended_alternatives": [],
-        "product_category": "sunscreen",
+        "product_category": "sun_care",
     }
     scan = _save_scan_result(
         session,
@@ -143,7 +144,7 @@ def test_save_writes_product_category(session: Session):
         analysis=analysis,
     )
     session.refresh(scan)
-    assert scan.product_category == "sunscreen"
+    assert scan.product_category == "sun_care"
 
 
 def test_stored_scan_category_beats_misleading_name(session: Session):
@@ -151,23 +152,23 @@ def test_stored_scan_category_beats_misleading_name(session: Session):
     assert (
         classify_product_category(
             "Anthelios",
-            stored_category="sunscreen",
+            stored_category="sun_care",
         )
-        == "sunscreen"
+        == "sun_care"
     )
     # Misleading cleanser-y name but stored treatment wins.
     assert (
         classify_product_category(
             "Gentle Foam Wash Night",
-            stored_category="treatment",
+            stored_category="serums_treatments",
         )
-        == "treatment"
+        == "serums_treatments"
     )
 
 
 def test_null_stored_falls_back_to_keyword_map():
     assert classify_product_category("Daily Moisturizer Cream", stored_category=None) == (
-        "moisturizer"
+        "moisturizers_barrier"
     )
     assert classify_product_category("Anthelios", stored_category=None) == "unknown"
     assert classify_product_category("Anthelios", stored_category="unknown") == "unknown"

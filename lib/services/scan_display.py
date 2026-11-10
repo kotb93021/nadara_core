@@ -8,6 +8,16 @@ from ai_service import PRODUCT_CATEGORY_VALUES, coerce_product_category
 from lib.services.owned_products_eligibility import classify_product_category
 
 _CATEGORY_LABELS: dict[str, dict[str, str]] = {
+    "cleansers_removers": {"en": "cleanser", "ar": "غسول"},
+    "toners_mists": {"en": "toner", "ar": "تونر"},
+    "serums_treatments": {"en": "serum", "ar": "سيروم"},
+    "moisturizers_barrier": {"en": "moisturizer", "ar": "مرطب"},
+    "sun_care": {"en": "sunscreen", "ar": "واقي شمس"},
+    "exfoliators": {"en": "exfoliant", "ar": "مقشر"},
+    "masks_extras": {"en": "mask", "ar": "ماسك"},
+    "eye_care": {"en": "eye care", "ar": "كريم عين"},
+    "unknown": {"en": "product", "ar": "منتج"},
+    # Legacy short keys (old clients / fixtures) — same labels.
     "cleanser": {"en": "cleanser", "ar": "غسول"},
     "toner": {"en": "toner", "ar": "تونر"},
     "treatment": {"en": "serum", "ar": "سيروم"},
@@ -15,8 +25,6 @@ _CATEGORY_LABELS: dict[str, dict[str, str]] = {
     "sunscreen": {"en": "sunscreen", "ar": "واقي شمس"},
     "exfoliant": {"en": "exfoliant", "ar": "مقشر"},
     "mask": {"en": "mask", "ar": "ماسك"},
-    "eye_care": {"en": "eye care", "ar": "كريم عين"},
-    "unknown": {"en": "product", "ar": "منتج"},
 }
 
 

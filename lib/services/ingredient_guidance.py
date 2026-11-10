@@ -9,15 +9,15 @@ from __future__ import annotations
 
 from typing import Any
 
-# Categories reused by prompt 27A.
+# Categories reused by prompt 27A / 42A (canonical 8 + general).
 GUIDANCE_CATEGORIES: tuple[str, ...] = (
-    "cleanser",
-    "moisturizer",
-    "sunscreen",
-    "treatment",
-    "exfoliant",
-    "toner",
-    "mask",
+    "cleansers_removers",
+    "moisturizers_barrier",
+    "sun_care",
+    "serums_treatments",
+    "exfoliators",
+    "toners_mists",
+    "masks_extras",
     "eye_care",
     "general",
 )
@@ -130,43 +130,43 @@ _DISCLAIMER = (
 # TODO(expert-review): per-category nudges (prompt 27A).
 _CATEGORY_NUDGE: dict[str, tuple[str, str, str, str]] = {
     # type_ar, type_en, why_ar, why_en
-    "cleanser": (
+    "cleansers_removers": (
         "غسول لطيف بدون عطور",
         "gentle fragrance-free cleanser",
         "ينضّف من غير ما ينشّف زيادة.",
         "Cleans without over-stripping.",
     ),
-    "moisturizer": (
+    "moisturizers_barrier": (
         "مرطب يناسب نوع بشرتكِ",
         "moisturizer matched to your skin",
         "الترطيب أساس الروتين.",
         "Hydration is a routine foundation.",
     ),
-    "sunscreen": (
+    "sun_care": (
         "واقي شمس يومي spf مناسب",
         "daily sunscreen with suitable SPF",
         "حماية الشمس جزء من العناية.",
         "Sun protection is part of care.",
     ),
-    "treatment": (
+    "serums_treatments": (
         "علاج فعّال بتركيز هادي في البداية",
         "treatment actives started gently",
         "التدريج بيقلل التهيج.",
         "Slow introduction lowers irritation risk.",
     ),
-    "exfoliant": (
+    "exfoliators": (
         "تقشير لطيف مش يومي بالضرورة",
         "gentle exfoliation — not necessarily daily",
         "زيادته ممكن تضايق البشرة.",
         "Overuse can bother skin.",
     ),
-    "toner": (
+    "toners_mists": (
         "تونر مرطّب بسيط",
         "simple hydrating toner",
         "تجنّبي التونر الحاد بالكحول.",
         "Skip harsh alcohol-heavy toners.",
     ),
-    "mask": (
+    "masks_extras": (
         "ماسك مرطّب أو مهدّئ من وقت للتاني",
         "occasional hydrating or calming mask",
         "مش بديل عن الروتين اليومي.",
@@ -236,20 +236,15 @@ def _norm_concerns(concerns: list[Any] | None) -> list[str]:
 
 
 def _norm_category(category: str | None) -> str:
+    from lib.services.routine_taxonomy import to_canonical_category
+
     raw = (category or "general").strip().lower().replace(" ", "_")
-    if raw in GUIDANCE_CATEGORIES:
-        return raw
-    aliases = {
-        "serum": "treatment",
-        "cream": "moisturizer",
-        "lotion": "moisturizer",
-        "spf": "sunscreen",
-        "sun_screen": "sunscreen",
-        "peel": "exfoliant",
-        "eye": "eye_care",
-        "eye_cream": "eye_care",
-    }
-    return aliases.get(raw, "general")
+    if raw == "general":
+        return "general"
+    canon = to_canonical_category(raw)
+    if canon in GUIDANCE_CATEGORIES:
+        return canon
+    return "general"
 
 
 def _skin_look_for_rows(

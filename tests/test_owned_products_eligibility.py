@@ -124,22 +124,22 @@ def test_allergy_hit_on_ingredients():
 
 
 def test_category_mapping_english_names():
-    assert classify_product_category("Gentle Foam Cleanser") == "cleanser"
-    assert classify_product_category("Daily Moisturizer Cream") == "moisturizer"
-    assert classify_product_category("SPF 50 Sunscreen") == "sunscreen"
-    assert classify_product_category("Vitamin C Serum") == "treatment"
-    assert classify_product_category("AHA Exfoliant Peel") == "exfoliant"
-    assert classify_product_category("Hydrating Toner") == "toner"
-    assert classify_product_category("Clay Mask") == "mask"
+    assert classify_product_category("Gentle Foam Cleanser") == "cleansers_removers"
+    assert classify_product_category("Daily Moisturizer Cream") == "moisturizers_barrier"
+    assert classify_product_category("SPF 50 Sunscreen") == "sun_care"
+    assert classify_product_category("Vitamin C Serum") == "serums_treatments"
+    assert classify_product_category("AHA Exfoliant Peel") == "exfoliators"
+    assert classify_product_category("Hydrating Toner") == "toners_mists"
+    assert classify_product_category("Clay Mask") == "masks_extras"
     assert classify_product_category("Eye Cream Soft") == "eye_care"
 
 
 def test_category_mapping_arabic_names():
-    assert classify_product_category("غسول لطيف للوجه") == "cleanser"
-    assert classify_product_category("مرطب يومي") == "moisturizer"
-    assert classify_product_category("واقي شمس SPF 30") == "sunscreen"
-    assert classify_product_category("سيروم فيتامين") == "treatment"
-    assert classify_product_category("مقشر لطيف") == "exfoliant"
+    assert classify_product_category("غسول لطيف للوجه") == "cleansers_removers"
+    assert classify_product_category("مرطب يومي") == "moisturizers_barrier"
+    assert classify_product_category("واقي شمس SPF 30") == "sun_care"
+    assert classify_product_category("سيروم فيتامين") == "serums_treatments"
+    assert classify_product_category("مقشر لطيف") == "exfoliators"
 
 
 def test_category_ambiguous_becomes_unknown():
@@ -149,17 +149,17 @@ def test_category_ambiguous_becomes_unknown():
 
 def test_stored_category_wins():
     assert (
-        classify_product_category("Blue Bottle", stored_category="sunscreen")
-        == "sunscreen"
+        classify_product_category("Blue Bottle", stored_category="sun_care")
+        == "sun_care"
     )
 
 
 def test_sunscreen_am_only_exfoliant_pm_only():
-    assert when_for_category("sunscreen", "SPF 50") == ["am"]
-    assert when_for_category("exfoliant", "AHA Peel") == ["pm"]
-    assert when_for_category("treatment", "Retinol Serum") == ["pm"]
-    assert "am" in when_for_category("cleanser", "Foam Wash")
-    assert "pm" in when_for_category("cleanser", "Foam Wash")
+    assert when_for_category("sun_care", "SPF 50") == ["am"]
+    assert when_for_category("exfoliators", "AHA Peel") == ["pm"]
+    assert when_for_category("serums_treatments", "Retinol Serum") == ["pm"]
+    assert "am" in when_for_category("cleansers_removers", "Foam Wash")
+    assert "pm" in when_for_category("cleansers_removers", "Foam Wash")
 
 
 # ---------------------------------------------------------------------------
@@ -203,30 +203,30 @@ def test_missing_uncertain_when_unknown_present():
     from lib.services.owned_products_eligibility import build_missing_entries
 
     missing = build_missing_entries(
-        {"cleanser"},
+        {"cleansers_removers"},
         unknown_count=1,
         language="en",
         skin_type="oily",
     )
     by_key = {m["key"]: m for m in missing}
-    assert "moisturizer" in by_key
-    assert by_key["moisturizer"]["uncertain"] is True
-    assert "sunscreen" in by_key
-    assert by_key["sunscreen"]["uncertain"] is True
-    assert guidance_contains_banned_brand(by_key["sunscreen"]["guidance"]) == []
+    assert "moisturizers_barrier" in by_key
+    assert by_key["moisturizers_barrier"]["uncertain"] is True
+    assert "sun_care" in by_key
+    assert by_key["sun_care"]["uncertain"] is True
+    assert guidance_contains_banned_brand(by_key["sun_care"]["guidance"]) == []
 
 
 def test_missing_certain_when_no_unknown():
     from lib.services.owned_products_eligibility import build_missing_entries
 
     missing = build_missing_entries(
-        {"cleanser", "moisturizer"},
+        {"cleansers_removers", "moisturizers_barrier"},
         unknown_count=0,
         language="en",
         skin_type="dry",
     )
     assert len(missing) == 1
-    assert missing[0]["key"] == "sunscreen"
+    assert missing[0]["key"] == "sun_care"
     assert missing[0]["uncertain"] is False
     assert missing[0]["required"] is True
 
@@ -366,7 +366,7 @@ def test_from_products_empty_eligible_no_crash(client, session):
     assert isinstance(body["morning_steps"], list)
     assert isinstance(body["night_steps"], list)
     missing_keys = {m["key"] for m in body["missing"]}
-    assert {"cleanser", "moisturizer", "sunscreen"} <= missing_keys
+    assert {"cleansers_removers", "moisturizers_barrier", "sun_care"} <= missing_keys
     for m in body["missing"]:
         assert m["required"] is True
         assert "guidance" in m
@@ -401,14 +401,14 @@ def test_from_products_sunscreen_when_am_only(client, session):
     spf = next(
         p
         for cat in body["categories"]
-        if cat["key"] == "sunscreen"
+        if cat["key"] == "sun_care"
         for p in cat["products"]
     )
     assert spf["when"] == ["am"]
     # Core present → no certain missing for those three.
     missing_certain = [
         m for m in body["missing"] if not m["uncertain"] and m["key"] in {
-            "cleanser", "moisturizer", "sunscreen"
+            "cleansers_removers", "moisturizers_barrier", "sun_care"
         }
     ]
     assert missing_certain == []
@@ -433,8 +433,8 @@ def test_from_products_unknown_makes_missing_uncertain(client, session):
     assert response.status_code == 200, response.text
     body = response.json()
     by_key = {m["key"]: m for m in body["missing"]}
-    assert by_key["sunscreen"]["uncertain"] is True
-    assert by_key["moisturizer"]["uncertain"] is True
+    assert by_key["sun_care"]["uncertain"] is True
+    assert by_key["moisturizers_barrier"]["uncertain"] is True
 
 
 def test_conflicts_only_on_eligible(client, session, monkeypatch):

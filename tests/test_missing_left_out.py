@@ -37,7 +37,7 @@ def test_sunscreen_failed_scan_left_out_by_scan():
         skin_ok=False,
         harmful=[{"name": "Alcohol", "reason": "drying"}],
         ingredients="PRODUCT: Daily SPF Cream\nAlcohol Denat",
-        product_category="sunscreen",
+        product_category="sun_care",
         label="Daily SPF Cream",
     )
     moist = _Scan(
@@ -69,11 +69,11 @@ def test_sunscreen_failed_scan_left_out_by_scan():
         excluded_products=out["excluded_products"],
     )
     by_key = {m["key"]: m for m in missing}
-    assert "sunscreen" in by_key
-    assert by_key["sunscreen"]["reason_code"] == "left_out_by_scan"
-    assert by_key["sunscreen"]["left_out_ids"] == [2]
-    assert "left out" in by_key["sunscreen"]["reason_short"].lower() or "scan" in by_key[
-        "sunscreen"
+    assert "sun_care" in by_key
+    assert by_key["sun_care"]["reason_code"] == "left_out_by_scan"
+    assert by_key["sun_care"]["left_out_ids"] == [2]
+    assert "left out" in by_key["sun_care"]["reason_short"].lower() or "scan" in by_key[
+        "sun_care"
     ]["reason_short"].lower()
 
 
@@ -84,7 +84,7 @@ def test_nothing_owned_none_owned():
         language="en",
         excluded_products=[],
     )
-    assert {m["key"] for m in missing} >= {"cleanser", "moisturizer", "sunscreen"}
+    assert {m["key"] for m in missing} >= {"cleansers_removers", "moisturizers_barrier", "sun_care"}
     for m in missing:
         assert m["reason_code"] == "none_owned"
         assert m["left_out_ids"] == []
@@ -94,14 +94,14 @@ def test_nothing_owned_none_owned():
 
 def test_unknown_product_present_maybe_unknown():
     missing = build_missing_entries(
-        {"cleanser"},
+        {"cleansers_removers"},
         unknown_count=2,
         language="en",
         excluded_products=[],
     )
     by_key = {m["key"]: m for m in missing}
-    assert by_key["sunscreen"]["reason_code"] == "maybe_unknown"
-    assert by_key["sunscreen"]["uncertain"] is True
+    assert by_key["sun_care"]["reason_code"] == "maybe_unknown"
+    assert by_key["sun_care"]["uncertain"] is True
 
 
 def test_unscanned_names_returned():
@@ -126,7 +126,7 @@ def test_unscanned_names_returned():
 
 def test_legacy_missing_fields_still_present():
     missing = build_missing_entries(
-        {"cleanser", "moisturizer"},
+        {"cleansers_removers", "moisturizers_barrier"},
         unknown_count=0,
         language="ar",
         excluded_products=[],

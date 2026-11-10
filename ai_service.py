@@ -11,6 +11,10 @@ from google.genai.types import HttpOptions
 from pydantic import BaseModel, Field, field_validator
 
 from content_cache import daily_tip_cache, skin_routine_cache
+from lib.services.routine_taxonomy import (
+    PRODUCT_CATEGORY_VALUES,
+    coerce_product_category,
+)
 
 load_dotenv(override=False)
 
@@ -342,25 +346,7 @@ class CompactAlt(BaseModel):
         return text
 
 
-PRODUCT_CATEGORY_VALUES: tuple[str, ...] = (
-    "cleanser",
-    "toner",
-    "treatment",
-    "moisturizer",
-    "sunscreen",
-    "exfoliant",
-    "mask",
-    "eye_care",
-    "unknown",
-)
-
-
-def coerce_product_category(value: str | None) -> str:
-    """Map model/DB category strings onto the routine enum; anything else → unknown."""
-    raw = (value or "").strip().lower().replace(" ", "_").replace("-", "_")
-    if raw in PRODUCT_CATEGORY_VALUES:
-        return raw
-    return "unknown"
+# PRODUCT_CATEGORY_VALUES + coerce_product_category imported from routine_taxonomy (42A).
 
 
 class CompactIngredientAnalysis(BaseModel):
@@ -388,8 +374,9 @@ class CompactIngredientAnalysis(BaseModel):
     product_category: str = Field(
         default="unknown",
         description=(
-            "One of: cleanser, toner, treatment, moisturizer, sunscreen, "
-            "exfoliant, mask, eye_care, unknown"
+            "One of: cleansers_removers, toners_mists, serums_treatments, "
+            "exfoliators, moisturizers_barrier, sun_care, eye_care, "
+            "masks_extras, unknown"
         ),
     )
 
@@ -909,7 +896,8 @@ Return ONLY compact JSON (no prose paragraphs):
   - for sensitivity_level=high, include sensitizers present on the label even if
     they are often tolerated by low-sensitivity skin
 - product_category: ONE short field — exactly one of:
-  cleanser, toner, treatment, moisturizer, sunscreen, exfoliant, mask, eye_care, unknown
+  cleansers_removers, toners_mists, serums_treatments, exfoliators,
+  moisturizers_barrier, sun_care, eye_care, masks_extras, unknown
   (use unknown when unsure; do not invent other values)
 Do NOT invent ingredients not present in the list for flags.
 Do NOT recommend, suggest, or name any products, brands, or shopping alternatives.

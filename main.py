@@ -43,6 +43,7 @@ from lib.services.owned_products_eligibility import (
     build_missing_entries,
     partition_owned_products,
 )
+from lib.services.routine_taxonomy import to_legacy_category
 from database import create_db_and_tables, get_session
 from lib.services.conflict_checker_service import (
     conflict_checker_service,
@@ -2119,7 +2120,7 @@ class RoutineGenerateResponse(BaseModel):
     ingredient_conflicts_basic: list[IngredientConflictBasicWarning] = []
     cycle_phase: str = "normal"
     cycle_adjusted: bool = False
-    # PROMPT 27A additive fields (old APKs ignore).
+    # PROMPT 27A / 42A: categories use the official 8 canonical keys.
     categories: list[RoutineCategoryGroup] = []
     excluded_count: int = 0
     excluded_ids: list[int] = []
@@ -2128,6 +2129,10 @@ class RoutineGenerateResponse(BaseModel):
     chat_prefill_key: str = ""
     # PROMPT 30B additive.
     unscanned_names: list[str] = []
+    # PROMPT 42A — legacy short keys for old clients (additive).
+    legacy_categories: list[RoutineCategoryGroup] = []
+    goal_notes: list[dict[str, str]] = []
+    personalized_from: list[str] = []
 
 
 def _user_cycle_phase(session: Session, user_id: int) -> str:
@@ -2356,6 +2361,20 @@ def generate_routine_from_products(
         categories=[
             RoutineCategoryGroup(
                 key=c["key"],
+                products=[
+                    RoutineCategoryProduct(
+                        id=int(p["id"]),
+                        name=str(p["name"]),
+                        when=list(p.get("when") or []),
+                    )
+                    for p in c.get("products") or []
+                ],
+            )
+            for c in partitioned["categories"]
+        ],
+        legacy_categories=[
+            RoutineCategoryGroup(
+                key=to_legacy_category(c["key"]),
                 products=[
                     RoutineCategoryProduct(
                         id=int(p["id"]),

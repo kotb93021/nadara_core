@@ -1,8 +1,9 @@
-"""Eligibility + category grouping for /routine/from-products (PROMPT 27A).
+"""Eligibility + category grouping for /routine/from-products (PROMPT 27A/42A).
 
-Eligibility reuses the mobile scan ``isSafe`` rule — invent no new thresholds.
+Eligibility reuses the mobile scan pass rule — invent no new thresholds.
 Category mapping is deterministic (keyword map); model classification is a
 last-resort hook that currently returns None (unknown).
+PROMPT 42A: canonical keys are the official 8-category taxonomy.
 """
 
 from __future__ import annotations
@@ -14,33 +15,28 @@ from lib.services.ingredient_guidance import (
     guidance_contains_banned_brand,
     guidance_for_category,
 )
+from lib.services.routine_taxonomy import (
+    CANONICAL_CATEGORIES,
+    REQUIRED_CORE_CATEGORIES,
+    to_canonical_category,
+)
 
 # ---------------------------------------------------------------------------
 # Eligibility — same rule as Flutter ScanAnalysisResult.isSafe /
 # ScanHistoryItem.isSafe (lib/models/scan_analysis_result.dart).
 # ---------------------------------------------------------------------------
-SAFE_MIN_SAFETY_SCORE = 7  # from mobile isSafe
+SAFE_MIN_SAFETY_SCORE = 7  # from mobile isSafe (passed her scan)
 
-ROUTINE_CATEGORIES: tuple[str, ...] = (
-    "cleanser",
-    "toner",
-    "treatment",
-    "moisturizer",
-    "sunscreen",
-    "exfoliant",
-    "mask",
-    "eye_care",
-    "unknown",
-)
+ROUTINE_CATEGORIES: tuple[str, ...] = CANONICAL_CATEGORIES + ("unknown",)
 
-REQUIRED_CORE: tuple[str, ...] = ("cleanser", "moisturizer", "sunscreen")
+REQUIRED_CORE: tuple[str, ...] = REQUIRED_CORE_CATEGORIES
 
 CHAT_PREFILL_KEY = "routine_from_products_missing"
 
 # Keyword map: category → needles (EN + AR). Longer / specific first via sorted match.
 _CATEGORY_NEEDLES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
-        "sunscreen",
+        "sun_care",
         (
             "sunscreen",
             "sun screen",
@@ -49,13 +45,15 @@ _CATEGORY_NEEDLES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "واقى شمس",
             "sunblock",
             "uv protection",
+            "sun care",
         ),
     ),
     (
-        "exfoliant",
+        "exfoliators",
         (
             "exfoliant",
             "exfoliating",
+            "exfoliator",
             "peel",
             "scrubs",
             "scrub",
@@ -81,10 +79,13 @@ _CATEGORY_NEEDLES: tuple[tuple[str, tuple[str, ...]], ...] = (
         ),
     ),
     (
-        "cleanser",
+        "cleansers_removers",
         (
             "cleanser",
             "cleansing",
+            "remover",
+            "make-up remover",
+            "makeup remover",
             "face wash",
             "facial wash",
             "wash",
@@ -92,32 +93,39 @@ _CATEGORY_NEEDLES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "غسول",
             "منظف",
             "تنظيف",
+            "مزيل مكياج",
         ),
     ),
     (
-        "moisturizer",
+        "moisturizers_barrier",
         (
             "moisturizer",
             "moisturiser",
             "moisturizing",
+            "barrier cream",
+            "barrier care",
             "hydrating cream",
             "face cream",
             "مرطب",
             "كريم مرطب",
             "كريم وجه",
+            "حاجز",
         ),
     ),
     (
-        "toner",
+        "toners_mists",
         (
             "toner",
             "toning",
+            "mist",
+            "face mist",
             "تونر",
             "تونيك",
+            "رذاذ",
         ),
     ),
     (
-        "treatment",
+        "serums_treatments",
         (
             "serum",
             "ampoule",
@@ -126,35 +134,42 @@ _CATEGORY_NEEDLES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "سيروم",
             "أمبول",
             "امبول",
+            "علاج",
         ),
     ),
     (
-        "mask",
+        "masks_extras",
         (
             "mask",
             "sheet mask",
             "clay mask",
+            "lip care",
+            "lip balm",
+            "spot patch",
+            "pimple patch",
             "ماسك",
             "قناع",
+            "عناية شفاه",
+            "لصقات",
         ),
     ),
 )
 
 # When a name hits multiple categories, prefer this order (more specific first).
 _CATEGORY_PRIORITY: tuple[str, ...] = (
-    "sunscreen",
-    "exfoliant",
+    "sun_care",
+    "exfoliators",
     "eye_care",
-    "cleanser",
-    "moisturizer",
-    "toner",
-    "treatment",
-    "mask",
+    "cleansers_removers",
+    "toners_mists",
+    "serums_treatments",
+    "moisturizers_barrier",
+    "masks_extras",
 )
 
 
 def scan_is_concerning(scan: Any) -> bool:
-    """True when the scan would NOT pass mobile ``isSafe``."""
+    """True when the scan would NOT pass mobile ``isSafe`` (did not pass her scan)."""
     if scan is None:
         return True
     score = int(getattr(scan, "safety_score", 0) or 0)
@@ -194,22 +209,9 @@ def classify_product_category(
     stored_category: str | None = None,
 ) -> str:
     """Category source order: stored → keyword map → model → unknown."""
-    stored = (stored_category or "").strip().lower().replace(" ", "_")
-    aliases = {
-        "serum": "treatment",
-        "cream": "moisturizer",
-        "lotion": "moisturizer",
-        "spf": "sunscreen",
-        "sun_screen": "sunscreen",
-        "peel": "exfoliant",
-        "eye": "eye_care",
-        "eye_cream": "eye_care",
-        "general": "unknown",
-    }
-    if stored in ROUTINE_CATEGORIES and stored != "unknown":
-        return stored
-    if stored in aliases and aliases[stored] in ROUTINE_CATEGORIES:
-        return aliases[stored]
+    stored_canon = to_canonical_category(stored_category)
+    if stored_canon != "unknown":
+        return stored_canon
 
     blob = f"{name or ''} {ingredients_text or ''}".casefold()
     hits: list[str] = []
@@ -225,8 +227,10 @@ def classify_product_category(
         return hits[0]
 
     model_guess = classify_category_via_model(name, ingredients_text)
-    if model_guess and model_guess in ROUTINE_CATEGORIES and model_guess != "unknown":
-        return model_guess
+    if model_guess:
+        canon = to_canonical_category(model_guess)
+        if canon != "unknown":
+            return canon
     return "unknown"
 
 
@@ -241,20 +245,25 @@ def classify_category_via_model(name: str, ingredients_text: str = "") -> str | 
 
 
 def when_for_category(category: str, name: str = "") -> list[str]:
-    """Assign AM/PM slots. Sunscreen AM-only; exfoliant/retinoid PM-only."""
-    cat = (category or "unknown").strip().lower()
+    """Assign AM/PM slots. Sun care AM-only; exfoliators/retinoid PM-only."""
+    cat = to_canonical_category(category)
     name_l = (name or "").casefold()
-    if cat == "sunscreen":
+    if cat == "sun_care":
         return ["am"]
-    if cat == "exfoliant":
+    if cat == "exfoliators":
         return ["pm"]
-    if cat == "treatment" and any(
+    if cat == "serums_treatments" and any(
         n in name_l for n in ("retinol", "retinoid", "tretinoin", "ريتينول")
     ):
         return ["pm"]
-    if cat in {"cleanser", "moisturizer", "toner", "treatment"}:
+    if cat in {
+        "cleansers_removers",
+        "moisturizers_barrier",
+        "toners_mists",
+        "serums_treatments",
+    }:
         return ["am", "pm"]
-    if cat in {"mask", "eye_care"}:
+    if cat in {"masks_extras", "eye_care"}:
         return ["pm"]
     return ["am", "pm"]
 
@@ -268,7 +277,7 @@ def _missing_reason(
     # TODO(expert-review): short missing-category copy keyed by reason_code.
     if reason_code == "left_out_by_scan":
         return (
-            "عندك منتج في الفئة دي، بس نتيجة الفحص استبعدته من الروتين."
+            "عندكِ منتج في الفئة دي، بس نتيجة الفحص استبعدته من الروتين."
             if arabic
             else "You own a product in this category, but its scan left it out of the routine."
         )
@@ -280,17 +289,17 @@ def _missing_reason(
         )
     # none_owned
     reasons = {
-        "cleanser": (
-            "مفيش غسول واضح ضمن المنتجات المناسبة.",
-            "No clear cleanser among eligible products.",
+        "cleansers_removers": (
+            "مفيش غسول واضح ضمن المنتجات اللي عدّت فحصها.",
+            "No clear cleanser among products that passed her scan.",
         ),
-        "moisturizer": (
-            "مفيش مرطب واضح ضمن المنتجات المناسبة.",
-            "No clear moisturizer among eligible products.",
+        "moisturizers_barrier": (
+            "مفيش مرطب واضح ضمن المنتجات اللي عدّت فحصها.",
+            "No clear moisturizer among products that passed her scan.",
         ),
-        "sunscreen": (
-            "مفيش واقي شمس واضح ضمن المنتجات المناسبة.",
-            "No clear sunscreen among eligible products.",
+        "sun_care": (
+            "مفيش واقي شمس واضح ضمن المنتجات اللي عدّت فحصها.",
+            "No clear sun care among products that passed her scan.",
         ),
     }
     pair = reasons.get(key, ("فئة ناقصة من الروتين.", "A routine category is missing."))
@@ -320,14 +329,16 @@ def build_missing_entries(
 ) -> list[dict[str, Any]]:
     arabic = (language or "ar").lower().startswith("ar")
     excluded = list(excluded_products or [])
+    present_canon = {to_canonical_category(k) for k in present_categories}
     missing: list[dict[str, Any]] = []
     for key in REQUIRED_CORE:
-        if key in present_categories:
+        if key in present_canon:
             continue
         left_out_ids = [
             int(p["id"])
             for p in excluded
-            if (p.get("category") or "") == key and int(p.get("id") or 0)
+            if to_canonical_category(p.get("category")) == key
+            and int(p.get("id") or 0)
         ]
         reason_code = _resolve_reason_code(
             left_out_ids=left_out_ids,

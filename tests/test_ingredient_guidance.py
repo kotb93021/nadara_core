@@ -112,14 +112,14 @@ def test_guidance_is_deterministic_no_model():
         concerns=["acne"],
         harmful_ingredients=[{"name": "Fragrance", "reason": "irritant"}],
         language="en",
-        category="moisturizer",
+        category="moisturizers_barrier",
     )
     b = build_scan_guidance(
         skin_type="oily",
         concerns=["acne"],
         harmful_ingredients=[{"name": "Fragrance", "reason": "irritant"}],
         language="en",
-        category="moisturizer",
+        category="moisturizers_barrier",
     )
     assert a == b
     assert 3 <= len(a["look_for"]) <= 5
@@ -170,8 +170,8 @@ def test_guidance_grid_has_no_brand_or_product_names():
 
 
 def test_guidance_for_category_export():
-    g = guidance_for_category("sunscreen", "dry", ["pigmentation"], language="en")
-    assert g["category"] == "sunscreen"
+    g = guidance_for_category("sun_care", "dry", ["pigmentation"], language="en")
+    assert g["category"] == "sun_care"
     assert 3 <= len(g["look_for"]) <= 5
     assert not guidance_contains_banned_brand(g)
 
