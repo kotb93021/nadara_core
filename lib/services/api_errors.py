@@ -15,7 +15,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 # ---------------------------------------------------------------------------
 # Catalog: stable code → {ar, en}
-# TODO(expert-review): Arabic + English user-facing API error copy.
+# Offline review: docs/EXPERT_REVIEW.md → api_errors.catalog
 # ---------------------------------------------------------------------------
 
 ERROR_CATALOG: dict[str, dict[str, str]] = {
@@ -101,8 +101,8 @@ ERROR_CATALOG: dict[str, dict[str, str]] = {
         "en": "Provide a barcode or query to search.",
     },
     "treatment_suggest_failed": {
-        "ar": "تعذر اقتراح منتجات للكورس العلاجي.",
-        "en": "Could not suggest products for the treatment course.",
+        "ar": "تعذر اقتراح منتجات لكورس العناية.",
+        "en": "Could not suggest products for the care course.",
     },
     "care_course_already_active": {
         "ar": "عندكِ كورس عناية نشط بالفعل.",
@@ -256,7 +256,7 @@ def localize_error(code: str, language: str | None = None) -> str:
 
 
 class ApiHTTPException(HTTPException):
-    """HTTPException whose JSON body is ``{detail: str, code: str}``."""
+    """HTTPException whose JSON body is ``{detail: str, code: str}`` (+ optional extras)."""
 
     def __init__(
         self,
@@ -265,6 +265,7 @@ class ApiHTTPException(HTTPException):
         code: str,
         language: str | None = None,
         headers: Mapping[str, str] | None = None,
+        extra: Mapping[str, Any] | None = None,
     ) -> None:
         lang = (
             resolve_error_language(language=language)
@@ -274,6 +275,7 @@ class ApiHTTPException(HTTPException):
         detail = localize_error(code, lang)
         super().__init__(status_code=status_code, detail=detail, headers=headers)
         self.code = code
+        self.extra = dict(extra or {})
 
 
 def api_error(
@@ -282,17 +284,25 @@ def api_error(
     *,
     language: str | None = None,
     headers: Mapping[str, str] | None = None,
+    extra: Mapping[str, Any] | None = None,
 ) -> ApiHTTPException:
     return ApiHTTPException(
-        status_code, code=code, language=language, headers=headers
+        status_code,
+        code=code,
+        language=language,
+        headers=headers,
+        extra=extra,
     )
 
 
 async def api_http_exception_handler(request: Request, exc: ApiHTTPException):
     _ = request
+    body: dict[str, Any] = {"detail": exc.detail, "code": exc.code}
+    if exc.extra:
+        body.update(exc.extra)
     return JSONResponse(
         status_code=exc.status_code,
-        content={"detail": exc.detail, "code": exc.code},
+        content=body,
         headers=dict(exc.headers or {}),
     )
 

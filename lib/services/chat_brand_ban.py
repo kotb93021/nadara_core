@@ -122,7 +122,7 @@ def chat_has_brand_recommendation(
 def brand_recommendation_fallback(*, language: str = "ar") -> str:
     """Localized soft fallback: what to look for + invite a scan.
 
-    TODO(expert-review): Arabic + English brand-ban fallback copy.
+    Offline review: docs/EXPERT_REVIEW.md → chat.brand_ban_fallback
     """
     lang = (language or "ar").strip().lower()
     if lang.startswith("ar"):

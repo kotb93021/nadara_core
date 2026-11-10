@@ -17,3 +17,7 @@ Use this file + code comments instead of embedding `TODO(expert-review)` in copy
 | guidance.disclaimer | `ingredient_guidance.py` `_DISCLAIMER` | Educational disclaimer |
 | routine.missing_reason | `owned_products_eligibility.py` `_missing_reason` | Missing-core short reasons |
 | routine.goal_notes | `routine_from_products_v2.py` `_GOAL_NOTES` | Goal one-liners |
+| api_errors.catalog | `lib/services/api_errors.py` `ERROR_CATALOG` | All user-facing API error strings (ar/en) |
+| guidance.why_scan_next | `ingredient_guidance.py` `build_scan_guidance` | Top-level why + scan_next lines |
+| chat.brand_ban_fallback | `chat_brand_ban.py` | Brand-ban refusal fallback copy |
+| chat.safety_assurance | `chat_safety_assurance.py` | Assurance fallback copy |

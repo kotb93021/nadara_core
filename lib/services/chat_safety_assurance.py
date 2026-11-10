@@ -206,7 +206,10 @@ def chat_has_safety_assurance(
 
 
 def safety_assurance_fallback(*, language: str = "ar") -> str:
-    """Localized fallback — never uses banned assurance words. TODO(expert-review)."""
+    """Localized fallback — never uses banned assurance words.
+
+    Offline review: docs/EXPERT_REVIEW.md → chat.safety_assurance
+    """
     lang = (language or "ar").strip().lower()
     if lang.startswith("ar"):
         return (

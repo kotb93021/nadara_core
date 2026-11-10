@@ -890,6 +890,9 @@ class ScanGuidance(BaseModel):
     texture_tip: str = ""
     disclaimer: str = ""
     category: str = "general"
+    # PROMPT 46 Part C — category why + next-step scan invite.
+    why: str = ""
+    scan_next: str = ""
 
 
 class ScanAnalyzeResponse(BaseModel):
@@ -1393,6 +1396,8 @@ def _guidance_for_scan(
         texture_tip=str(raw.get("texture_tip") or ""),
         disclaimer=str(raw.get("disclaimer") or ""),
         category=str(raw.get("category") or "general"),
+        why=str(raw.get("why") or ""),
+        scan_next=str(raw.get("scan_next") or ""),
     )
 
 
@@ -1588,7 +1593,23 @@ async def analyze_scan(
 
     if not resolved_ingredients:
         # Structured tip result — never a bare Arabic string / HTML 500.
-        raise api_error(status.HTTP_400_BAD_REQUEST, "needs_better_photo")
+        # PROMPT 46 C2 — still attach non-empty educational guidance.
+        lang = resolve_request_language(language, user)
+        face_concerns = _latest_face_concerns(session, user_id)
+        guidance = _guidance_for_scan(
+            skin_type=getattr(skin_profile, "skin_type", None),
+            concerns=face_concerns,
+            harmful_ingredients=None,
+            sensitivity_level=getattr(skin_profile, "sensitivity_level", None),
+            language=lang,
+            category="general",
+        )
+        raise api_error(
+            status.HTTP_400_BAD_REQUEST,
+            "needs_better_photo",
+            language=lang,
+            extra={"guidance": guidance.model_dump()},
+        )
 
     skin_type = skin_profile.skin_type.strip().lower()
     sensitivity_level = (skin_profile.sensitivity_level or "").strip().lower()
@@ -2853,6 +2874,10 @@ class SkinAttributesUpdate(BaseModel):
     sensitivity_level: str
 
 
+# PROMPT 46 D3 — counter for deprecated selfie skin-type analyze (never log image bytes).
+SKIN_TYPE_ANALYZE_DEPRECATED_CALLS = 0
+
+
 @app.post("/skin-type/analyze", response_model=SkinTypeAnalyzeResponse, deprecated=True)
 async def analyze_skin_type_endpoint(
     user_id: int = Depends(get_current_user_id),
@@ -2864,7 +2889,15 @@ async def analyze_skin_type_endpoint(
 
     Classify skin type + sensitivity from a selfie (does not overwrite profile).
     New clients use the questionnaire path instead of this camera endpoint.
+    See docs/DEPRECATIONS.md (proposed removal 2027-02-01).
     """
+    global SKIN_TYPE_ANALYZE_DEPRECATED_CALLS
+    SKIN_TYPE_ANALYZE_DEPRECATED_CALLS += 1
+    logger.warning(
+        "DEPRECATED endpoint POST /skin-type/analyze called (count=%s, user_id=%s)",
+        SKIN_TYPE_ANALYZE_DEPRECATED_CALLS,
+        user_id,
+    )
     user = session.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=401, detail="User not found.")

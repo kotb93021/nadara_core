@@ -559,6 +559,21 @@ def build_scan_guidance(
             if len(look_for) >= 3:
                 break
 
+    # Never return empty look_for (PROMPT 46 Part C).
+    if len(look_for) < 2:
+        _add(
+            "مكوّنات واضحة على العبوة",
+            "clear on-pack ingredients",
+            "عشان تقدري تفحصيها قبل الاستخدام.",
+            "So you can scan before using.",
+        )
+        _add(
+            "قوام مريح على بشرتكِ",
+            "a texture that feels comfortable",
+            "من غير إحساس ثقل أو شد زيادة.",
+            "Without a heavy or tight feel.",
+        )
+
     watch_out = _watch_out_from_flags(harmful_ingredients, arabic=arabic)
     for allergy in allergies or []:
         label = str(allergy or "").strip()
@@ -574,6 +589,19 @@ def build_scan_guidance(
 
     tip_pair = _TEXTURE_TIP.get(skin, _TEXTURE_GENERIC)
     disc = _DISCLAIMER
+    if nudge:
+        why = nudge[3] if not arabic else nudge[2]
+    else:
+        why = (
+            "فئة عامة — اختاري مكوّنات واضحة وافحصي المنتج."
+            if arabic
+            else "General category — pick clear ingredients and scan the product."
+        )
+    scan_next = (
+        "لما تلاقي منتج مناسب، امسحيه في التطبيق قبل ما تضيفه للروتين."
+        if arabic
+        else "When you find a product that fits, scan it in the app before adding it to your routine."
+    )
 
     return {
         "look_for": look_for[:5],
@@ -581,6 +609,8 @@ def build_scan_guidance(
         "texture_tip": tip_pair[0] if arabic else tip_pair[1],
         "disclaimer": disc[0] if arabic else disc[1],
         "category": cat,
+        "why": why,
+        "scan_next": scan_next,
     }
 
 
@@ -597,5 +627,7 @@ def guidance_contains_banned_brand(guidance: dict[str, Any]) -> list[str]:
         parts.append(str(item))
     parts.append(str(guidance.get("texture_tip") or ""))
     parts.append(str(guidance.get("disclaimer") or ""))
+    parts.append(str(guidance.get("why") or ""))
+    parts.append(str(guidance.get("scan_next") or ""))
     blob = " ".join(parts).casefold()
     return [n for n in BANNED_BRAND_NEEDLES if n in blob]
