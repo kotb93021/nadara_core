@@ -212,3 +212,107 @@ def test_no_safe_wording_in_taxonomy_module():
     assert "passed her scan" in Path(
         "lib/services/owned_products_eligibility.py"
     ).read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# 2) CANDIDATES + PATCH category
+# ---------------------------------------------------------------------------
+
+
+def test_candidates_groups_passed_scans_and_excludes(client, session):
+    email = "p42a.cand@example.com"
+    token = _paid(client, session, email)
+    uid = _user_id(session, email)
+    _seed_scan(
+        session,
+        uid,
+        label="Gel Cleanser",
+        category="cleansers_removers",
+        brand="Acme",
+    )
+    _seed_scan(
+        session,
+        uid,
+        label="Mystery Bottle",
+        category=None,
+        brand="X",
+    )
+    _seed_scan(
+        session,
+        uid,
+        label="Failed Serum",
+        category="serums_treatments",
+        safety_score=3,
+        skin_ok=False,
+        harmful=[{"name": "Fragrance", "reason": "irritant"}],
+    )
+    r = client.get(
+        "/api/v1/routine/candidates",
+        headers=auth_header(token),
+        params={"language": "en"},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "categories" in body
+    assert "unknown_category" in body
+    assert body["excluded_count"] >= 1
+    cleansers = body["categories"]["cleansers_removers"]
+    assert any(p["display_name"] for p in cleansers)
+    assert any(p.get("brand") == "Acme" for p in cleansers)
+    assert any(p.get("last_scanned") for p in cleansers)
+    assert any(
+        "Mystery" in (p.get("display_name") or "") for p in body["unknown_category"]
+    )
+    # Failed product must not appear in any offered bucket.
+    offered_ids = {
+        p["scan_id"]
+        for cat in body["categories"].values()
+        for p in cat
+    } | {p["scan_id"] for p in body["unknown_category"]}
+    from sqlmodel import select as _select
+
+    failed = session.exec(
+        _select(ScanHistory).where(ScanHistory.user_id == uid)
+    ).all()
+    failed_ids = [
+        s.scan_id for s in failed if (s.product_name or "") == "Failed Serum"
+    ]
+    assert failed_ids
+    assert failed_ids[0] not in offered_ids
+
+
+def test_candidates_alias_from_products_path(client, session):
+    email = "p42a.cand.alias@example.com"
+    token = _paid(client, session, email)
+    r = client.get(
+        "/routine/from-products/candidates",
+        headers=auth_header(token),
+        params={"language": "en"},
+    )
+    assert r.status_code == 200, r.text
+    assert "categories" in r.json()
+
+
+def test_patch_scan_category_ownership_checked(client, session):
+    email = "p42a.patch.cat@example.com"
+    token = _paid(client, session, email)
+    uid = _user_id(session, email)
+    scan = _seed_scan(session, uid, label="Blue Bottle", category=None)
+
+    other = _paid(client, session, "p42a.patch.other@example.com")
+    denied = client.patch(
+        f"/scan/history/{scan.scan_id}",
+        headers=auth_header(other),
+        json={"product_category": "toners_mists"},
+    )
+    assert denied.status_code == 404
+
+    ok = client.patch(
+        f"/scan/history/{scan.scan_id}",
+        headers=auth_header(token),
+        json={"product_category": "toners_mists"},
+    )
+    assert ok.status_code == 200, ok.text
+    session.refresh(scan)
+    assert scan.product_category == "toners_mists"
+    assert ok.json().get("category") == "toners_mists"

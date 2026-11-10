@@ -69,7 +69,7 @@ def test_old_row_keyword_category_when_no_name():
         ),
         language="en",
     )
-    assert fields["category"] == "sunscreen"
+    assert fields["category"] == "sun_care"
     assert fields["display_name"] == "Unnamed sunscreen"
     assert fields["product_label"] == fields["display_name"]
 
@@ -105,12 +105,12 @@ def test_history_item_never_falls_back_to_ingredient(client, session: Session):
             "harmful_ingredients": [],
             "medical_verdict": "ok",
             "natural_tip": "",
-            "product_category": "treatment",
+            "product_category": "serums_treatments",
         },
     )
     item = _history_item_from_scan(scan, language="en")
     assert item.display_name == "Unnamed serum"
-    assert item.category == "treatment"
+    assert item.category == "serums_treatments"
     assert "Niacinamide" not in item.product_label
 
 

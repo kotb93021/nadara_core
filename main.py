@@ -43,7 +43,11 @@ from lib.services.owned_products_eligibility import (
     build_missing_entries,
     partition_owned_products,
 )
-from lib.services.routine_taxonomy import to_legacy_category
+from lib.services.routine_candidates import build_routine_candidates
+from lib.services.routine_taxonomy import (
+    coerce_product_category,
+    to_legacy_category,
+)
 from database import create_db_and_tables, get_session
 from lib.services.conflict_checker_service import (
     conflict_checker_service,
@@ -1927,31 +1931,66 @@ def get_scan_history_item(
     )
 
 
-class ScanHistoryRenameRequest(BaseModel):
-    display_name: str = Field(..., min_length=1, max_length=80)
+class ScanHistoryPatchRequest(BaseModel):
+    """PROMPT 41B rename + PROMPT 42A category assign (additive)."""
+
+    display_name: str | None = Field(default=None, max_length=80)
+    product_category: str | None = None
+
+
+# Backward-compatible alias for older imports / docs.
+ScanHistoryRenameRequest = ScanHistoryPatchRequest
 
 
 @app.patch("/scan/history/{scan_id}", response_model=ScanHistoryItemResponse)
-def rename_scan_history_item(
+def patch_scan_history_item(
     scan_id: int,
-    body: ScanHistoryRenameRequest,
+    body: ScanHistoryPatchRequest,
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
 ):
-    """PROMPT 41B — rename a scan product; ownership-checked."""
+    """Rename and/or set product_category; ownership-checked."""
     scan = session.get(ScanHistory, scan_id)
     if scan is None or scan.user_id != user_id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Scan not found.",
         )
-    name = (body.display_name or "").strip()
-    if not name:
+    name = (body.display_name or "").strip() if body.display_name is not None else ""
+    cat_raw = body.product_category
+    if not name and cat_raw is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="display_name is required.",
+            detail="display_name or product_category is required.",
         )
-    scan.custom_display_name = name[:80]
+    if name:
+        scan.custom_display_name = name[:80]
+    if cat_raw is not None:
+        canon = coerce_product_category(str(cat_raw))
+        if canon == "unknown" and str(cat_raw).strip().lower() not in {
+            "unknown",
+            "",
+        }:
+            # Allow explicit unknown; reject junk.
+            if not str(cat_raw).strip():
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Invalid product_category.",
+                )
+            # Map empty → unknown; unrecognized → 422
+            from lib.services.routine_taxonomy import (
+                CANONICAL_CATEGORIES,
+                LEGACY_TO_CANONICAL,
+                _norm,
+            )
+
+            n = _norm(cat_raw)
+            if n not in CANONICAL_CATEGORIES and n not in LEGACY_TO_CANONICAL and n != "unknown":
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Invalid product_category.",
+                )
+        scan.product_category = canon
     session.add(scan)
     session.commit()
     session.refresh(scan)
@@ -1970,6 +2009,52 @@ def rename_scan_history_item(
         language=lang,
         concerns=face_concerns,
         sensitivity_level=sensitivity,
+    )
+
+
+def _routine_candidates_response(
+    *,
+    user_id: int,
+    session: Session,
+    language: str | None,
+):
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+    enforce_feature_access(
+        session,
+        user,
+        "routine_from_products",
+        consume=False,
+        ignore_quota=True,
+    )
+    lang = resolve_request_language(language, user)
+    return build_routine_candidates(
+        session, user_id=user_id, language=lang
+    )
+
+
+@app.get("/api/v1/routine/candidates")
+def get_routine_candidates(
+    language: str | None = None,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    """PROMPT 42A — passed-scan products grouped by the official 8 categories."""
+    return _routine_candidates_response(
+        user_id=user_id, session=session, language=language
+    )
+
+
+@app.get("/routine/from-products/candidates")
+def get_routine_candidates_alias(
+    language: str | None = None,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    """Alias for mobile 42B clients that call /routine/from-products/candidates."""
+    return _routine_candidates_response(
+        user_id=user_id, session=session, language=language
     )
 
 
