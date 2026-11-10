@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
+import json
 import logging
 import os
 from typing import Any, Optional
@@ -881,9 +882,12 @@ class ScanAnalyzeResponse(BaseModel):
     # Legacy alias some older clients may read.
     alternatives: list[RecommendedAlternative] = []
     # Deterministic educational guidance (computed on read; not Gemini).
+    # Always present after PROMPT 39 — never null for completed scans.
     guidance: ScanGuidance | None = None
     natural_tip: str = ""
     from_cache: bool = False
+    # False when analysis succeeded but persisting ScanHistory failed (PROMPT 39).
+    saved: bool = True
     ingredient_conflicts: list[IngredientConflictWarning] = []
     # Free/Standard only; VIP keeps this empty. Old clients ignore the field.
     ingredient_conflicts_basic: list[IngredientConflictBasicWarning] = []
@@ -892,6 +896,10 @@ class ScanAnalyzeResponse(BaseModel):
     ingredients_source_label: str = ""
     detected_product_name: str = ""
     detected_brand: str = ""
+
+
+# Wall-clock bound for a single /scan/analyze (OCR + lookup + Gemini).
+SCAN_ANALYZE_TIMEOUT_SECONDS = 55.0
 
 
 def _require_skin_profile(session: Session, user_id: int) -> SkinProfile:
@@ -1367,10 +1375,11 @@ def _build_scan_response(
     detected_brand: str = "",
     user_name: str = "",
     guidance: ScanGuidance | None = None,
+    saved: bool = True,
 ) -> ScanAnalyzeResponse:
     # PROMPT 26: never return stored alternatives — old APKs get [].
     return ScanAnalyzeResponse(
-        scan_id=scan.scan_id,
+        scan_id=scan.scan_id or 0,
         compatibility_score=scan.compatibility_score,
         safety_score=scan.safety_score,
         skin_type_compatibility=scan.skin_type_compatibility,
@@ -1383,6 +1392,7 @@ def _build_scan_response(
             getattr(scan, "natural_tip", "") or "", user_name
         ),
         from_cache=from_cache,
+        saved=saved,
         ingredient_conflicts=ingredient_conflicts or [],
         ingredient_conflicts_basic=ingredient_conflicts_basic or [],
         ingredients_source=ingredients_source or "label",
@@ -1390,6 +1400,59 @@ def _build_scan_response(
         detected_product_name=detected_product_name or "",
         detected_brand=detected_brand or "",
     )
+
+
+def _ephemeral_scan_from_analysis(
+    *,
+    user_id: int,
+    ingredients_text: str,
+    skin_type: str,
+    ingredients_hash: str,
+    analysis: dict,
+) -> ScanHistory:
+    """In-memory ScanHistory when DB persist fails (PROMPT 39)."""
+    compatibility_score = float(analysis.get("safety_score") or 0) / 10.0
+    return ScanHistory(
+        scan_id=0,
+        user_id=user_id,
+        ingredients_text=ingredients_text,
+        skin_type=skin_type,
+        ingredients_hash=ingredients_hash,
+        compatibility_score=compatibility_score,
+        safety_score=int(analysis.get("safety_score") or 0),
+        skin_type_compatibility=bool(analysis.get("skin_type_compatibility")),
+        harmful_ingredients=analysis.get("harmful_ingredients") or [],
+        medical_verdict=str(analysis.get("medical_verdict") or ""),
+        natural_tip=str(analysis.get("natural_tip") or ""),
+        recommended_alternatives=[],
+        ingredient_conflicts=[],
+        product_category=analysis.get("product_category"),
+    )
+
+
+async def _analyze_ingredients_with_retry(
+    *args: Any,
+    **kwargs: Any,
+) -> dict:
+    """Call analyze_ingredients off-thread; retry once on invalid JSON."""
+    last_exc: BaseException | None = None
+    for attempt in range(2):
+        try:
+            return await asyncio.to_thread(analyze_ingredients, *args, **kwargs)
+        except (json.JSONDecodeError, ValueError) as exc:
+            last_exc = exc
+            logger.warning(
+                "scan analyze_ingredients invalid JSON (attempt %s): %s",
+                attempt + 1,
+                exc,
+            )
+            if attempt == 0:
+                continue
+            raise
+        except Exception:
+            raise
+    assert last_exc is not None
+    raise last_exc
 
 
 @app.post("/scan/analyze", response_model=ScanAnalyzeResponse, status_code=status.HTTP_201_CREATED)
@@ -1467,13 +1530,8 @@ async def analyze_scan(
                     )
 
     if not resolved_ingredients:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                "تعذر التعرف على المنتج أو قائمة مكوناته من الصورة. "
-                "جرّبي تصوير أوضح لاسم المنتج أو قائمة المكونات (INCI)."
-            ),
-        )
+        # Structured tip result — never a bare Arabic string / HTML 500.
+        raise api_error(status.HTTP_400_BAD_REQUEST, "needs_better_photo")
 
     skin_type = skin_profile.skin_type.strip().lower()
     sensitivity_level = (skin_profile.sensitivity_level or "").strip().lower()
@@ -1557,55 +1615,80 @@ async def analyze_scan(
         )
 
     try:
-        analysis = await asyncio.to_thread(
-            analyze_ingredients,
-            resolved_ingredients,
-            skin_profile.skin_type,
-            response_language,
-            skin_profile.age_range or "",
-            user_country,
-            NAME_PLACEHOLDER,
-            skin_profile.sensitivity_level or "low",
+        analysis = await asyncio.wait_for(
+            _analyze_ingredients_with_retry(
+                resolved_ingredients,
+                skin_profile.skin_type,
+                response_language,
+                skin_profile.age_range or "",
+                user_country,
+                NAME_PLACEHOLDER,
+                skin_profile.sensitivity_level or "low",
+            ),
+            timeout=float(SCAN_ANALYZE_TIMEOUT_SECONDS),
         )
+    except asyncio.TimeoutError as exc:
+        logger.warning("scan analyze_ingredients timed out after %ss", SCAN_ANALYZE_TIMEOUT_SECONDS)
+        raise api_error(status.HTTP_504_GATEWAY_TIMEOUT, "scan_timeout") from exc
     except Exception as exc:
         raise _http_502(exc, context="scan analyze_ingredients") from exc
 
     analysis["recommended_alternatives"] = []
 
-    scan = _save_scan_result(
-        session,
-        user_id=user_id,
-        ingredients_text=resolved_ingredients,
-        skin_type=skin_type,
-        ingredients_hash=ingredients_hash,
-        analysis=analysis,
-    )
-    full_conflicts = _conflicts_for_candidate_vs_history(
-        session,
-        user_id=user_id,
-        candidate_name=_scan_product_label(resolved_ingredients),
-        candidate_ingredients=resolved_ingredients,
-        language=response_language,
-        exclude_scan_id=scan.scan_id,
-    )
-    _persist_scan_conflicts(session, scan, full_conflicts)
+    saved = True
+    try:
+        scan = _save_scan_result(
+            session,
+            user_id=user_id,
+            ingredients_text=resolved_ingredients,
+            skin_type=skin_type,
+            ingredients_hash=ingredients_hash,
+            analysis=analysis,
+        )
+    except Exception:
+        logger.exception("scan history save failed — returning unsaved analysis")
+        saved = False
+        scan = _ephemeral_scan_from_analysis(
+            user_id=user_id,
+            ingredients_text=resolved_ingredients,
+            skin_type=skin_type,
+            ingredients_hash=ingredients_hash,
+            analysis=analysis,
+        )
+
+    full_conflicts: list[IngredientConflictWarning] = []
+    if saved:
+        full_conflicts = _conflicts_for_candidate_vs_history(
+            session,
+            user_id=user_id,
+            candidate_name=_scan_product_label(resolved_ingredients),
+            candidate_ingredients=resolved_ingredients,
+            language=response_language,
+            exclude_scan_id=scan.scan_id,
+        )
+        try:
+            _persist_scan_conflicts(session, scan, full_conflicts)
+        except Exception:
+            logger.exception("persist scan conflicts failed (non-fatal)")
     vip_conflicts, basic_conflicts = _tier_conflict_payload(
         user, full_conflicts, language=response_language
     )
-    try:
-        run_in_award_session(
-            on_scan_success,
-            user_id=user_id,
-            ref_id=str(scan.scan_id or ""),
-        )
-    except Exception:
-        logger.exception("points on product scan failed (non-fatal)")
+    if saved:
+        try:
+            run_in_award_session(
+                on_scan_success,
+                user_id=user_id,
+                ref_id=str(scan.scan_id or ""),
+            )
+        except Exception:
+            logger.exception("points on product scan failed (non-fatal)")
     guidance = _guidance_for_scan(
         skin_type=skin_type,
         concerns=face_concerns,
         harmful_ingredients=scan.harmful_ingredients,
         sensitivity_level=skin_profile.sensitivity_level,
         language=response_language,
+        category=str(analysis.get("product_category") or "general"),
     )
     return _build_scan_response(
         scan,
@@ -1618,6 +1701,7 @@ async def analyze_scan(
         detected_brand=detected_brand,
         user_name=first_name(user.full_name),
         guidance=guidance,
+        saved=saved,
     )
 
 

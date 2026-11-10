@@ -80,6 +80,18 @@ ERROR_CATALOG: dict[str, dict[str, str]] = {
         "ar": "الصورة المرسلة فارغة.",
         "en": "Uploaded image is empty.",
     },
+    "needs_better_photo": {
+        "ar": "مقدرناش نقرأ قائمة المكونات. ثبّتي الموبايل، صوّري قائمة INCI بوضوح، وفي إضاءة كويسة.",
+        "en": "We could not read an ingredient list. Hold steady, show the INCI list clearly, and use good light.",
+    },
+    "scan_timeout": {
+        "ar": "التحليل أخد وقت أطول من المتوقع. جرّبي تاني أو صوّري أوضح.",
+        "en": "Analysis took too long. Please try again or take a clearer photo.",
+    },
+    "server_busy": {
+        "ar": "السيرفر مشغول دلوقتي. جرّبي بعد شوية.",
+        "en": "The server is busy right now. Please try again in a moment.",
+    },
     "barcode_already_registered": {
         "ar": "الباركود مسجّل مسبقًا",
         "en": "Barcode is already registered.",
