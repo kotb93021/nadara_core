@@ -116,6 +116,9 @@ def _apply_lightweight_migrations() -> None:
         "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS product_brand VARCHAR",
         "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS product_name VARCHAR",
         "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS custom_display_name VARCHAR",
+        # PROMPT 42A — latest owned-routine chat grounding extras.
+        "ALTER TABLE user_latest_routine ADD COLUMN IF NOT EXISTS goals JSON",
+        "ALTER TABLE user_latest_routine ADD COLUMN IF NOT EXISTS result_summary VARCHAR DEFAULT ''",
         "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS is_premium BOOLEAN DEFAULT FALSE",
         "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS subscription_tier VARCHAR DEFAULT 'free'",
         "ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS subscription_expires_at TIMESTAMP",
@@ -151,6 +154,8 @@ def _apply_lightweight_migrations() -> None:
             "ALTER TABLE scanhistory ADD COLUMN product_brand VARCHAR",
             "ALTER TABLE scanhistory ADD COLUMN product_name VARCHAR",
             "ALTER TABLE scanhistory ADD COLUMN custom_display_name VARCHAR",
+            "ALTER TABLE user_latest_routine ADD COLUMN goals JSON",
+            "ALTER TABLE user_latest_routine ADD COLUMN result_summary VARCHAR DEFAULT ''",
             "ALTER TABLE user ADD COLUMN is_premium BOOLEAN DEFAULT 0",
             "ALTER TABLE user ADD COLUMN subscription_tier VARCHAR DEFAULT 'free'",
             "ALTER TABLE user ADD COLUMN subscription_expires_at DATETIME",

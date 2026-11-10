@@ -463,3 +463,51 @@ def test_generate_legacy_product_names_still_works(client, session):
     body = r.json()
     assert "personalized_from" in body
     assert "scan_history" in body["personalized_from"]
+
+
+# ---------------------------------------------------------------------------
+# 5) Chat grounding includes products, goals, result summary
+# ---------------------------------------------------------------------------
+
+
+def test_chat_grounding_includes_latest_owned_routine(client, session):
+    from lib.services.chat_context import ChatContextPayload, build_chat_context_block
+    from models import UserLatestRoutine
+    from sqlmodel import select as _select
+
+    email = "p42a.chat@example.com"
+    token = _paid(client, session, email)
+    uid = _user_id(session, email)
+    a = _seed_scan(
+        session, uid, label="Foam Cleanser", category="cleansers_removers"
+    )
+    r = client.post(
+        "/routine/from-products",
+        headers=auth_header(token),
+        json={
+            "product_ids": [a.scan_id],
+            "goals": ["acne", "hydration"],
+            "language": "en",
+        },
+    )
+    assert r.status_code == 200, r.text
+
+    row = session.exec(
+        _select(UserLatestRoutine).where(UserLatestRoutine.user_id == uid)
+    ).first()
+    assert row is not None
+    assert "acne" in (row.goals or [])
+    assert (row.result_summary or "").strip()
+
+    user = session.exec(_select(User).where(User.email == email)).first()
+    block = build_chat_context_block(
+        session,
+        user,
+        context=ChatContextPayload(type="owned_routine"),
+        client_context={},
+        language="en",
+    )
+    assert "selected_products:" in block or "saved_routine_products:" in block
+    assert "acne" in block
+    assert "goals" in block.casefold() or "saved_routine_goals" in block
+    assert "result_summary" in block or "saved_routine_summary" in block

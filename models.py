@@ -358,6 +358,9 @@ class UserLatestRoutine(SQLModel, table=True):
     morning_steps: List[str] = Field(default_factory=list, sa_column=Column(JSON))
     night_steps: List[str] = Field(default_factory=list, sa_column=Column(JSON))
     product_names: List[str] = Field(default_factory=list, sa_column=Column(JSON))
+    # PROMPT 42A — selected goals + short result summary for chat grounding.
+    goals: List[str] = Field(default_factory=list, sa_column=Column(JSON))
+    result_summary: str = Field(default="")
     updated_at: datetime = Field(default_factory=datetime.utcnow)
 
 

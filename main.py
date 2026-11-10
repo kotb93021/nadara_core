@@ -2497,14 +2497,17 @@ def generate_routine_from_products(
     vip_conflicts, basic_conflicts = _tier_conflict_payload(
         user, full_conflicts, language=response_language
     )
-    # Persist ONLY the eligible set.
+    # Persist ONLY the eligible set (+ goals/summary for chat grounding).
+    result_summary = str(routine.get("expert_advice") or "")[:200]
     upsert_latest_routine(
         session,
         user_id=user_id,
         kind=KIND_OWNED_PRODUCTS,
-        morning_steps=routine["morning_steps"],
-        night_steps=routine["night_steps"],
+        morning_steps=morning_steps,
+        night_steps=night_steps,
         product_names=eligible_names,
+        goals=selected_goals,
+        result_summary=result_summary,
         commit=True,
     )
 

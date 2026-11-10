@@ -89,6 +89,8 @@ def upsert_latest_routine(
     morning_steps: Sequence[Any] | None,
     night_steps: Sequence[Any] | None,
     product_names: Sequence[Any] | None = None,
+    goals: Sequence[Any] | None = None,
+    result_summary: str | None = None,
     commit: bool = True,
 ) -> UserLatestRoutine:
     """Create or overwrite the single latest-routine row for ``user_id``."""
@@ -100,6 +102,8 @@ def upsert_latest_routine(
     morning = sanitize_steps(morning_steps)
     night = sanitize_steps(night_steps)
     products = sanitize_product_names(product_names)
+    goal_codes = sanitize_product_names(goals)[:3]
+    summary = sanitize_text(result_summary, max_len=200) if result_summary else ""
 
     row = session.exec(
         select(UserLatestRoutine).where(UserLatestRoutine.user_id == user_id)
@@ -112,6 +116,10 @@ def upsert_latest_routine(
     row.morning_steps = morning
     row.night_steps = night
     row.product_names = products
+    if hasattr(row, "goals"):
+        row.goals = goal_codes
+    if hasattr(row, "result_summary"):
+        row.result_summary = summary
     row.updated_at = datetime.utcnow()
     session.add(row)
     if commit:
@@ -128,20 +136,29 @@ def compact_routine_for_chat(row: UserLatestRoutine | None) -> dict[str, Any]:
             "morning": [],
             "night": [],
             "products": [],
+            "goals": [],
+            "result_summary": "",
         }
     morning = [sanitize_text(s, max_len=_MAX_STEP_LEN) for s in (row.morning_steps or [])]
     night = [sanitize_text(s, max_len=_MAX_STEP_LEN) for s in (row.night_steps or [])]
     products = [
         sanitize_text(p, max_len=_MAX_PRODUCT_LEN) for p in (row.product_names or [])
     ]
+    goals = [
+        sanitize_text(g, max_len=40) for g in (getattr(row, "goals", None) or [])
+    ]
+    summary = sanitize_text(getattr(row, "result_summary", "") or "", max_len=200)
     morning = [s for s in morning if s][:_CHAT_MORNING]
     night = [s for s in night if s][:_CHAT_NIGHT]
     products = [p for p in products if p][:_CHAT_PRODUCTS]
+    goals = [g for g in goals if g][:3]
     return {
         "kind": row.kind,
         "morning": morning,
         "night": night,
         "products": products,
+        "goals": goals,
+        "result_summary": summary,
     }
 
 

@@ -168,9 +168,16 @@ def _sanitize_routine_result(val: Any) -> dict[str, Any]:
         return {}
     missing = sanitize_product_names(val.get("missing") or [])
     eligible = sanitize_product_names(val.get("eligible_names") or [])
+    goals = sanitize_product_names(val.get("goals") or [])
+    summary = sanitize_untrusted_text(
+        val.get("result_summary") or val.get("summary") or "",
+        max_len=_MAX_SUMMARY,
+    )
     return {
         "missing": missing[:8],
         "eligible_names": eligible[:8],
+        "goals": goals[:3],
+        "result_summary": summary,
     }
 
 
@@ -330,6 +337,12 @@ def build_general_snapshot(
     if products:
         joined = " | ".join(f"[{p}]" for p in products)
         lines.append(f"saved_routine_products: {joined}")
+    goals = compact.get("goals") or []
+    if goals:
+        lines.append("saved_routine_goals: " + " | ".join(f"[{g}]" for g in goals))
+    summary = compact.get("result_summary") or ""
+    if summary:
+        lines.append(f"saved_routine_summary: {summary}")
 
     recent = session.exec(
         select(ScanHistory)
@@ -515,17 +528,42 @@ def build_owned_routine_section(
     *,
     client_context: dict[str, Any],
     language: str = "en",
+    session: Session | None = None,
+    user: User | None = None,
 ) -> str:
     rr = client_context.get("routine_result") or {}
-    if not rr:
-        return ""
     missing = rr.get("missing") or []
     eligible = rr.get("eligible_names") or []
+    goals = rr.get("goals") or []
+    summary = rr.get("result_summary") or rr.get("summary") or ""
+
+    # Prefer persisted latest owned routine when client blob is thin (PROMPT 42A).
+    if session is not None and user is not None and user.user_id:
+        latest = session.exec(
+            select(UserLatestRoutine).where(UserLatestRoutine.user_id == user.user_id)
+        ).first()
+        compact = compact_routine_for_chat(latest)
+        if not eligible:
+            eligible = compact.get("products") or []
+        if not goals:
+            goals = compact.get("goals") or []
+        if not summary:
+            summary = compact.get("result_summary") or ""
+
+    if not any([eligible, missing, goals, summary]):
+        return ""
     lines = ["owned_routine_client_summary:"]
     if eligible:
         lines.append(
+            "selected_products: " + " | ".join(f"[{n}]" for n in eligible)
+        )
+        lines.append(
             "eligible_names: " + " | ".join(f"[{n}]" for n in eligible)
         )
+    if goals:
+        lines.append("goals: " + " | ".join(f"[{g}]" for g in goals[:3]))
+    if summary:
+        lines.append(f"result_summary: {sanitize_untrusted_text(summary, max_len=_MAX_SUMMARY)}")
     if missing:
         lines.append("missing: " + " | ".join(f"[{n}]" for n in missing))
     return _wrap_data_block("OWNED_ROUTINE", "\n".join(lines), language=language)
@@ -646,7 +684,10 @@ def build_chat_context_block(
         )
     elif payload.type == "owned_routine":
         focused = build_owned_routine_section(
-            client_context=client, language=lang
+            client_context=client,
+            language=lang,
+            session=session,
+            user=user,
         )
     elif payload.type == "safety_hub":
         focused = build_safety_hub_section(
