@@ -316,3 +316,77 @@ def test_patch_scan_category_ownership_checked(client, session):
     session.refresh(scan)
     assert scan.product_category == "toners_mists"
     assert ok.json().get("category") == "toners_mists"
+
+
+# ---------------------------------------------------------------------------
+# 3) GOALS
+# ---------------------------------------------------------------------------
+
+
+def test_goals_general_without_face_scan(client, session):
+    email = "p42a.goals.gen@example.com"
+    token = _paid(client, session, email)
+    r = client.get("/api/v1/routine/goals", headers=auth_header(token))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["source"] == "general"
+    codes = [g["code"] for g in body["goals"]]
+    assert codes == [
+        "pigmentation",
+        "acne",
+        "radiance",
+        "hydration",
+        "oil_control",
+    ]
+    assert body["max_select"] == 3
+
+
+def test_goals_from_fresh_face_scan(client, session):
+    email = "p42a.goals.face@example.com"
+    token = _paid(client, session, email)
+    uid = _user_id(session, email)
+    session.add(
+        FaceScan(
+            user_id=uid,
+            acne_score=3,
+            pigmentation_score=8,
+            radiance_score=4,
+            overall_score=5,
+            summary="Visible dullness and oiliness around pores",
+            advice="",
+            concerns=["acne", "dullness"],
+            scan_date=datetime.utcnow(),
+        )
+    )
+    session.commit()
+    r = client.get("/api/v1/routine/goals", headers=auth_header(token))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["source"] == "face_scan"
+    codes = [g["code"] for g in body["goals"]]
+    assert "acne" in codes
+    assert "radiance" in codes
+    assert body["max_select"] == 3
+
+
+def test_goals_stale_face_scan_falls_back_to_general(client, session):
+    email = "p42a.goals.stale@example.com"
+    token = _paid(client, session, email)
+    uid = _user_id(session, email)
+    session.add(
+        FaceScan(
+            user_id=uid,
+            acne_score=2,
+            pigmentation_score=2,
+            radiance_score=2,
+            overall_score=2,
+            summary="acne",
+            advice="",
+            concerns=["acne"],
+            scan_date=datetime.utcnow() - timedelta(days=45),
+        )
+    )
+    session.commit()
+    r = client.get("/api/v1/routine/goals", headers=auth_header(token))
+    assert r.status_code == 200, r.text
+    assert r.json()["source"] == "general"

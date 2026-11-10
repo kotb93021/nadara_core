@@ -44,6 +44,7 @@ from lib.services.owned_products_eligibility import (
     partition_owned_products,
 )
 from lib.services.routine_candidates import build_routine_candidates
+from lib.services.routine_goals import build_routine_goals
 from lib.services.routine_taxonomy import (
     coerce_product_category,
     to_legacy_category,
@@ -2056,6 +2057,25 @@ def get_routine_candidates_alias(
     return _routine_candidates_response(
         user_id=user_id, session=session, language=language
     )
+
+
+@app.get("/api/v1/routine/goals")
+def get_routine_goals(
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    """PROMPT 42A — goal codes from a fresh face scan, else general goals."""
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+    enforce_feature_access(
+        session,
+        user,
+        "routine_from_products",
+        consume=False,
+        ignore_quota=True,
+    )
+    return build_routine_goals(session, user_id=user_id)
 
 
 class TodayInsightResponse(BaseModel):
