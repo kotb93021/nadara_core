@@ -80,6 +80,12 @@ from models import (
     User,
     UserLatestRoutine,
 )
+from lib.services.care_course_service import (
+    course_to_dict,
+    get_active_course,
+    set_course_status,
+    start_care_course,
+)
 from lib.services.chat_context import (
     build_contextual_greeting,
     normalize_context_language,
@@ -2991,6 +2997,104 @@ async def treatment_course_recommend(
         products=products,
         duration_days=15,
     )
+
+
+# ---------------------------------------------------------------------------
+# Care course (كورس عناية) — PROMPT 43A — not the VIP product course
+# ---------------------------------------------------------------------------
+
+
+class CareCourseStartRequest(BaseModel):
+    course_type: str
+    language: str | None = None
+
+
+class CareCourseOut(BaseModel):
+    id: int
+    type: str
+    status: str
+    start_at: str | None = None
+    duration_weeks: int
+    focus: list = []
+    linked_face_scan_id: int | None = None
+    title: str | None = None
+    weekly_outline: list = []
+    cautions: list = []
+    rescan_checkpoint_week: int | None = None
+    repeating: bool = False
+    disclaimer: str | None = None
+    plan: dict = {}
+
+
+@app.post("/api/v1/care-course/start", response_model=CareCourseOut)
+def care_course_start(
+    payload: CareCourseStartRequest,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="User not found.")
+    language = resolve_request_language(payload.language, user)
+    try:
+        row = start_care_course(
+            session,
+            user_id=user_id,
+            course_type=payload.course_type,
+            language=language,
+            cycle_phase=_user_cycle_phase(session, user_id),
+        )
+    except RuntimeError as exc:
+        code = str(exc)
+        if code == "care_course_already_active":
+            raise api_error(status.HTTP_409_CONFLICT, code) from exc
+        if code == "care_course_face_scan_required":
+            raise api_error(status.HTTP_404_NOT_FOUND, code) from exc
+        if code == "care_course_type_invalid":
+            raise api_error(status.HTTP_400_BAD_REQUEST, code) from exc
+        raise
+    return CareCourseOut(**course_to_dict(row))
+
+
+@app.get("/api/v1/care-course/current", response_model=CareCourseOut | None)
+def care_course_current(
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    row = get_active_course(session, user_id)
+    if row is None:
+        return None
+    return CareCourseOut(**course_to_dict(row))
+
+
+@app.post("/api/v1/care-course/{course_id}/stop", response_model=CareCourseOut)
+def care_course_stop(
+    course_id: int,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    try:
+        row = set_course_status(
+            session, user_id=user_id, course_id=course_id, status="stopped"
+        )
+    except RuntimeError as exc:
+        raise api_error(status.HTTP_404_NOT_FOUND, "care_course_not_found") from exc
+    return CareCourseOut(**course_to_dict(row))
+
+
+@app.post("/api/v1/care-course/{course_id}/complete", response_model=CareCourseOut)
+def care_course_complete(
+    course_id: int,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    try:
+        row = set_course_status(
+            session, user_id=user_id, course_id=course_id, status="completed"
+        )
+    except RuntimeError as exc:
+        raise api_error(status.HTTP_404_NOT_FOUND, "care_course_not_found") from exc
+    return CareCourseOut(**course_to_dict(row))
 
 
 # ---------------------------------------------------------------------------

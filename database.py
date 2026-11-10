@@ -21,6 +21,7 @@ from models import (
     ScanHistory,
     SkinProfile,
     User,
+    UserCourse,
     UserLatestRoutine,
     UserProgress,
 )

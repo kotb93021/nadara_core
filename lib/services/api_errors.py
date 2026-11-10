@@ -104,6 +104,22 @@ ERROR_CATALOG: dict[str, dict[str, str]] = {
         "ar": "تعذر اقتراح منتجات للكورس العلاجي.",
         "en": "Could not suggest products for the treatment course.",
     },
+    "care_course_already_active": {
+        "ar": "عندكِ كورس عناية نشط بالفعل.",
+        "en": "You already have an active care course.",
+    },
+    "care_course_face_scan_required": {
+        "ar": "اعملي مسح وجه أولًا قبل بدء كورس العناية.",
+        "en": "Do a face scan first before starting a care course.",
+    },
+    "care_course_type_invalid": {
+        "ar": "نوع الكورس غير مناسب لنتيجة المسح.",
+        "en": "That course type does not match this scan score.",
+    },
+    "care_course_not_found": {
+        "ar": "كورس العناية غير موجود.",
+        "en": "Care course not found.",
+    },
     "conflicts_need_product": {
         "ar": "أضيفي منتجاً واحداً على الأقل لفحص التعارض.",
         "en": "Add at least one product to check for conflicts.",

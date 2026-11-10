@@ -28,6 +28,7 @@ from models import (
     ScanHistory,
     SkinProfile,
     User,
+    UserCourse,
     UserLatestRoutine,
     UserProgress,
 )
@@ -37,6 +38,7 @@ from models import (
 PURGE_COVERAGE = (
     "chat_messages",
     "user_latest_routine",
+    "user_course",
     "skinprofile",
     "menstrualcycle",
     "scanhistory",
@@ -72,6 +74,7 @@ def purge_user_data(session: Session, user_id: int, *, commit: bool = True) -> d
     counts: dict[str, int] = {
         "chat_messages": _wipe(session, ChatMessage, user_id),
         "user_latest_routine": _wipe(session, UserLatestRoutine, user_id),
+        "user_course": _wipe(session, UserCourse, user_id),
         "scanhistory": _wipe(session, ScanHistory, user_id),
         "facescan": _wipe(session, FaceScan, user_id),
         "menstrualcycle": _wipe(session, MenstrualCycle, user_id),

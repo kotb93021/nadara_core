@@ -362,7 +362,38 @@ class UserLatestRoutine(SQLModel, table=True):
 
 
 # ==========================================
-# 14. رسائل شات Ciloria (CHAT_MESSAGES)
+# 14. كورس عناية من مسح الوجه (USER_COURSE) — PROMPT 43A
+# ==========================================
+class UserCourse(SQLModel, table=True):
+    """One care / improvement / maintenance course linked to a face scan.
+
+    Not the VIP product "treatment course". Additive table; account purge deletes.
+    """
+
+    __tablename__ = "user_course"
+    __table_args__ = (
+        Index("ix_user_course_user_id_status", "user_id", "status"),
+    )
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.user_id", index=True)
+    # care | improvement | maintenance
+    type: str = Field(default="care", index=True)
+    start_at: datetime = Field(default_factory=datetime.utcnow)
+    duration_weeks: int = Field(default=4)
+    focus: list = Field(default_factory=list, sa_column=Column(JSON))
+    # active | stopped | completed
+    status: str = Field(default="active", index=True)
+    linked_face_scan_id: Optional[int] = Field(
+        default=None, foreign_key="facescan.face_scan_id", index=True
+    )
+    # Full builder plan (outline, cautions, title…) for GET + chat grounding.
+    plan_json: dict = Field(default_factory=dict, sa_column=Column(JSON))
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+# ==========================================
+# 15. رسائل شات Ciloria (CHAT_MESSAGES)
 # ==========================================
 class ChatMessage(SQLModel, table=True):
     """Persisted chat turns for Ciloria AI chat v2.
