@@ -80,7 +80,7 @@ def test_app_open_idempotent_and_balance_equals_ledger(client, session):
     r1 = client.post("/api/v1/points/events", headers=auth_header(token), json=body)
     assert r1.status_code == 200, r1.text
     assert r1.json()["awarded"] is True
-    assert r1.json()["points"] == 5
+    assert r1.json()["points"] == 3
 
     r2 = client.post("/api/v1/points/events", headers=auth_header(token), json=body)
     assert r2.status_code == 200
@@ -88,7 +88,7 @@ def test_app_open_idempotent_and_balance_equals_ledger(client, session):
     assert r2.json()["reason"] == "already_awarded"
 
     spendable, total, ok = reconcile_user(session, uid)
-    assert ok and spendable == total == 5
+    assert ok and spendable == total == 3
 
 
 def test_client_cannot_send_non_app_open(client):
@@ -177,8 +177,8 @@ def test_routine_awards_both_bonus_first_routine_once(client, session):
     assert m.status_code == 200, m.text
     pts_m = m.json().get("points") or {}
     assert pts_m.get("awarded") is True
-    # morning 10 + first_routine 20 (+ maybe profile 20 already)
-    assert pts_m.get("points", 0) >= 10
+    # morning 5 + first_routine 10 (+ maybe profile 10 already)
+    assert pts_m.get("points", 0) >= 5
 
     e = client.post(
         "/routine/daily-completion",
@@ -193,8 +193,8 @@ def test_routine_awards_both_bonus_first_routine_once(client, session):
     assert e.status_code == 200
     pts_e = e.json().get("points") or {}
     assert pts_e.get("awarded") is True
-    # evening 10 + both 5
-    assert pts_e.get("points", 0) >= 15
+    # evening 5 + both 3
+    assert pts_e.get("points", 0) >= 8
 
     # Re-check morning → no re-award
     m2 = client.post(
@@ -388,8 +388,8 @@ def test_streak_milestone_once_per_run(session):
 def test_daily_and_monthly_cap(session, monkeypatch):
     uid = 454545
     today = date.today()
-    monkeypatch.setattr("lib.services.points_service.DAILY_CAP", 10)
-    # Award 5 then 5 then blocked
+    # Cap 5: app_open (+3) leaves 2; morning (+5) must be blocked.
+    monkeypatch.setattr("lib.services.points_service.DAILY_CAP", 5)
     r1 = award_event(
         session,
         user_id=uid,
@@ -398,8 +398,7 @@ def test_daily_and_monthly_cap(session, monkeypatch):
         idempotency_key="cap-a",
         skip_day_validation=True,
     )
-    assert r1.awarded and r1.points == 5
-    # Use routine_morning (+10) — would exceed cap 10
+    assert r1.awarded and r1.points == 3
     r2 = award_event(
         session,
         user_id=uid,
@@ -418,8 +417,8 @@ def test_daily_and_monthly_cap(session, monkeypatch):
     )
 
     monkeypatch.setattr("lib.services.points_service.DAILY_CAP", DAILY_CAP)
-    monkeypatch.setattr("lib.services.points_service.MONTHLY_CAP", 8)
-    # Monthly: already have 5 from app_open; another daily should hit monthly
+    # Monthly cap 7 with 3 already: evening (+5) would reach 8 → blocked.
+    monkeypatch.setattr("lib.services.points_service.MONTHLY_CAP", 7)
     r3 = award_event(
         session,
         user_id=uid,
@@ -428,7 +427,6 @@ def test_daily_and_monthly_cap(session, monkeypatch):
         idempotency_key="cap-c",
         skip_day_validation=True,
     )
-    # evening is 10, monthly cap 8 with 5 already → blocked
     assert r3.awarded is False
     assert r3.reason == "cap_reached"
     monkeypatch.setattr("lib.services.points_service.MONTHLY_CAP", MONTHLY_CAP)
@@ -449,7 +447,7 @@ def test_race_identical_awards_one_row(session, monkeypatch):
         PointsLedger(
             user_id=uid,
             event_type="app_open",
-            points=5,
+            points=3,
             day_key=today,
             idempotency_key=key,
             created_at=datetime.utcnow(),
@@ -458,8 +456,8 @@ def test_race_identical_awards_one_row(session, monkeypatch):
     )
     bal = session.get(PointsBalance, uid)
     assert bal is not None
-    bal.spendable_balance = 5
-    bal.lifetime_points = 5
+    bal.spendable_balance = 3
+    bal.lifetime_points = 3
     session.add(bal)
     session.commit()
 
@@ -486,7 +484,7 @@ def test_race_identical_awards_one_row(session, monkeypatch):
     ).all()
     assert len(rows) == 1
     spendable, total, ok = reconcile_user(session, uid)
-    assert ok and spendable == total == 5
+    assert ok and spendable == total == 3
 
 
 def test_scan_daily_once_and_no_points_on_failure(client, session, monkeypatch):
@@ -590,7 +588,7 @@ def test_balance_and_ledger_endpoints(client, session):
     bal = client.get("/api/v1/points/balance", headers=auth_header(token))
     assert bal.status_code == 200
     body = bal.json()
-    assert body["spendable_balance"] == 5
+    assert body["spendable_balance"] == 3
     assert "missions" in body["today"]
     assert "streak" in body
 
@@ -1178,8 +1176,7 @@ def test_idempotency_replay_blocked_even_under_a_different_event_type(session):
         idempotency_key=key,
         skip_day_validation=True,
     )
-    assert first.awarded is True and first.points == 5
-
+    assert first.awarded is True and first.points == 3
     replay = award_event(
         session,
         user_id=uid,
@@ -1192,7 +1189,7 @@ def test_idempotency_replay_blocked_even_under_a_different_event_type(session):
     assert replay.reason == "already_awarded"
 
     spendable, total, ok = reconcile_user(session, uid)
-    assert ok and spendable == total == 5  # only the first award ever landed
+    assert ok and spendable == total == 3  # only the first award ever landed
 
 
 def test_offline_sync_yesterday_accepted_two_days_ago_rejected(client, session):

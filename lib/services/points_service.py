@@ -30,9 +30,25 @@ logger = logging.getLogger(__name__)
 # --- Config (also mirrored in points_rule.meta / seed) ---
 DAILY_CAP = 60
 MONTHLY_CAP = 1500
-LEVEL_THRESHOLDS = [0, 150, 400, 800, 1500, 3000]
+LEVEL_THRESHOLDS = [0, 150, 400, 800, 1500, 3000]  # unchanged (PROMPT 41C)
 STREAK_MILESTONES = (3, 7, 14, 30)
-STREAK_MILESTONE_POINTS = {3: 10, 7: 25, 14: 50, 30: 100}
+
+
+def half_points(value: int) -> int:
+    """PROMPT 41C — ceil(n/2); never round a positive award to 0."""
+    n = int(value)
+    if n <= 0:
+        return 0
+    return (n + 1) // 2
+
+
+# Halved from prior baseline (10→5, 20→10, 5→3, 3→2, …).
+STREAK_MILESTONE_POINTS = {
+    3: half_points(10),
+    7: half_points(25),
+    14: half_points(50),
+    30: half_points(100),
+}
 WEEK_START_WEEKDAY = 5  # Saturday (Python Mon=0 … Sun=6)
 DEFAULT_UTC_OFFSET_MINUTES = 120  # Egypt EET
 CLIENT_REPORTABLE_EVENTS = frozenset({"app_open"})
@@ -115,64 +131,95 @@ def run_in_award_session(fn, /, **kwargs):
             raise
 
 SEED_RULES: list[dict[str, Any]] = [
-    {"event_type": "app_open", "points": 5, "cadence": "daily", "active": True},
-    {"event_type": "routine_morning", "points": 10, "cadence": "daily", "active": True},
-    {"event_type": "routine_evening", "points": 10, "cadence": "daily", "active": True},
+    # PROMPT 41C — all awards halved (ceil); levels/reward prices unchanged.
+    {"event_type": "app_open", "points": half_points(5), "cadence": "daily", "active": True},
     {
-        "event_type": "routine_both_bonus",
-        "points": 5,
+        "event_type": "routine_morning",
+        "points": half_points(10),
         "cadence": "daily",
         "active": True,
     },
-    {"event_type": "scan_daily", "points": 3, "cadence": "daily", "active": True},
-    {"event_type": "first_scan", "points": 20, "cadence": "once", "active": True},
     {
-        "event_type": "profile_complete",
-        "points": 20,
+        "event_type": "routine_evening",
+        "points": half_points(10),
+        "cadence": "daily",
+        "active": True,
+    },
+    {
+        "event_type": "routine_both_bonus",
+        "points": half_points(5),
+        "cadence": "daily",
+        "active": True,
+    },
+    {
+        "event_type": "scan_daily",
+        "points": half_points(3),
+        "cadence": "daily",
+        "active": True,
+    },
+    {
+        "event_type": "first_scan",
+        "points": half_points(20),
         "cadence": "once",
         "active": True,
     },
-    {"event_type": "email_verified", "points": 20, "cadence": "once", "active": True},
-    {"event_type": "first_routine", "points": 20, "cadence": "once", "active": True},
+    {
+        "event_type": "profile_complete",
+        "points": half_points(20),
+        "cadence": "once",
+        "active": True,
+    },
+    {
+        "event_type": "email_verified",
+        "points": half_points(20),
+        "cadence": "once",
+        "active": True,
+    },
+    {
+        "event_type": "first_routine",
+        "points": half_points(20),
+        "cadence": "once",
+        "active": True,
+    },
     {
         "event_type": "streak_3",
-        "points": 10,
+        "points": half_points(10),
         "cadence": "streak_milestone",
         "active": True,
     },
     {
         "event_type": "streak_7",
-        "points": 25,
+        "points": half_points(25),
         "cadence": "streak_milestone",
         "active": True,
     },
     {
         "event_type": "streak_14",
-        "points": 50,
+        "points": half_points(50),
         "cadence": "streak_milestone",
         "active": True,
     },
     {
         "event_type": "streak_30",
-        "points": 100,
+        "points": half_points(100),
         "cadence": "streak_milestone",
         "active": True,
     },
     {
         "event_type": "weekly_routine_goal",
-        "points": 30,
+        "points": half_points(30),
         "cadence": "weekly",
         "active": True,
     },
     {
         "event_type": "comfort_checkin",
-        "points": 3,
+        "points": half_points(3),
         "cadence": "daily",
         "active": False,
     },
     {
         "event_type": "notifications_on",
-        "points": 20,
+        "points": half_points(20),
         "cadence": "once",
         "active": False,
     },
@@ -393,13 +440,34 @@ def get_or_create_balance(session: Session, user_id: int) -> PointsBalance:
 
 
 def seed_points_rules(session: Session) -> int:
-    """Idempotent seed of points_rule rows. Returns rows inserted."""
-    inserted = 0
+    """Idempotent seed/update of points_rule rows. Returns rows inserted or updated.
+
+    PROMPT 41C: existing rows get their ``points``/``active``/``cadence`` refreshed
+    from SEED_RULES so award amounts stay server-authoritative. Ledger history is
+    never rewritten.
+    """
+    touched = 0
     for spec in SEED_RULES:
         existing = session.exec(
             select(PointsRule).where(PointsRule.event_type == spec["event_type"])
         ).first()
         if existing is not None:
+            changed = False
+            new_points = int(spec["points"])
+            new_cadence = spec["cadence"]
+            new_active = bool(spec["active"])
+            if int(existing.points or 0) != new_points:
+                existing.points = new_points
+                changed = True
+            if (existing.cadence or "") != new_cadence:
+                existing.cadence = new_cadence
+                changed = True
+            if bool(existing.active) != new_active:
+                existing.active = new_active
+                changed = True
+            if changed:
+                session.add(existing)
+                touched += 1
             continue
         session.add(
             PointsRule(
@@ -413,10 +481,10 @@ def seed_points_rules(session: Session) -> int:
                 meta={},
             )
         )
-        inserted += 1
-    if inserted:
+        touched += 1
+    if touched:
         session.commit()
-    return inserted
+    return touched
 
 
 def backfill_reward_english(session: Session) -> int:
