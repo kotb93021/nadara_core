@@ -390,3 +390,76 @@ def test_goals_stale_face_scan_falls_back_to_general(client, session):
     r = client.get("/api/v1/routine/goals", headers=auth_header(token))
     assert r.status_code == 200, r.text
     assert r.json()["source"] == "general"
+
+
+# ---------------------------------------------------------------------------
+# 4) GENERATE by ids + personalization sources + old-client names
+# ---------------------------------------------------------------------------
+
+
+def test_generate_by_product_ids(client, session):
+    email = "p42a.gen.ids@example.com"
+    token = _paid(client, session, email)
+    uid = _user_id(session, email)
+    a = _seed_scan(
+        session, uid, label="Foam Cleanser", category="cleansers_removers"
+    )
+    b = _seed_scan(
+        session, uid, label="Day Cream", category="moisturizers_barrier"
+    )
+    c = _seed_scan(
+        session, uid, label="Daily SPF", category="sun_care"
+    )
+    session.add(
+        FaceScan(
+            user_id=uid,
+            acne_score=4,
+            pigmentation_score=7,
+            radiance_score=6,
+            overall_score=6,
+            summary="Mild congestion on cheeks",
+            advice="",
+            concerns=["acne"],
+            scan_date=datetime.utcnow(),
+        )
+    )
+    session.commit()
+    r = client.post(
+        "/routine/from-products",
+        headers=auth_header(token),
+        json={
+            "product_ids": [a.scan_id, b.scan_id, c.scan_id],
+            "goals": ["acne", "hydration", "radiance", "oil_control"],
+            "language": "en",
+        },
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert {g["key"] for g in body["categories"]} <= set(OFFICIAL_8) | {"unknown"}
+    assert "cleansers_removers" in {g["key"] for g in body["categories"]}
+    notes = body.get("goal_notes") or []
+    assert len(notes) == 3  # max 3
+    assert {n["goal"] for n in notes} <= {"acne", "hydration", "radiance", "oil_control"}
+    sources = body.get("personalized_from") or []
+    assert "scan_history" in sources
+    assert "skin_type" in sources
+    assert "face_scan" in sources
+    # Old-client legacy categories still present.
+    assert body.get("legacy_categories")
+    assert any(g["key"] == "cleanser" for g in body["legacy_categories"])
+
+
+def test_generate_legacy_product_names_still_works(client, session):
+    email = "p42a.gen.legacy@example.com"
+    token = _paid(client, session, email)
+    uid = _user_id(session, email)
+    _seed_scan(session, uid, label="Soft Moist", category="moisturizers_barrier")
+    r = client.post(
+        "/routine/from-products",
+        headers=auth_header(token),
+        json={"product_names": ["Soft Moist"], "language": "en"},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "personalized_from" in body
+    assert "scan_history" in body["personalized_from"]

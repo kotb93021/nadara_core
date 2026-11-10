@@ -44,7 +44,17 @@ from lib.services.owned_products_eligibility import (
     partition_owned_products,
 )
 from lib.services.routine_candidates import build_routine_candidates
-from lib.services.routine_goals import build_routine_goals
+from lib.services.routine_from_products_v2 import (
+    goal_notes_for,
+    partition_owned_products_by_ids,
+    personalized_from_sources,
+)
+from lib.services.routine_goals import (
+    build_routine_goals,
+    face_scan_is_fresh,
+    latest_face_scan,
+    normalize_selected_goals,
+)
 from lib.services.routine_taxonomy import (
     coerce_product_category,
     to_legacy_category,
@@ -2256,10 +2266,25 @@ class RoutineFromProductsRequest(BaseModel):
     products: list[str] = []
     # Legacy alias used by some older clients / scripts (PROMPT 39).
     product_names: list[str] = []
+    # PROMPT 42A — preferred: selected scan-history ids (not free text).
+    product_ids: list[int] = []
+    scan_ids: list[int] = []  # alias
+    goals: list[str] = []
     language: str | None = None
     for_language_change: bool = False
     # Optional declared allergies / personal suspects (additive; old APKs omit).
     allergies: list[str] = []
+
+    def resolved_product_ids(self) -> list[int]:
+        ids: list[int] = []
+        for raw in list(self.product_ids or []) + list(self.scan_ids or []):
+            try:
+                value = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if value > 0 and value not in ids:
+                ids.append(value)
+        return ids
 
     def resolved_products(self) -> list[str]:
         primary = [p.strip() for p in (self.products or []) if p and str(p).strip()]
@@ -2293,12 +2318,14 @@ def generate_routine_from_products(
     )
 
     skin_profile = _require_skin_profile(session, user_id)
+    selected_ids = payload.resolved_product_ids()
     cleaned = payload.resolved_products()
-    if not cleaned:
+    if not selected_ids and not cleaned:
         raise api_error(status.HTTP_400_BAD_REQUEST, "routine_needs_product")
 
     cycle_phase = _user_cycle_phase(session, user_id)
     response_language = resolve_request_language(payload.language, user)
+    selected_goals = normalize_selected_goals(list(payload.goals or []))
 
     history = session.exec(
         select(ScanHistory)
@@ -2306,6 +2333,9 @@ def generate_routine_from_products(
         .order_by(ScanHistory.scan_date.desc())
     ).all()
     history_list = list(history)
+    scans_by_id = {
+        int(s.scan_id): s for s in history_list if getattr(s, "scan_id", None)
+    }
 
     def _match(name: str) -> ScanHistory | None:
         return _match_scan_by_product_name(history_list, name)
@@ -2330,13 +2360,28 @@ def generate_routine_from_products(
             return None
         return (product.category or "").strip() or None
 
-    partitioned = partition_owned_products(
-        cleaned,
-        match_scan=_match,
-        allergies=list(payload.allergies or []),
-        stored_category_for=_stored_category,
-    )
+    if selected_ids:
+        # Ownership: only the caller's own scan ids are considered.
+        partitioned = partition_owned_products_by_ids(
+            selected_ids,
+            scans_by_id=scans_by_id,
+            allergies=list(payload.allergies or []),
+            language=response_language,
+        )
+    else:
+        partitioned = partition_owned_products(
+            cleaned,
+            match_scan=_match,
+            allergies=list(payload.allergies or []),
+            stored_category_for=_stored_category,
+        )
     eligible_names: list[str] = list(partitioned["eligible_names"])
+
+    face_row = latest_face_scan(session, user_id)
+    used_face = face_scan_is_fresh(face_row)
+    face_summary = ""
+    if used_face and face_row is not None:
+        face_summary = (getattr(face_row, "summary", "") or "").strip()
 
     if eligible_names:
         try:
@@ -2359,7 +2404,7 @@ def generate_routine_from_products(
                 "expert_advice": (
                     "None of the products you listed currently qualify for a "
                     "routine based on their scan results. Scan products that "
-                    "suit you, then try again."
+                    "passed your check, then try again."
                 ),
                 "missing_essential_steps": [
                     "cleanser",
@@ -2373,7 +2418,7 @@ def generate_routine_from_products(
                 "night_steps": [],
                 "expert_advice": (
                     "مفيش منتجات مناسبة حاليًا للروتين بناءً على نتائج الفحص. "
-                    "افحصي منتجات تناسبكِ وجرّبي تاني."
+                    "افحصي منتجات عدّت فحصكِ وجرّبي تاني."
                 ),
                 "missing_essential_steps": [
                     "غسول",
@@ -2381,6 +2426,27 @@ def generate_routine_from_products(
                     "واقي شمس",
                 ],
             }
+
+    # Soft personalization note (additive; does not invent products).
+    if face_summary and isinstance(routine, dict):
+        advice = str(routine.get("expert_advice") or "")
+        if face_summary[:120] not in advice:
+            marker = (
+                f" Face-scan note considered: {face_summary[:160]}"
+                if response_language == "en"
+                else f" ملاحظة من مسح الوجه: {face_summary[:160]}"
+            )
+            routine["expert_advice"] = (advice + marker).strip()
+    if selected_goals and isinstance(routine, dict):
+        goals_line = ", ".join(selected_goals)
+        advice = str(routine.get("expert_advice") or "")
+        if goals_line and goals_line not in advice:
+            marker = (
+                f" Goals in focus: {goals_line}."
+                if response_language == "en"
+                else f" الأهداف اللي في التركيز: {goals_line}."
+            )
+            routine["expert_advice"] = (advice + " " + marker).strip()
 
     products_payload: list[dict[str, Any]] = []
     routine_slots: dict[str, str] = {}
@@ -2497,6 +2563,13 @@ def generate_routine_from_products(
         unscanned_names=list(partitioned.get("unscanned_names") or []),
         missing=[RoutineMissingCategory.model_validate(m) for m in missing_raw],
         chat_prefill_key=CHAT_PREFILL_KEY,
+        goal_notes=goal_notes_for(selected_goals, language=response_language),
+        personalized_from=personalized_from_sources(
+            used_scan_history=bool(eligible_names) or bool(selected_ids) or bool(cleaned),
+            used_face_scan=bool(used_face and face_summary),
+            used_skin_type=bool((skin_profile.skin_type or "").strip()),
+            used_cycle=_routine_cycle_adjusted(cycle_phase),
+        ),
     )
 
 
