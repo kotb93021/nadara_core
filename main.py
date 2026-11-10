@@ -2500,14 +2500,18 @@ class SkinAttributesUpdate(BaseModel):
     sensitivity_level: str
 
 
-@app.post("/skin-type/analyze", response_model=SkinTypeAnalyzeResponse)
+@app.post("/skin-type/analyze", response_model=SkinTypeAnalyzeResponse, deprecated=True)
 async def analyze_skin_type_endpoint(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
     image: UploadFile = File(...),
     language: str | None = Form(default=None),
 ):
-    """Classify skin type + sensitivity from a selfie (does not overwrite profile)."""
+    """DEPRECATED (PROMPT 40): kept for old APKs only.
+
+    Classify skin type + sensitivity from a selfie (does not overwrite profile).
+    New clients use the questionnaire path instead of this camera endpoint.
+    """
     user = session.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=401, detail="User not found.")
