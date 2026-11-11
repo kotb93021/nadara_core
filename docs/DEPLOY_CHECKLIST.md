@@ -118,6 +118,7 @@ previous healthy deployment.
 | `PAYMOB_*` | Checkout (cards/wallets/HMAC/amounts) |
 | `POINTS_ENABLED` | Award kill-switch (default `true`) |
 | `CARE_COURSE_ENABLED` | Care-course kill-switch (default `true`). When `false`, `/api/v1/care-course/*` returns `feature_disabled`, chat ignores course context, and `GET /profile` sets `care_course_enabled: false` so the app hides course entry points. |
+| `GUIDANCE_EXPERT_GATED_ENABLED` | Expert-gated guidance bullets (default `false`). When `false`, drug-class / strong-active / frequency bullets (`tier=expert_gated`) are omitted from scan guidance, routine missing guidance, care-course `look_for`, and chat context. When `true`, they are returned. |
 | `REWARDS_REDEMPTION_ENABLED` | Keep `false` until partner catalog live |
 | `PROMO_BETA_CODE` | Optional promo redeem code |
 

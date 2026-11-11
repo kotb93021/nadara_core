@@ -82,26 +82,31 @@
           {
             "concept": "spf30",
             "ingredient_type": "واقي شمس يومي SPF 30 أو أعلى",
+            "tier": "standard",
             "why": "التعرّض للأشعة فوق البنفسجية (UV) هو محرّك أساسي للبقع وبهتان البشرة."
           },
           {
             "concept": "broad_spectrum",
             "ingredient_type": "واقي شمس واسع الطيف مع حماية UVA",
+            "tier": "standard",
             "why": "يغطي UVA و UVB حسب المكتوب على العبوة."
           },
           {
             "concept": "sunscreen_fluid",
             "ingredient_type": "قوام جل أو فلويد خفيف",
+            "tier": "standard",
             "why": "أسهل تلبسيه كل يوم من غير إحساس ثقل."
           },
           {
             "concept": "texture_daily",
             "ingredient_type": "قوام ترتاحي بيه كل يوم",
+            "tier": "standard",
             "why": "الاستمرار أهم من القوام التقيل."
           },
           {
             "concept": "reapply_outdoors",
             "ingredient_type": "إعادة وضع في النهار لو هتكوني برّه",
+            "tier": "standard",
             "why": "حسب تعليمات العبوة."
           }
         ],

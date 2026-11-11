@@ -157,6 +157,14 @@ def test_look_for_never_includes_other_category_only_bullets():
             if not isinstance(item, dict):
                 continue
             concept = str(item.get("concept") or "")
+            if concept in {
+                "clear_on_pack",
+                "texture_comfortable",
+                "floor_texture",
+                "floor_fragrance",
+                "floor_patch",
+            } or concept.startswith(("general_floor_", "floor_")):
+                continue
             matches = by_concept.get(concept) or []
             if not matches:
                 continue
@@ -166,20 +174,29 @@ def test_look_for_never_includes_other_category_only_bullets():
             ), (cat, concept, item.get("ingredient_type"))
 
 
-def test_concern_only_bullets_need_active_concern():
-    """Pigmentation overlay must not appear on sun_care without that concern."""
+def test_concern_only_bullets_need_active_concern(monkeypatch):
+    """Pigmentation actives stay on serums — never on sun_care (PROMPT 46F)."""
+    monkeypatch.setenv("GUIDANCE_EXPERT_GATED_ENABLED", "true")
     g = guidance_for_category("sun_care", "dry", [], language="en")
     blob = " ".join(
         str(i.get("ingredient_type") or "") for i in (g.get("look_for") or [])
     ).casefold()
     assert "vitamin c" not in blob
-    g2 = guidance_for_category(
+    g_sun = guidance_for_category(
         "sun_care", "dry", ["pigmentation"], language="en"
     )
-    blob2 = " ".join(
-        str(i.get("ingredient_type") or "") for i in (g2.get("look_for") or [])
+    blob_sun = " ".join(
+        str(i.get("ingredient_type") or "") for i in (g_sun.get("look_for") or [])
     ).casefold()
-    assert "vitamin c" in blob2 or "niacinamide" in blob2
+    assert "vitamin c" not in blob_sun
+    assert "niacinamide" not in blob_sun
+    g_serum = guidance_for_category(
+        "serums_treatments", "dry", ["pigmentation"], language="en"
+    )
+    blob_serum = " ".join(
+        str(i.get("ingredient_type") or "") for i in (g_serum.get("look_for") or [])
+    ).casefold()
+    assert "vitamin c" in blob_serum or "niacinamide" in blob_serum
 
 
 def test_payload_has_no_nested_plan_or_focus_areas_alias():

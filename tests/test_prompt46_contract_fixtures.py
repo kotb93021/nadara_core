@@ -94,6 +94,9 @@ def build_all_fixtures(
 
     out: dict[str, object] = {}
 
+    # PROMPT 46F — default fixtures with expert gate OFF.
+    monkeypatch.setenv("GUIDANCE_EXPERT_GATED_ENABLED", "false")
+
     # --- product scan normal (ar + en) ---
     for lang in ("en", "ar"):
         tok = _ready(client, session, f"p46.scan.normal.{lang}@example.com")
@@ -107,6 +110,21 @@ def build_all_fixtures(
         )
         assert r.status_code in {200, 201}, r.text
         out[f"product_scan_result_normal_{lang}.json"] = r.json()
+
+    # --- product scan normal EN with expert gate ON (extra fixture) ---
+    monkeypatch.setenv("GUIDANCE_EXPERT_GATED_ENABLED", "true")
+    tok = _ready(client, session, "p46.scan.normal.gated.en@example.com")
+    r = client.post(
+        "/scan/analyze",
+        headers=auth_header(tok),
+        data={
+            "ingredients_text": "PRODUCT: Soft Cream\nAqua, Glycerin, Ceramide NP",
+            "language": "en",
+        },
+    )
+    assert r.status_code in {200, 201}, r.text
+    out["product_scan_result_normal_gated_en.json"] = r.json()
+    monkeypatch.setenv("GUIDANCE_EXPERT_GATED_ENABLED", "false")
 
     # --- needs_better_photo ---
     class _EmptyOcr:

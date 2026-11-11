@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate docs/GUIDANCE_MATRIX.md + docs/GUIDANCE_BULLETS.md (PROMPT 46E).
+"""Regenerate docs/GUIDANCE_MATRIX.md + docs/GUIDANCE_BULLETS.md (PROMPT 46F).
 
 Usage (from nadara_core root):
   python scripts/regen_guidance_matrix.py
@@ -7,6 +7,7 @@ Usage (from nadara_core root):
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from lib.services.ingredient_guidance import (
@@ -17,14 +18,24 @@ from lib.services.routine_taxonomy import CANONICAL_CATEGORIES
 
 ROOT = Path(__file__).resolve().parents[1]
 SKINS = ("oily", "dry", "combination", "normal", "sensitive", "unknown")
+_NUM = re.compile(r"\d")
+
+
+def _review_priority(b: dict) -> str:
+    tier = str(b.get("tier") or "standard")
+    blob = f"{b.get('type_en','')} {b.get('why_en','')}"
+    if tier == "expert_gated" or _NUM.search(blob):
+        return "high"
+    return "normal"
 
 
 def render_matrix() -> str:
     lines: list[str] = [
-        "# Guidance matrix (PROMPT 46E)",
+        "# Guidance matrix (PROMPT 46F)",
         "",
         "Generated from `guidance_for_category` — review wording before shipping.",
         "Run `python scripts/regen_guidance_matrix.py` after changing guidance data.",
+        "Default gate `GUIDANCE_EXPERT_GATED_ENABLED=false` (expert_gated bullets omitted).",
         "",
     ]
     for lang in ("en", "ar"):
@@ -41,10 +52,12 @@ def render_matrix() -> str:
                 for item in g.get("look_for") or []:
                     if isinstance(item, dict):
                         concept = item.get("concept") or ""
+                        tier = item.get("tier") or ""
                         label = item.get("ingredient_type")
                         why = item.get("why")
-                        suffix = f" `{concept}`" if concept else ""
-                        lines.append(f"  - {label} — {why}{suffix}")
+                        lines.append(
+                            f"  - {label} — {why} `{concept}` [{tier}]"
+                        )
                     else:
                         lines.append(f"  - {item}")
                 lines.append("")
@@ -52,9 +65,7 @@ def render_matrix() -> str:
 
 
 def render_bullets() -> str:
-    """One compact row per distinct catalog bullet for expert review."""
     catalog = _tagged_bullet_catalog()
-    # Dedupe by (concept, type_en, frozenset categories, frozenset skins, product_use)
     seen: set[tuple] = set()
     rows: list[dict] = []
     for b in catalog:
@@ -65,36 +76,45 @@ def render_bullets() -> str:
             tuple(sorted(str(s) for s in (b.get("skin_types") or ["*"]))),
             str(b.get("product_use") or "*"),
             tuple(sorted(str(c) for c in (b.get("concerns") or []))),
+            str(b.get("tier") or "standard"),
         )
         if key in seen:
             continue
         seen.add(key)
         rows.append(b)
 
-    rows.sort(
-        key=lambda b: (
+    def _sort_key(b: dict) -> tuple:
+        tier = str(b.get("tier") or "standard")
+        # expert_gated first
+        tier_ord = 0 if tier == "expert_gated" else 1
+        return (
+            tier_ord,
+            0 if _review_priority(b) == "high" else 1,
             str(b.get("concept") or ""),
             str(b.get("type_en") or ""),
         )
-    )
+
+    rows.sort(key=_sort_key)
 
     lines: list[str] = [
-        "# Guidance bullets (PROMPT 46E)",
+        "# Guidance bullets (PROMPT 46F)",
         "",
         "One row per distinct tagged bullet. Generated — do not edit by hand.",
         "Run `python scripts/regen_guidance_matrix.py` after changing guidance data.",
         "",
-        "| concept | categories | skin types | use | concerns | EN | AR | EN why | AR why | expert review |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| concept | categories | skin types | use | concerns | tier | review_priority | EN | AR | EN why | AR why |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
+
+    def _cell(s: str) -> str:
+        return (s or "").replace("|", "/").replace("\n", " ").strip()
+
     for b in rows:
         cats = ", ".join(b.get("categories") or [])
         skins = ", ".join(b.get("skin_types") or ["*"])
         use = str(b.get("product_use") or "*")
         concerns = ", ".join(b.get("concerns") or []) or "—"
-        def _cell(s: str) -> str:
-            return (s or "").replace("|", "/").replace("\n", " ").strip()
-
+        tier = str(b.get("tier") or "standard")
         lines.append(
             "| "
             + " | ".join(
@@ -104,11 +124,12 @@ def render_bullets() -> str:
                     _cell(skins),
                     _cell(use),
                     _cell(concerns),
+                    _cell(tier),
+                    _cell(_review_priority(b)),
                     _cell(str(b.get("type_en") or "")),
                     _cell(str(b.get("type_ar") or "")),
                     _cell(str(b.get("why_en") or "")),
                     _cell(str(b.get("why_ar") or "")),
-                    "yes",
                 ]
             )
             + " |"

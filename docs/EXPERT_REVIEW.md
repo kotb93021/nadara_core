@@ -128,3 +128,12 @@ No filler pad weeks — short sequences use real consistency weeks (sunscreen ev
 
 - `docs/GUIDANCE_MATRIX.md` regenerated (header PROMPT 46E) + freshness test.
 - `docs/GUIDANCE_BULLETS.md` expert table + freshness test.
+
+## PROMPT 46F — expert gate + catalog clean-up
+
+- Every bullet has 	ier: standard | expert_gated.
+- Env GUIDANCE_EXPERT_GATED_ENABLED (default alse) omits expert_gated from scan / course / chat.
+- Retinoid only on serums_treatments, with pregnancy/nursing safety line in the bullet text.
+- BHA/BPO not offered for sensitive; pigmentation vit-C/niacinamide only on serums (not sun_care).
+- Concept slugs: ^[a-z0-9_]{1,40}$; one row per (concept, category, skin, concern).
+- Docs: GUIDANCE_BULLETS.md uses 	ier + eview_priority (expert_gated first).
