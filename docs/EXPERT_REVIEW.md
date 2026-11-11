@@ -32,7 +32,7 @@ Each bullet is category-tagged only (skin `*`). Plain language; no brand names; 
 | Category | EN type | EN why | AR type | AR why |
 |----------|---------|--------|---------|--------|
 | cleansers_removers | creamy or gentle gel cleanser | Cleanses while keeping skin comfortable. | غسول كريمي أو جل لطيف | ينضّف وبيرطب إحساس البشرة في نفس الوقت. |
-| cleansers_removers | without harsh sulfates if skin feels dry | Strong surfactants can leave skin feeling stripped. | من غير كبريتات قاسية لو بشرتك ناشفة | السرفكتانت القوي ممكن ينشّف زيادة. |
+| cleansers_removers | without harsh sulfates if skin feels dry | Strong cleansers can leave skin feeling stripped. | من غير كبريتات قاسية لو بشرتك ناشفة | المنظفات القوية ممكن تنشّف زيادة. |
 | toners_mists | toner with humectants like glycerin | Hydrates without a sticky finish. | تونر فيه مرطبات زي الجليسرين | بيرطّب من غير ما يلمّع زيادة. |
 | toners_mists | calming mist as needed | Not a substitute for moisturizer. | رذاذ مهدّئ للاستخدام حسب الحاجة | مش بديل عن المرطب. |
 | serums_treatments | one new serum at a time | So you can tell what suits you. | سيروم واحد جديد في المرة | عشان تعرفي إيه اللي ناسبك. |
@@ -43,8 +43,8 @@ Each bullet is category-tagged only (skin `*`). Plain language; no brand names; 
 | moisturizers_barrier | moisturizer layered after serum | Helps lock in hydration. | طبقة مرطب بعد السيروم | بيحبس الترطيب أحسن. |
 | sun_care | broad-spectrum sunscreen | Covers UVA and UVB as labeled on pack. | واقي شمس واسع الطيف | يغطي UVA و UVB حسب المكتوب على العبوة. |
 | sun_care | a texture you will actually wear daily | Consistency matters more than a heavy feel. | قوام ترتاحي بيه كل يوم | الاستمرار أهم من القوام التقيل. |
-| sun_care | reapply outdoors during the day | Follow the on-pack directions. | إعادة وضع في النهار لو خارجية | حسب تعليمات العبوة. |
-| eye_care | light texture around the eyes | This area is thinner than the rest of the face. | قوام خفيف حول العين | المنطقة دي أرفع من باقي الوجه. |
+| sun_care | reapply outdoors during the day | Follow the on-pack directions. | إعادة وضع في النهار لو هتكوني برّه | حسب تعليمات العبوة. |
+| eye_care | light texture around the eyes | This area is thinner than the rest of the face. | قوام خفيف حول العين | المنطقة دي أرق من باقي الوجه. |
 | eye_care | without strong fragrance | Fragrance can bother the eye area. | من غير عطور قوية | العطور ممكن تهيّج حوالين العين. |
 | masks_extras | hydrating mask once or twice a week | Not every night. | ماسك مرطّب مرة أو مرتين في الأسبوع | مش كل ليلة. |
 | masks_extras | rinse well after the mask | So leftover product does not linger. | اشطفي كويس بعد الماسك | عشان مفيش بقايا تهيّج. |
@@ -80,3 +80,51 @@ See lib/services/ingredient_guidance.py _CONCERN_EXTRA for dullness/acne/dryness
 - SPF 30 or higher and broad-spectrum / UVA: standard dermatology guidance, expert to confirm.
 - why: UV exposure is a main driver of dark spots and a dull look.
 - Rinse-off cleansers exclude leave_on ingredient bullets (ceramides/HA).
+
+## PROMPT 46E — applicability tags + concept uniqueness + Arabic fixes
+
+### Changed / new skin×category bullets (`_SKIN_CAT_BULLETS`)
+
+Plain language; no brand names; no medical claims; no «آمن» / "safe". Each bullet is tagged with categories + product_use (leave_on / rinse_off / *). Listed for expert review; full table in `docs/GUIDANCE_BULLETS.md`.
+
+| concept | categories | skin | use | EN | AR |
+|---------|------------|------|-----|----|----|
+| cleanser_gel_foam | cleansers_removers | oily | rinse_off | gel or foaming texture that rinses clean but is not harsh | قوام جل أو رغوي ينضّف كويس من غير قسوة |
+| sunscreen_fluid | sun_care | oily | leave_on | light gel or fluid texture | قوام جل أو فلويد خفيف |
+| mask_light_clay | masks_extras | oily | leave_on | occasional gentle clay-style mask | ماسك طيني لطيف من وقت للتاني |
+| cleanser_creamy | cleansers_removers | dry | rinse_off | creamy cleanser that does not strip | غسول كريمي مش منشّف |
+| sunscreen_creamy | sun_care | dry | leave_on | creamy, comfortable texture | قوام كريمي مريح |
+| eye_richer | eye_care | dry | leave_on | richer cream texture around the eyes | قوام كريمي أغنى حول العين |
+| sunscreen_sensitive | sun_care | sensitive | leave_on | formula made for sensitive skin | صيغة مناسبة للبشرة الحساسة |
+| exfoliant_mild_sensitive | exfoliators | sensitive | leave_on | mild formula, patch-test first | صيغة لطيفة مع اختبار بقعة أولًا |
+| cleanser_simple_sensitive | cleansers_removers | sensitive | rinse_off | simple mild cleanser | غسول بسيط ولطيف |
+| sunscreen_daily_habit | sun_care | normal | leave_on | daily sunscreen in a texture you will wear | واقي شمس يومي بقوام ترتاحي بيه |
+
+### Retagged (no longer leak across unfit categories)
+
+- niacinamide / light humectants / gel lotion: leave_on only (serums, moisturizers, toners; gel lotion also sun_care) — NOT cleansers / eye_care / masks for "pores and shine".
+- ceramides / HA-glycerin: leave_on moisturizers, serums, toners (+ eye_care for HA); NOT cleansers.
+- balanced-texture moisturizer / simple steady hydration: moisturizers (+ serums/toners for hydration) only.
+- fragrance_free: shared concept; "fragrance-free / no parfum" (priority 30) replaces weaker "without strong fragrance" / "when possible" within one look_for.
+
+### Arabic string fixes
+
+| Was | Now |
+|-----|-----|
+| السرفكتانت القوي… | المنظفات القوية ممكن تنشّف زيادة. |
+| المنطقة دي أرفع… | المنطقة دي أرق… |
+| مظهر الباهتة | بهتان البشرة |
+| التعرّض لـ UV | التعرّض للأشعة فوق البنفسجية (UV) |
+
+### Labels (H4)
+
+Prefix: «التركيز:» / "Focus:" (was «الهدف:» / "Goal:"). Concern labels exactly as `data/display_labels.json` (breakouts / even tone / skin glow / dryness / shine control / …).
+
+### Weekly outline
+
+No filler pad weeks — short sequences use real consistency weeks (sunscreen every day, one new product at a time). Hold weeks only after the category was introduced.
+
+### Docs
+
+- `docs/GUIDANCE_MATRIX.md` regenerated (header PROMPT 46E) + freshness test.
+- `docs/GUIDANCE_BULLETS.md` expert table + freshness test.

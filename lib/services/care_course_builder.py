@@ -321,33 +321,33 @@ def _is_strong_focus(item: dict[str, Any]) -> bool:
     return str(item.get("category") or "") in _STRONG_CATEGORIES
 
 
-def _goal_phrase(focus: dict[str, Any], lang: str) -> str:
+def _focus_phrase(focus: dict[str, Any], lang: str) -> str:
     labels = list(focus.get("concern_labels") or [])
     if not labels and focus.get("concern_label"):
         labels = [str(focus["concern_label"])]
     joined = join_labels(labels, language=lang)
     if not joined:
-        return "your goals" if lang == "en" else "أهدافك"
+        return "your focus" if lang == "en" else "تركيزك"
     if lang == "ar":
-        return f"الهدف: {joined}"
-    return f"Goal: {joined}"
+        return f"التركيز: {joined}"
+    return f"Focus: {joined}"
 
 
 def _intro_week(focus: dict[str, Any], lang: str) -> tuple[str, list[str]]:
     cat_l = str(focus.get("category_label") or category_label(focus.get("category"), lang))
-    goal = _goal_phrase(focus, lang)
+    focus_p = _focus_phrase(focus, lang)
     if lang == "ar":
         return (
             f"أضيفي {cat_l}",
             [
-                f"جرّبي منتج واحد من فئة {cat_l}. {goal}.",
+                f"جرّبي منتج واحد من فئة {cat_l}. {focus_p}.",
                 "اختبري على مساحة صغيرة يوم أو اتنين قبل ما تعمّميه.",
             ],
         )
     return (
         f"Add {cat_l}",
         [
-            f"Try one product from {cat_l}. {goal}.",
+            f"Try one product from {cat_l}. {focus_p}.",
             "Patch-test on a small area for a day or two before full use.",
         ],
     )
@@ -426,52 +426,57 @@ def _comfort_week(lang: str) -> tuple[str, list[str]]:
     )
 
 
-def _steady_pad_week(focus: dict[str, Any], lang: str, pad_i: int) -> tuple[str, list[str]]:
-    """Pad weeks that only mention already-introduced categories."""
-    cat_l = str(focus.get("category_label") or category_label(focus.get("category"), lang))
+def _consistency_week(lang: str, variant: int = 0) -> tuple[str, list[str]]:
+    """Real useful week — not filler (PROMPT 46E). Only after products were introduced."""
     if lang == "ar":
-        titles = (
-            f"إيقاع هادي مع {cat_l}",
-            f"راحة مع {cat_l}",
-            f"متابعة لطيفة مع {cat_l}",
+        variants = (
+            (
+                "مراجعة الاستمرار",
+                [
+                    "واقي الشمس كل يوم، ومنتج جديد واحد في المرة.",
+                    "لو في تهيّج، رجّعي للغسول والمرطب بس.",
+                ],
+            ),
+            (
+                "ثبات الروتين الأساسي",
+                [
+                    "ثبّتي الغسول والمرطب وواقي الشمس من غير ما تزودي حاجة جديدة.",
+                    "لاحظي الراحة الصبح وبالليل.",
+                ],
+            ),
+            (
+                "مراجعة الوتيرة",
+                [
+                    "كمّلي بنفس الوتيرة اللي ارتاحتي معاها الأسبوع اللي فات.",
+                    "مفيش نشط جديد قبل إعادة المسح.",
+                ],
+            ),
         )
-        title = titles[pad_i % 3]
-        bullets = [
-            f"كمّلي بنفس إيقاع {cat_l} من غير ما تزودي حاجة جديدة.",
-            "راقبي الراحة الصبح وبالليل.",
-        ]
-        if pad_i % 3 == 1:
-            bullets = [
-                f"لو {cat_l} مرتاحة معاها، خليه ثابت الأسبوع ده.",
-                "مفيش نشط جديد قبل إعادة المسح.",
-            ]
-        elif pad_i % 3 == 2:
-            bullets = [
-                "ثبّتي الغسول والمرطب وواقي الشمس جنب الخطوة اللي بدأتيها.",
-                f"سيبي {cat_l} زي ما هو.",
-            ]
-        return title, bullets
-    titles = (
-        f"Steady rhythm with {cat_l}",
-        f"Comfort pass for {cat_l}",
-        f"Gentle follow-through on {cat_l}",
-    )
-    title = titles[pad_i % 3]
-    bullets = [
-        f"Keep the same {cat_l} rhythm — nothing new this week.",
-        "Check comfort morning and evening.",
-    ]
-    if pad_i % 3 == 1:
-        bullets = [
-            f"If {cat_l} feels fine, leave it unchanged this week.",
-            "No new active before the re-scan.",
-        ]
-    elif pad_i % 3 == 2:
-        bullets = [
-            "Keep cleanser, moisturizer, and sun care beside the step you started.",
-            f"Leave {cat_l} as-is.",
-        ]
-    return title, bullets
+    else:
+        variants = (
+            (
+                "Consistency check",
+                [
+                    "Wear sunscreen every day and keep one new product at a time.",
+                    "If irritation shows, return to cleanser and moisturizer only.",
+                ],
+            ),
+            (
+                "Basics stay steady",
+                [
+                    "Keep cleanser, moisturizer, and sun care steady — nothing new.",
+                    "Notice comfort morning and evening.",
+                ],
+            ),
+            (
+                "Pace check",
+                [
+                    "Stay with the same pace that felt comfortable last week.",
+                    "No new active before the re-scan.",
+                ],
+            ),
+        )
+    return variants[variant % len(variants)]
 
 
 def _build_week_slots(
@@ -533,29 +538,16 @@ def _weekly_outline(
         weeks = needed
 
     content_needed = weeks - 1
-    # Pad with steady weeks that only reference already-introduced focuses.
-    introduced: list[dict[str, Any]] = []
-    pad_i = 0
+    # Fill short sequences with real consistency weeks (PROMPT 46E — no filler).
+    cons_i = 0
     while len(slots) < content_needed:
-        if introduced:
-            focus = introduced[pad_i % len(introduced)]
-        elif focus_items:
-            focus = focus_items[0]
-        else:
-            focus = {
-                "category": "moisturizers_barrier",
-                "category_label": category_label("moisturizers_barrier", lang),
-            }
-        slots.append(("pad", focus))
-        pad_i += 1
-        if focus_items and focus not in introduced and focus in focus_items:
-            pass
+        slots.append(("consistency", None))
+        cons_i += 1
 
-    # Rebuild introduced tracking while emitting.
     out: list[dict[str, Any]] = []
     seen_bullets: set[tuple[str, ...]] = set()
     seen_titles: set[str] = set()
-    introduced = []
+    introduced: list[dict[str, Any]] = []
 
     def _append(week: int, title: str, bullets: list[str]) -> None:
         # No numeric suffix titles like "… — 2" or "… (2)" (PROMPT 46D).
@@ -568,7 +560,7 @@ def _weekly_outline(
         seen_titles.add(title)
         out.append({"week": week, "title": title, "bullets": bullets})
 
-    pad_i = 0
+    cons_i = 0
     for w, (kind, focus) in enumerate(slots[:content_needed], start=1):
         if kind == "adapt":
             title, bullets = _adapt_week(lang)
@@ -583,31 +575,14 @@ def _weekly_outline(
                 introduced.append(focus)
         elif kind == "hold":
             assert focus is not None
+            # Hold must only name a category already introduced (PROMPT 46E).
+            assert any(
+                f.get("category") == focus.get("category") for f in introduced
+            ), (focus.get("category"), [f.get("category") for f in introduced])
             title, bullets = _hold_week(focus, lang)
-            if focus not in introduced:
-                introduced.append(focus)
         else:
-            # pad — only mention already introduced (or first focus if none yet)
-            src = introduced[-1] if introduced else (focus or focus_items[0])
-            title, bullets = _steady_pad_week(src, lang, pad_i)
-            pad_i += 1
-            # Ensure unique bullets if collision
-            n = 0
-            while tuple(bullets) in seen_bullets:
-                n += 1
-                bullets = list(bullets)
-                bullets[-1] = (
-                    f"{bullets[-1]} ({n})"
-                    if lang == "en"
-                    else f"{bullets[-1]} — ملاحظة {n}"
-                )
-            while title in seen_titles:
-                n += 1
-                title = (
-                    f"{title} · quiet {n}"
-                    if lang == "en"
-                    else f"{title} · هدوء {n}"
-                )
+            title, bullets = _consistency_week(lang, cons_i)
+            cons_i += 1
         _append(w, title, bullets)
 
     # Last week = re-scan

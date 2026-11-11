@@ -165,11 +165,25 @@ def test_sun_care_spf_and_concrete_why():
 
 
 def test_concern_label_table_complete():
+    # PROMPT 46E exact table (dryness EN label is intentionally the word "dryness").
+    expected = {
+        "acne": ("breakouts", "الحبوب"),
+        "pigmentation": ("even tone", "توحيد اللون"),
+        "dullness": ("skin glow", "نضارة البشرة"),
+        "dryness": ("dryness", "الجفاف"),
+        "oiliness": ("shine control", "التحكم في اللمعان"),
+        "sensitivity": ("calming sensitivity", "تهدئة الحساسية"),
+        "texture": ("smoother texture", "نعومة الملمس"),
+        "barrier": ("barrier support", "دعم حاجز البشرة"),
+        "redness": ("calming redness", "تهدئة الاحمرار"),
+        "dark_circles": ("dark circles", "الهالات"),
+        "fine_lines": ("fine lines", "الخطوط الدقيقة"),
+    }
     for code in concern_codes():
-        assert concern_label(code, "en")
-        assert concern_label(code, "ar")
-        assert concern_label(code, "en") != code
-        assert concern_label(code, "ar") != code
+        assert code in expected, code
+        en, ar = expected[code]
+        assert concern_label(code, "en") == en, code
+        assert concern_label(code, "ar") == ar, code
 
 
 def test_care_course_kill_switch_authed(client, session, monkeypatch):

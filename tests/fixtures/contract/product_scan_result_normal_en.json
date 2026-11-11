@@ -10,12 +10,12 @@
     "disclaimer": "This is general educational guidance — not a medical diagnosis or a product recommendation.",
     "look_for": [
       {
-        "ingredient_type": "moisturizer matched to your skin",
-        "why": "Hydrates the surface and eases tightness through the day."
-      },
-      {
         "ingredient_type": "moisturizer with ceramides or panthenol",
         "why": "Supports a soft, comfortable skin feel."
+      },
+      {
+        "ingredient_type": "moisturizer matched to your skin",
+        "why": "Hydrates the surface and eases tightness through the day."
       },
       {
         "ingredient_type": "moisturizer layered after serum",

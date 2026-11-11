@@ -80,22 +80,27 @@
         "disclaimer": "This is general educational guidance — not a medical diagnosis or a product recommendation.",
         "look_for": [
           {
+            "concept": "spf30",
             "ingredient_type": "daily sunscreen SPF 30 or higher",
-            "why": "UV exposure is a main driver of dark spots and a dull look."
+            "why": "UV exposure is a main driver of dark spots and skin dullness."
           },
           {
+            "concept": "broad_spectrum",
             "ingredient_type": "broad-spectrum sunscreen with UVA protection",
             "why": "Covers UVA and UVB as labeled on pack."
           },
           {
-            "ingredient_type": "SPF 30 or higher",
-            "why": "A clear SPF number on pack makes daily choice easier."
+            "concept": "sunscreen_fluid",
+            "ingredient_type": "light gel or fluid texture",
+            "why": "Easier to wear daily without a heavy feel."
           },
           {
+            "concept": "texture_daily",
             "ingredient_type": "a texture you will actually wear daily",
             "why": "Consistency matters more than a heavy feel."
           },
           {
+            "concept": "reapply_outdoors",
             "ingredient_type": "reapply outdoors during the day",
             "why": "Follow the on-pack directions."
           }
@@ -103,7 +108,7 @@
         "scan_next": "When you find a product that fits, scan it in the app before adding it to your routine.",
         "texture_tip": "Try a gel or light lotion — if it feels oily, refine cleansing rather than piling on heavy cream.",
         "watch_out": [],
-        "why": "UV exposure is a main driver of dark spots and a dull look."
+        "why": "UV exposure is a main driver of dark spots and skin dullness."
       },
       "key": "sun_care",
       "left_out_ids": [],

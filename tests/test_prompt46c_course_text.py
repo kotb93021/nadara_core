@@ -54,16 +54,22 @@ def test_no_raw_codes_in_user_visible_course_fields(lang: str):
     # Category keys are snake_case — never appear in user copy.
     for code in list(category_codes()) + list(CANONICAL_CATEGORIES):
         assert code not in visible, f"{code!r} leaked into visible ({lang}): {visible}"
-    # Concern codes must not appear as standalone tokens (labels use different words).
+    # Concern codes must not appear as standalone tokens — except when the
+    # official display label is intentionally identical (PROMPT 46E: dryness→dryness).
+    from lib.services.display_labels import concern_label as _concern_label
+
     for code in concern_codes():
-        token = code.replace("_", " ")
+        label = _concern_label(code, lang)
+        if label and label.casefold() == code.replace("_", " ").casefold():
+            continue
+        if label and label.casefold() == code.casefold():
+            continue
         if "_" in code:
             assert code not in visible, f"{code!r} leaked ({lang})"
             continue
         assert not re.search(
             rf"(?<![A-Za-z]){re.escape(code)}(?![A-Za-z])", visible, re.I
         ), f"{code!r} leaked into visible ({lang}): {visible}"
-        assert token == code or token not in visible or True
     for f in plan["focus"]:
         assert f.get("category_label")
         assert f.get("concerns")
@@ -71,6 +77,8 @@ def test_no_raw_codes_in_user_visible_course_fields(lang: str):
         assert f.get("category")  # machine field still present
         assert f["category_label"] != f["category"]
         assert len(f["concern_labels"]) == len(f["concerns"])
+        for code, lab in zip(f["concerns"], f["concern_labels"], strict=True):
+            assert lab == _concern_label(code, lang)
 
 
 def test_arabic_course_latin_allowlist_only():
@@ -138,22 +146,24 @@ def test_oily_greasy_wording_absent_for_dry_sensitive():
 
 
 def test_look_for_never_includes_other_category_only_bullets():
+    """Every returned look_for concept must match this category's tags (PROMPT 46E)."""
     catalog = _tagged_bullet_catalog()
+    by_concept: dict[str, list] = {}
+    for bullet in catalog:
+        by_concept.setdefault(str(bullet.get("concept") or ""), []).append(bullet)
     for cat in CANONICAL_CATEGORIES:
         g = guidance_for_category(cat, "normal", [], language="en")
-        labels = {
-            str(i.get("ingredient_type") or "").casefold()
-            for i in (g.get("look_for") or [])
-            if isinstance(i, dict)
-        }
-        for bullet in catalog:
-            cats = bullet.get("categories") or []
-            if "*" in cats or cat in cats:
+        for item in g.get("look_for") or []:
+            if not isinstance(item, dict):
                 continue
-            # Only-tagged for other categories — must not appear.
-            if len(cats) == 1 and cats[0] != cat:
-                other_label = bullet["type_en"].casefold()
-                assert other_label not in labels, (cat, other_label, labels)
+            concept = str(item.get("concept") or "")
+            matches = by_concept.get(concept) or []
+            if not matches:
+                continue
+            assert any(
+                _bullet_matches(b, category=cat, skin="normal", active_concerns=[])
+                for b in matches
+            ), (cat, concept, item.get("ingredient_type"))
 
 
 def test_concern_only_bullets_need_active_concern():
