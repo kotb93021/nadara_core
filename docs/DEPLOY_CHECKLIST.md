@@ -117,6 +117,7 @@ previous healthy deployment.
 | `APP_DEEP_LINK_SCHEME` | Deep links (`ciloria`) |
 | `PAYMOB_*` | Checkout (cards/wallets/HMAC/amounts) |
 | `POINTS_ENABLED` | Award kill-switch (default `true`) |
+| `CARE_COURSE_ENABLED` | Care-course kill-switch (default `true`). When `false`, `/api/v1/care-course/*` returns `feature_disabled`, chat ignores course context, and `GET /profile` sets `care_course_enabled: false` so the app hides course entry points. |
 | `REWARDS_REDEMPTION_ENABLED` | Keep `false` until partner catalog live |
 | `PROMO_BETA_CODE` | Optional promo redeem code |
 

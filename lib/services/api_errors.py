@@ -120,6 +120,10 @@ ERROR_CATALOG: dict[str, dict[str, str]] = {
         "ar": "كورس العناية غير موجود.",
         "en": "Care course not found.",
     },
+    "feature_disabled": {
+        "ar": "الميزة دي مش متاحة دلوقتي.",
+        "en": "This feature is not available right now.",
+    },
     "conflicts_need_product": {
         "ar": "أضيفي منتجاً واحداً على الأقل لفحص التعارض.",
         "en": "Add at least one product to check for conflicts.",

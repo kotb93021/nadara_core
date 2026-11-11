@@ -80,12 +80,16 @@
         "disclaimer": "This is general educational guidance — not a medical diagnosis or a product recommendation.",
         "look_for": [
           {
-            "ingredient_type": "daily sunscreen with suitable SPF",
-            "why": "Sun protection is part of care."
+            "ingredient_type": "daily sunscreen SPF 30 or higher",
+            "why": "UV exposure is a main driver of dark spots and a dull look."
           },
           {
-            "ingredient_type": "broad-spectrum sunscreen",
+            "ingredient_type": "broad-spectrum sunscreen with UVA protection",
             "why": "Covers UVA and UVB as labeled on pack."
+          },
+          {
+            "ingredient_type": "SPF 30 or higher",
+            "why": "A clear SPF number on pack makes daily choice easier."
           },
           {
             "ingredient_type": "a texture you will actually wear daily",
@@ -99,7 +103,7 @@
         "scan_next": "When you find a product that fits, scan it in the app before adding it to your routine.",
         "texture_tip": "Try a gel or light lotion — if it feels oily, refine cleansing rather than piling on heavy cream.",
         "watch_out": [],
-        "why": "Sun protection is part of care."
+        "why": "UV exposure is a main driver of dark spots and a dull look."
       },
       "key": "sun_care",
       "left_out_ids": [],

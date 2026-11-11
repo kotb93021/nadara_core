@@ -483,6 +483,10 @@ def build_course_section(
     Prefer ``course_id`` when owned; otherwise fall back to the active row.
     Foreign ids → empty (never leaked).
     """
+    from lib.services.care_course_flags import care_course_enabled
+
+    if not care_course_enabled():
+        return ""
     user_id = user.user_id or 0
     row: UserCourse | None = None
     if course_id is not None:
@@ -505,20 +509,27 @@ def build_course_section(
     why_lines: list[str] = []
     for item in focus[:4]:
         if isinstance(item, dict):
-            # Prefer display labels (PROMPT 46C); fall back to machine codes.
+            # Prefer display labels (PROMPT 46C/46D); never invent from codes in UI.
             cat = sanitize_untrusted_text(
                 item.get("category_label") or item.get("category"), max_len=40
             )
-            concern = sanitize_untrusted_text(
-                item.get("concern_label") or item.get("concern"), max_len=40
-            )
+            label_list = item.get("concern_labels")
+            if isinstance(label_list, list) and label_list:
+                for lab in label_list[:4]:
+                    concern = sanitize_untrusted_text(lab, max_len=40)
+                    if concern:
+                        concerns.append(concern)
+            else:
+                concern = sanitize_untrusted_text(
+                    item.get("concern_label") or item.get("concern"), max_len=40
+                )
+                if concern:
+                    concerns.append(concern)
             reason = sanitize_untrusted_text(
                 item.get("reason") or item.get("why"), max_len=_MAX_REASON
             )
             if cat:
                 cats.append(cat)
-            if concern:
-                concerns.append(concern)
             if reason:
                 why_lines.append(reason)
         elif item:

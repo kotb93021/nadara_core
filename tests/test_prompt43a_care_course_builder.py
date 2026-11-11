@@ -51,8 +51,9 @@ def test_duration_rules_care_vs_maintenance():
         language="en",
     )
     assert mild["type"] == "care"
-    assert mild["duration_weeks"] == 6
-    assert mild["duration_days"] == 42
+    # PROMPT 46D — outline-driven duration (default 8, up to 12).
+    assert 8 <= mild["duration_weeks"] <= 12
+    assert mild["duration_days"] == mild["duration_weeks"] * 7
 
     heavy = build_care_course(
         overall_score=4.0,
@@ -62,8 +63,8 @@ def test_duration_rules_care_vs_maintenance():
         course_type="care",
         language="en",
     )
-    assert heavy["duration_weeks"] == 8
-    assert heavy["duration_days"] == 56
+    assert 8 <= heavy["duration_weeks"] <= 12
+    assert heavy["duration_days"] == heavy["duration_weeks"] * 7
 
     maintain = build_care_course(
         overall_score=9.5,
@@ -73,8 +74,8 @@ def test_duration_rules_care_vs_maintenance():
         course_type="maintenance",
         language="en",
     )
-    assert maintain["duration_weeks"] == 4
-    assert maintain["duration_days"] == 28
+    assert 8 <= maintain["duration_weeks"] <= 12
+    assert maintain["duration_days"] == maintain["duration_weeks"] * 7
     assert maintain["repeating"] is True
 
 
@@ -88,10 +89,14 @@ def test_focus_uses_product_categories_and_concerns():
         language="en",
     )
     focus = plan["focus"]
-    assert 2 <= len(focus) <= 4
+    # PROMPT 46D — one focus item per category (concerns may merge).
+    assert 1 <= len(focus) <= 4
+    cats = [item["category"] for item in focus]
+    assert len(cats) == len(set(cats))
     for item in focus:
         assert item["category"] in CANONICAL_CATEGORIES
-        assert item["concern"] in CONCERN_CODES
+        assert item.get("concerns")
+        assert all(c in CONCERN_CODES for c in item["concerns"])
         assert len(item["look_for"]) >= 2
     _assert_clean_strings(plan)
 

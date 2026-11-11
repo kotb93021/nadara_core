@@ -16,7 +16,8 @@ from lib.services.ingredient_guidance import (
 from lib.services.routine_taxonomy import CANONICAL_CATEGORIES
 
 _LATIN_WORD = re.compile(r"[A-Za-z]{2,}")
-_AR_ALLOW = {"spf", "uv", "uva", "uvb", "ph", "aha", "bha", "pha"}
+# PROMPT 46D — exact case-sensitive allowlist.
+_AR_ALLOW = {"SPF", "UV", "UVA", "UVB", "pH", "AHA", "BHA", "PHA", "INCI"}
 
 
 def _visible_strings(plan: dict) -> list[str]:
@@ -30,6 +31,8 @@ def _visible_strings(plan: dict) -> list[str]:
         out.append(str(f.get("reason") or ""))
         out.append(str(f.get("category_label") or ""))
         out.append(str(f.get("concern_label") or ""))
+        for lab in f.get("concern_labels") or []:
+            out.append(str(lab))
         for b in f.get("look_for") or []:
             out.append(str(b))
     for w in plan.get("weekly_outline") or []:
@@ -63,11 +66,11 @@ def test_no_raw_codes_in_user_visible_course_fields(lang: str):
         assert token == code or token not in visible or True
     for f in plan["focus"]:
         assert f.get("category_label")
-        assert f.get("concern_label")
+        assert f.get("concerns")
+        assert f.get("concern_labels")
         assert f.get("category")  # machine field still present
-        assert f.get("concern")
         assert f["category_label"] != f["category"]
-        assert f["concern_label"] != f["concern"]
+        assert len(f["concern_labels"]) == len(f["concerns"])
 
 
 def test_arabic_course_latin_allowlist_only():
@@ -79,7 +82,7 @@ def test_arabic_course_latin_allowlist_only():
     )
     for text in _visible_strings(plan):
         for match in _LATIN_WORD.findall(text):
-            assert match.lower() in _AR_ALLOW, f"Latin word {match!r} in {text!r}"
+            assert match in _AR_ALLOW, f"Latin word {match!r} in {text!r}"
 
 
 def test_weekly_outline_weeks_unique():
@@ -91,8 +94,13 @@ def test_weekly_outline_weeks_unique():
     )
     weeks = plan["weekly_outline"]
     assert len(weeks) >= 4
-    pairs = [(w["title"], tuple(w["bullets"])) for w in weeks]
-    assert len(pairs) == len(set(pairs))
+    bullet_sets = [tuple(w["bullets"]) for w in weeks]
+    assert len(bullet_sets) == len(set(bullet_sets))
+    titles = [w["title"] for w in weeks]
+    assert len(titles) == len(set(titles))
+    for t in titles:
+        assert not re.search(r"(?:—|-)\s*\d+\s*$", t)
+        assert not re.search(r"\(\d+\)\s*$", t)
 
 
 def test_strong_actives_not_same_week_when_spaced():

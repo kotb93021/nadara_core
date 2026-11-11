@@ -11,7 +11,7 @@
     "look_for": [
       {
         "ingredient_type": "moisturizer matched to your skin",
-        "why": "Hydration is a routine foundation."
+        "why": "Hydrates the surface and eases tightness through the day."
       },
       {
         "ingredient_type": "moisturizer with ceramides or panthenol",
@@ -35,7 +35,7 @@
     "watch_out": [
       "Listed sensitivity: high sensitivity listed on your profile"
     ],
-    "why": "Hydration is a routine foundation."
+    "why": "Hydrates the surface and eases tightness through the day."
   },
   "harmful_ingredients": [],
   "ingredient_conflicts": [],

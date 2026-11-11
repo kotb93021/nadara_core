@@ -35,14 +35,14 @@
   },
   "concerns": {
     "acne": { "en": "breakouts", "ar": "الحبوب" },
-    "pigmentation": { "en": "dark spots", "ar": "البقع" },
-    "dullness": { "en": "dull look", "ar": "الباهتة" },
+    "pigmentation": { "en": "even tone", "ar": "توحيد اللون" },
+    "dullness": { "en": "skin glow", "ar": "نضارة البشرة" },
     "dryness": { "en": "dry feel", "ar": "الجفاف" },
-    "oiliness": { "en": "shine", "ar": "الدهنية" },
-    "sensitivity": { "en": "reactive skin", "ar": "الحساسية" },
-    "texture": { "en": "rough feel", "ar": "الملمس" },
-    "barrier": { "en": "skin comfort seal", "ar": "راحة الحاجز" },
-    "redness": { "en": "flush", "ar": "الاحمرار" },
+    "oiliness": { "en": "shine control", "ar": "اللمعان" },
+    "sensitivity": { "en": "reactive comfort", "ar": "راحة الحساسية" },
+    "texture": { "en": "smoother feel", "ar": "نعومة الملمس" },
+    "barrier": { "en": "comfort seal", "ar": "راحة البشرة" },
+    "redness": { "en": "calmer flush", "ar": "تهدئة الاحمرار" },
     "dark_circles": { "en": "under-eye shadows", "ar": "الهالات" },
     "fine_lines": { "en": "fine lines", "ar": "الخطوط الدقيقة" }
   }

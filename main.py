@@ -551,6 +551,8 @@ class ProfileResponse(BaseModel):
     period_length: int
     cycle_start_date: date
     current_phase: str
+    # PROMPT 46D — care-course kill switch (CARE_COURSE_ENABLED).
+    care_course_enabled: bool = True
 
 
 class ProfileSaveResponse(BaseModel):
@@ -571,6 +573,8 @@ def _build_profile_response(
     cycle: MenstrualCycle,
     birth_date: date | None = None,
 ) -> ProfileResponse:
+    from lib.services.care_course_flags import care_course_enabled
+
     return ProfileResponse(
         skin_type=skin_profile.skin_type,
         sensitivity_level=skin_profile.sensitivity_level,
@@ -586,6 +590,7 @@ def _build_profile_response(
         period_length=cycle.period_length,
         cycle_start_date=cycle.cycle_start_date,
         current_phase=cycle.current_phase,
+        care_course_enabled=care_course_enabled(),
     )
 
 
@@ -684,6 +689,8 @@ def get_profile(
 
     latest_cycle = _get_latest_cycle(session, user_id)
     if latest_cycle is None:
+        from lib.services.care_course_flags import care_course_enabled
+
         return ProfileResponse(
             skin_type=skin_profile.skin_type,
             sensitivity_level=skin_profile.sensitivity_level,
@@ -701,6 +708,7 @@ def get_profile(
             period_length=5,
             cycle_start_date=date.today(),
             current_phase="normal",
+            care_course_enabled=care_course_enabled(),
         )
 
     return _build_profile_response(
@@ -3337,6 +3345,10 @@ def care_course_start(
     session: Session = Depends(get_session),
 ):
     """PROMPT 46: creates/replaces the active course from the latest face scan."""
+    from lib.services.care_course_flags import care_course_enabled
+
+    if not care_course_enabled():
+        raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "feature_disabled")
     user = session.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=401, detail="User not found.")
@@ -3365,6 +3377,10 @@ def care_course_current(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
 ):
+    from lib.services.care_course_flags import care_course_enabled
+
+    if not care_course_enabled():
+        raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "feature_disabled")
     row = get_active_course(session, user_id)
     if row is None:
         return None
@@ -3377,6 +3393,10 @@ def care_course_stop(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
 ):
+    from lib.services.care_course_flags import care_course_enabled
+
+    if not care_course_enabled():
+        raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "feature_disabled")
     try:
         row = set_course_status(
             session, user_id=user_id, course_id=course_id, status="stopped"
@@ -3392,6 +3412,10 @@ def care_course_complete(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
 ):
+    from lib.services.care_course_flags import care_course_enabled
+
+    if not care_course_enabled():
+        raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "feature_disabled")
     try:
         row = set_course_status(
             session, user_id=user_id, course_id=course_id, status="completed"

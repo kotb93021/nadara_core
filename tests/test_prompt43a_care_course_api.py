@@ -63,8 +63,8 @@ def test_start_current_stop_one_active(client: TestClient, session: Session):
     assert body["type"] == "care"
     assert body["status"] == "active"
     assert body["linked_face_scan_id"] == face.face_scan_id
-    assert body["duration_weeks"] in {6, 8}
-    assert 2 <= len(body["focus"]) <= 4
+    assert 4 <= body["duration_weeks"] <= 12
+    assert 1 <= len(body["focus"]) <= 4
     course_id = body["id"]
 
     # PROMPT 46: second start replaces the active course
@@ -118,7 +118,7 @@ def test_complete_and_high_score_types(client: TestClient, session: Session):
     )
     assert start.status_code == 200, start.text
     assert start.json()["type"] == "maintenance"
-    assert start.json()["duration_weeks"] == 4
+    assert 8 <= start.json()["duration_weeks"] <= 12
     cid = start.json()["id"]
 
     done = client.post(

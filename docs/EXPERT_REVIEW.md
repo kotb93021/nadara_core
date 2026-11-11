@@ -60,3 +60,23 @@ Each bullet is category-tagged only (skin `*`). Plain language; no brand names; 
 | care | otherwise | 42 | 6 |
 
 Weekly outline always ends with a re-scan week; mid-course comfort check-in; strong categories (`serums_treatments`, `exfoliators`) never share an intro week (spacing week inserted).
+
+## PROMPT 46C/46D — duration choices
+
+| Course type | Condition | Weeks | Days |
+|-------------|-----------|-------|------|
+| default target | always | 8 | 56 |
+| extended | sequence needs more (intro+hold per category, comfort, spacing) | up to 12 | weeks×7 |
+| never | silently drop a category to fit 8 | — | — |
+
+Weekly outline: adapt → (intro + hold)×each category → comfort after 2nd category → pad if needed → re-scan. Strong categories spaced via categories_conflict.
+
+## PROMPT 46D — concern-specific look_for (_CONCERN_EXTRA)
+
+See lib/services/ingredient_guidance.py _CONCERN_EXTRA for dullness/acne/dryness/redness/sensitivity/dark_circles/fine_lines/pigmentation bullets (plain language, no brands, no medical claims).
+
+## PROMPT 46D — sun_care SPF wording
+
+- SPF 30 or higher and broad-spectrum / UVA: standard dermatology guidance, expert to confirm.
+- why: UV exposure is a main driver of dark spots and a dull look.
+- Rinse-off cleansers exclude leave_on ingredient bullets (ceramides/HA).

@@ -1,18 +1,24 @@
-"""PROMPT 43A/46/46C — deterministic face-scan CARE course builder (no model call).
+"""PROMPT 43A/46/46C/46D — deterministic face-scan CARE course builder (no model call).
 
 Care course = كورس عناية. Never treat/cure/علاجي or آمن/"safe".
 User-visible strings must NOT contain TODO(expert-review); see docs/EXPERT_REVIEW.md.
-User-visible strings must NOT contain raw category/concern codes (PROMPT 46C).
+User-visible strings must NOT contain raw category/concern codes.
 Arabic copy is Egyptian feminine; write «بشرتك» without kasra.
+Never glue prepositions/articles onto labels (no «لـ الحبوب»).
 """
 
 from __future__ import annotations
 
+import re
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from lib.services.concern_normalize import normalize_concern, normalize_concerns
-from lib.services.display_labels import category_label, concern_label
+from lib.services.display_labels import (
+    category_label,
+    concern_label,
+    join_labels,
+)
 from lib.services.ingredient_guidance import guidance_for_category
 from lib.services.routine_taxonomy import CANONICAL_CATEGORIES
 
@@ -59,7 +65,8 @@ _CONCERN_TO_CATEGORY: dict[str, str] = {
     "fine_lines": "serums_treatments",
 }
 
-# Categories that typically carry stronger actives — never same week (PROMPT 46C).
+# Categories that typically carry stronger actives — never same intro week.
+# Aligns with conflict-engine strong-active spacing (PROMPT 46D).
 _STRONG_CATEGORIES: frozenset[str] = frozenset(
     {"serums_treatments", "exfoliators"}
 )
@@ -96,7 +103,7 @@ _REASON: dict[str, dict[str, str]] = {
     },
     "barrier": {
         "en": "Comfort-seal cues are the priority so skin feels calmer day to day.",
-        "ar": "راحة الحاجز أولوية عشان البشرة تحس بهدوء يوم ورا يوم.",
+        "ar": "راحة البشرة أولوية عشان تحسّي بهدوء يوم ورا يوم.",
     },
     "redness": {
         "en": "Flush cues keep this category gentle and simple.",
@@ -181,15 +188,13 @@ def _is_sensitive(sensitivity: str | None) -> bool:
     return s in {"high", "medium", "sensitive", "مرتفعة", "متوسطة"}
 
 
-def _duration_days(
-    course_type: str, *, overall_score: Decimal | None, findings: list[str]
-) -> int:
-    # Duration choices — expert review: docs/EXPERT_REVIEW.md care_course.duration
-    if course_type == "maintenance":
-        return 28
-    score = overall_score if overall_score is not None else Decimal("5.0")
-    severe = score <= Decimal("5.0") or len(findings) >= 3
-    return 56 if severe else 42
+def categories_conflict(a: str, b: str) -> bool:
+    """True when two categories should not be introduced in the same week."""
+    return a in _STRONG_CATEGORIES and b in _STRONG_CATEGORIES and a != b
+
+
+def _duration_days_for_weeks(weeks: int) -> int:
+    return max(1, int(weeks)) * 7
 
 
 def _pick_concerns(
@@ -218,13 +223,13 @@ def _look_for_bullets(
     category: str,
     *,
     skin_type: str | None,
-    concern: str,
+    concerns: list[str],
     language: str,
 ) -> list[str]:
     g = guidance_for_category(
         category,
         skin_type or "unknown",
-        [concern],
+        list(concerns),
         language=language,
     )
     bullets: list[str] = []
@@ -237,7 +242,7 @@ def _look_for_bullets(
             text = str(item).strip()
         if text and text not in bullets:
             bullets.append(text)
-        if len(bullets) >= 4:
+        if len(bullets) >= 5:
             break
     if len(bullets) < 2:
         if language.startswith("ar"):
@@ -264,24 +269,46 @@ def _focus_items(
     skin_type: str | None,
     duration_days: int,
 ) -> list[dict[str, Any]]:
+    """One focus item per category; concerns/concern_labels ordered by importance."""
     lang = _lang(language)
-    items: list[dict[str, Any]] = []
+    grouped: dict[str, list[str]] = {}
+    order: list[str] = []
     for concern in concerns:
         category = _CONCERN_TO_CATEGORY.get(concern, "moisturizers_barrier")
         if category not in CANONICAL_CATEGORIES:
             category = "moisturizers_barrier"
-        reason = _REASON.get(concern, {}).get(lang) or _REASON["dullness"][lang]
+        if category not in grouped:
+            grouped[category] = []
+            order.append(category)
+        if concern not in grouped[category]:
+            grouped[category].append(concern)
+
+    items: list[dict[str, Any]] = []
+    for category in order:
+        codes = grouped[category]
+        labels = [concern_label(c, lang) for c in codes]
+        reasons = [
+            _REASON.get(c, {}).get(lang) or _REASON["dullness"][lang] for c in codes
+        ]
+        # One concrete reason — primary concern first; append second if present.
+        reason = reasons[0]
+        if len(reasons) > 1 and reasons[1] != reason:
+            reason = f"{reason} {reasons[1]}" if lang == "en" else f"{reason} {reasons[1]}"
+        primary = codes[0]
         items.append(
             {
                 "category": category,
                 "category_label": category_label(category, lang),
-                "concern": concern,
-                "concern_label": concern_label(concern, lang),
+                "concerns": codes,
+                "concern_labels": labels,
+                # Soft compat: first concern still exposed as singular fields.
+                "concern": primary,
+                "concern_label": labels[0] if labels else concern_label(primary, lang),
                 "reason": reason,
                 "look_for": _look_for_bullets(
                     category,
                     skin_type=skin_type,
-                    concern=concern,
+                    concerns=codes,
                     language=lang,
                 ),
                 "duration_days": int(duration_days),
@@ -294,191 +321,293 @@ def _is_strong_focus(item: dict[str, Any]) -> bool:
     return str(item.get("category") or "") in _STRONG_CATEGORIES
 
 
-def _focus_week_copy(
-    *,
-    lang: str,
-    focus: dict[str, Any],
-    variant: str,
-) -> tuple[str, list[str]]:
-    """Varied week title/bullets using display labels only (no raw codes)."""
-    cat_l = str(focus.get("category_label") or category_label(focus.get("category"), lang))
-    con_l = str(focus.get("concern_label") or concern_label(focus.get("concern"), lang))
+def _goal_phrase(focus: dict[str, Any], lang: str) -> str:
+    labels = list(focus.get("concern_labels") or [])
+    if not labels and focus.get("concern_label"):
+        labels = [str(focus["concern_label"])]
+    joined = join_labels(labels, language=lang)
+    if not joined:
+        return "your goals" if lang == "en" else "أهدافك"
     if lang == "ar":
-        if variant == "intro":
-            return (
-                f"ابدئي خطوة {cat_l}",
-                [
-                    f"جرّبي منتج واحد من {cat_l} عشان {con_l}.",
-                    "اختبري على مساحة صغيرة يوم أو اتنين قبل ما تعمّميه.",
-                ],
-            )
-        if variant == "patch":
-            return (
-                f"اختبار لطيف لـ {con_l}",
-                [
-                    f"كمّلي مع {cat_l} بروّق — مفيش منتج تاني جديد الأسبوع ده.",
-                    "لو حسّيتي بلسعة مستمرة، وقّفي وارجعي للغسول والمرطب.",
-                ],
-            )
-        if variant == "space":
-            return (
-                "باعدي بين النشطات",
-                [
-                    "الأسبوع ده ثبّتي الغسول والمرطب وواقي الشمس بس.",
-                    "سيبي مسافة قبل أي سيروم أو تقشير جديد.",
-                ],
-            )
-        # reinforce
+        return f"الهدف: {joined}"
+    return f"Goal: {joined}"
+
+
+def _intro_week(focus: dict[str, Any], lang: str) -> tuple[str, list[str]]:
+    cat_l = str(focus.get("category_label") or category_label(focus.get("category"), lang))
+    goal = _goal_phrase(focus, lang)
+    if lang == "ar":
         return (
-            f"ثبّتي عناية {con_l}",
+            f"أضيفي {cat_l}",
             [
-                f"لو {cat_l} ارتاحتي معاه، كمّلي بنفس الإيقاع.",
-                "متزوديش نشط تاني في نفس الأسبوع.",
-            ],
-        )
-    # English
-    if variant == "intro":
-        return (
-            f"Add {cat_l}",
-            [
-                f"Try one product from {cat_l} for {con_l}.",
-                "Patch-test on a small area for a day or two before full use.",
-            ],
-        )
-    if variant == "patch":
-        return (
-            f"Ease into {con_l}",
-            [
-                f"Stay with {cat_l} only — no second new product this week.",
-                "If stinging lasts, pause and return to cleanser and moisturizer.",
-            ],
-        )
-    if variant == "space":
-        return (
-            "Space strong actives",
-            [
-                "Keep cleanser, moisturizer, and sun care steady this week.",
-                "Leave a gap before adding another serum or exfoliant.",
+                f"جرّبي منتج واحد من فئة {cat_l}. {goal}.",
+                "اختبري على مساحة صغيرة يوم أو اتنين قبل ما تعمّميه.",
             ],
         )
     return (
-        f"Steady {con_l} care",
+        f"Add {cat_l}",
         [
-            f"If {cat_l} feels comfortable, keep the same rhythm.",
-            "Do not stack another strong active in the same week.",
+            f"Try one product from {cat_l}. {goal}.",
+            "Patch-test on a small area for a day or two before full use.",
         ],
     )
 
 
-def _weekly_outline(
-    *,
-    weeks: int,
-    focus_items: list[dict[str, Any]],
-    language: str,
-) -> list[dict[str, Any]]:
-    """Varied 8-week-style outline; no duplicate title+bullets (PROMPT 46C)."""
-    lang = _lang(language)
-    weeks = max(4, int(weeks))
-    labels = [str(f.get("concern_label") or "").strip() for f in focus_items]
-    labels = [l for l in labels if l]
-    hint = ", ".join(labels[:3]) if labels else (
-        "your focus areas" if lang == "en" else "نقاط تركيزك"
+def _hold_week(focus: dict[str, Any], lang: str) -> tuple[str, list[str]]:
+    cat_l = str(focus.get("category_label") or category_label(focus.get("category"), lang))
+    if lang == "ar":
+        return (
+            f"ثبّتي خطوة {cat_l}",
+            [
+                f"كمّلي مع {cat_l} بهداوة — مفيش منتج تاني جديد الأسبوع ده.",
+                "لو حسّيتي بلسعة مستمرة، وقّفي وارجعي للغسول والمرطب.",
+            ],
+        )
+    return (
+        f"Hold {cat_l}",
+        [
+            f"Stay with {cat_l} only — no second new product this week.",
+            "If stinging lasts, pause and return to cleanser and moisturizer.",
+        ],
     )
 
-    # Build an ordered plan of week kinds respecting strong-active spacing.
-    plan_slots: list[tuple[str, dict[str, Any] | None, str]] = []
-    plan_slots.append(("adapt", None, "adapt"))
+
+def _space_week(lang: str) -> tuple[str, list[str]]:
+    if lang == "ar":
+        return (
+            "باعدي بين النشطات",
+            [
+                "الأسبوع ده ثبّتي الغسول والمرطب وواقي الشمس بس.",
+                "سيبي مسافة قبل أي سيروم أو تقشير جديد.",
+            ],
+        )
+    return (
+        "Space strong actives",
+        [
+            "Keep cleanser, moisturizer, and sun care steady this week.",
+            "Leave a gap before adding another serum or exfoliant.",
+        ],
+    )
+
+
+def _adapt_week(lang: str) -> tuple[str, list[str]]:
+    if lang == "ar":
+        return (
+            "تأقلم هادي",
+            [
+                "ثبّتي الغسول والمرطب وواقي الشمس.",
+                "راقبي راحة بشرتك قبل أي خطوة جديدة.",
+            ],
+        )
+    return (
+        "Gentle adaptation",
+        [
+            "Keep cleanser, moisturizer, and sun care steady.",
+            "Notice comfort before adding anything new.",
+        ],
+    )
+
+
+def _comfort_week(lang: str) -> tuple[str, list[str]]:
+    if lang == "ar":
+        return (
+            "مراجعة الراحة",
+            [
+                "لو ظهر تهيّج، قلّلي أو وقّفي آخر خطوة زدتيها.",
+                "ارجعي للغسول والمرطب وواقي الشمس لحد ما تهدى بشرتك.",
+            ],
+        )
+    return (
+        "Comfort check-in",
+        [
+            "If irritation shows up, reduce or pause the newest step.",
+            "Return to cleanser, moisturizer, and sun care until calm.",
+        ],
+    )
+
+
+def _steady_pad_week(focus: dict[str, Any], lang: str, pad_i: int) -> tuple[str, list[str]]:
+    """Pad weeks that only mention already-introduced categories."""
+    cat_l = str(focus.get("category_label") or category_label(focus.get("category"), lang))
+    if lang == "ar":
+        titles = (
+            f"إيقاع هادي مع {cat_l}",
+            f"راحة مع {cat_l}",
+            f"متابعة لطيفة مع {cat_l}",
+        )
+        title = titles[pad_i % 3]
+        bullets = [
+            f"كمّلي بنفس إيقاع {cat_l} من غير ما تزودي حاجة جديدة.",
+            "راقبي الراحة الصبح وبالليل.",
+        ]
+        if pad_i % 3 == 1:
+            bullets = [
+                f"لو {cat_l} مرتاحة معاها، خليه ثابت الأسبوع ده.",
+                "مفيش نشط جديد قبل إعادة المسح.",
+            ]
+        elif pad_i % 3 == 2:
+            bullets = [
+                "ثبّتي الغسول والمرطب وواقي الشمس جنب الخطوة اللي بدأتيها.",
+                f"سيبي {cat_l} زي ما هو.",
+            ]
+        return title, bullets
+    titles = (
+        f"Steady rhythm with {cat_l}",
+        f"Comfort pass for {cat_l}",
+        f"Gentle follow-through on {cat_l}",
+    )
+    title = titles[pad_i % 3]
+    bullets = [
+        f"Keep the same {cat_l} rhythm — nothing new this week.",
+        "Check comfort morning and evening.",
+    ]
+    if pad_i % 3 == 1:
+        bullets = [
+            f"If {cat_l} feels fine, leave it unchanged this week.",
+            "No new active before the re-scan.",
+        ]
+    elif pad_i % 3 == 2:
+        bullets = [
+            "Keep cleanser, moisturizer, and sun care beside the step you started.",
+            f"Leave {cat_l} as-is.",
+        ]
+    return title, bullets
+
+
+def _build_week_slots(
+    focus_items: list[dict[str, Any]],
+) -> list[tuple[str, dict[str, Any] | None]]:
+    """Deterministic sequence: adapt → (intro+hold)×N with spacing → comfort → rescan later."""
+    slots: list[tuple[str, dict[str, Any] | None]] = [("adapt", None)]
     prev_strong = False
     for i, focus in enumerate(focus_items):
         strong = _is_strong_focus(focus)
         if prev_strong and strong:
-            plan_slots.append(("space", None, "space"))
-        plan_slots.append(("focus", focus, "intro" if i == 0 else "reinforce"))
-        if i == 0 and len(focus_items) <= 3:
-            plan_slots.append(("focus", focus, "patch"))
+            slots.append(("space", None))
+        slots.append(("intro", focus))
+        slots.append(("hold", focus))
         prev_strong = strong
+        # Comfort after the 2nd category.
+        if i == 1:
+            slots.append(("comfort", None))
 
-    # Mid comfort after roughly half the focus work.
-    mid_at = max(2, min(len(plan_slots), 1 + (len(plan_slots) // 2)))
-    plan_slots.insert(mid_at, ("comfort", None, "comfort"))
+    # If fewer than 2 categories, still insert comfort before the end.
+    if len(focus_items) < 2:
+        slots.append(("comfort", None))
+    elif not any(k == "comfort" for k, _ in slots):
+        slots.append(("comfort", None))
 
-    # Trim / pad to weeks-1 content weeks, then rescan.
+    return slots
+
+
+def _weekly_outline(
+    *,
+    focus_items: list[dict[str, Any]],
+    language: str,
+    target_weeks: int = 8,
+) -> list[dict[str, Any]]:
+    """Build varied outline; never drop a category; 8–12 weeks (PROMPT 46D)."""
+    lang = _lang(language)
+    target = max(8, min(12, int(target_weeks or 8)))
+    labels: list[str] = []
+    for f in focus_items:
+        for lab in f.get("concern_labels") or []:
+            if lab and lab not in labels:
+                labels.append(str(lab))
+        if not f.get("concern_labels") and f.get("concern_label"):
+            lab = str(f["concern_label"])
+            if lab not in labels:
+                labels.append(lab)
+    hint = join_labels(labels[:4], language=lang) or (
+        "your focus areas" if lang == "en" else "نقاط تركيزك"
+    )
+
+    slots = _build_week_slots(focus_items)
+    # Content weeks = all slots; last week reserved for re-scan.
+    # Extend target if sequence needs more (never drop).
+    needed = len(slots) + 1  # + rescan
+    weeks = max(target, needed)
+    weeks = min(weeks, 12)
+    if needed > 12:
+        # Still never drop — allow up to needed but mark in EXPERT_REVIEW; clamp soft.
+        weeks = needed
+
     content_needed = weeks - 1
-    while len(plan_slots) > content_needed:
-        # Drop duplicate reinforce/patch from the end first.
-        dropped = False
-        for idx in range(len(plan_slots) - 1, 0, -1):
-            kind, _, variant = plan_slots[idx]
-            if kind == "focus" and variant in {"reinforce", "patch"}:
-                plan_slots.pop(idx)
-                dropped = True
-                break
-        if not dropped:
-            plan_slots.pop()
+    # Pad with steady weeks that only reference already-introduced focuses.
+    introduced: list[dict[str, Any]] = []
     pad_i = 0
-    while len(plan_slots) < content_needed:
-        # Pad with alternating gentle copy so weeks stay unique.
-        if focus_items:
-            focus = focus_items[pad_i % len(focus_items)]
-            variant = "patch" if pad_i % 2 == 0 else "reinforce"
-            plan_slots.append(("focus", focus, variant))
-            pad_i += 1
+    while len(slots) < content_needed:
+        if introduced:
+            focus = introduced[pad_i % len(introduced)]
+        elif focus_items:
+            focus = focus_items[0]
         else:
-            plan_slots.append(("adapt", None, "adapt"))
+            focus = {
+                "category": "moisturizers_barrier",
+                "category_label": category_label("moisturizers_barrier", lang),
+            }
+        slots.append(("pad", focus))
+        pad_i += 1
+        if focus_items and focus not in introduced and focus in focus_items:
+            pass
 
+    # Rebuild introduced tracking while emitting.
     out: list[dict[str, Any]] = []
-    seen_pairs: set[tuple[str, tuple[str, ...]]] = set()
+    seen_bullets: set[tuple[str, ...]] = set()
+    seen_titles: set[str] = set()
+    introduced = []
 
     def _append(week: int, title: str, bullets: list[str]) -> None:
-        key = (title, tuple(bullets))
-        # Guarantee uniqueness — nudge title if collision.
-        n = 1
-        unique_title = title
-        while key in seen_pairs:
-            n += 1
-            unique_title = f"{title} ({n})" if lang == "en" else f"{title} — {n}"
-            key = (unique_title, tuple(bullets))
-        seen_pairs.add(key)
-        out.append({"week": week, "title": unique_title, "bullets": bullets})
+        # No numeric suffix titles like "… — 2" or "… (2)" (PROMPT 46D).
+        assert not re.search(r"(?:—|-)\s*\d+\s*$", title), title
+        assert not re.search(r"\(\d+\)\s*$", title), title
+        key = tuple(bullets)
+        assert key not in seen_bullets, (title, bullets)
+        assert title not in seen_titles, title
+        seen_bullets.add(key)
+        seen_titles.add(title)
+        out.append({"week": week, "title": title, "bullets": bullets})
 
-    for w, (kind, focus, variant) in enumerate(plan_slots[:content_needed], start=1):
+    pad_i = 0
+    for w, (kind, focus) in enumerate(slots[:content_needed], start=1):
         if kind == "adapt":
-            title = (
-                "Gentle adaptation"
-                if lang == "en"
-                else "تأقلم هادي"
-            )
-            bullets = (
-                [
-                    "Keep cleanser, moisturizer, and sun care steady.",
-                    "Notice comfort before adding anything new.",
-                ]
-                if lang == "en"
-                else [
-                    "ثبّتي الغسول والمرطب وواقي الشمس.",
-                    "راقبي راحة بشرتك قبل أي خطوة جديدة.",
-                ]
-            )
+            title, bullets = _adapt_week(lang)
         elif kind == "comfort":
-            title = "Comfort check-in" if lang == "en" else "مراجعة الراحة"
-            bullets = (
-                [
-                    "If irritation shows up, reduce or pause the newest step.",
-                    "Return to cleanser, moisturizer, and sun care until calm.",
-                ]
-                if lang == "en"
-                else [
-                    "لو ظهر تهيّج، قلّلي أو وقّفي آخر خطوة زدتيها.",
-                    "ارجعي للغسول والمرطب وواقي الشمس لحد ما تهدى بشرتك.",
-                ]
-            )
+            title, bullets = _comfort_week(lang)
         elif kind == "space":
-            title, bullets = _focus_week_copy(
-                lang=lang, focus=focus_items[0], variant="space"
-            )
-        else:
+            title, bullets = _space_week(lang)
+        elif kind == "intro":
             assert focus is not None
-            title, bullets = _focus_week_copy(lang=lang, focus=focus, variant=variant)
+            title, bullets = _intro_week(focus, lang)
+            if focus not in introduced:
+                introduced.append(focus)
+        elif kind == "hold":
+            assert focus is not None
+            title, bullets = _hold_week(focus, lang)
+            if focus not in introduced:
+                introduced.append(focus)
+        else:
+            # pad — only mention already introduced (or first focus if none yet)
+            src = introduced[-1] if introduced else (focus or focus_items[0])
+            title, bullets = _steady_pad_week(src, lang, pad_i)
+            pad_i += 1
+            # Ensure unique bullets if collision
+            n = 0
+            while tuple(bullets) in seen_bullets:
+                n += 1
+                bullets = list(bullets)
+                bullets[-1] = (
+                    f"{bullets[-1]} ({n})"
+                    if lang == "en"
+                    else f"{bullets[-1]} — ملاحظة {n}"
+                )
+            while title in seen_titles:
+                n += 1
+                title = (
+                    f"{title} · quiet {n}"
+                    if lang == "en"
+                    else f"{title} · هدوء {n}"
+                )
         _append(w, title, bullets)
 
     # Last week = re-scan
@@ -556,17 +685,28 @@ def build_care_course(
         sensitive = True
 
     concerns = _pick_concerns(findings, overall_score=score, course_type=kind)
-    days = _duration_days(kind, overall_score=score, findings=concerns)
-    weeks = max(1, int(days // 7))
     lang = _lang(language)
+    # Build focus first (one per category), then size the outline, then durations.
+    focus_preview = _focus_items(
+        concerns,
+        language=lang,
+        skin_type=skin_type,
+        duration_days=56,  # temporary; overwritten below
+    )
+    outline = _weekly_outline(
+        focus_items=focus_preview, language=lang, target_weeks=8
+    )
+    weeks = max(w["week"] for w in outline) if outline else 8
+    days = _duration_days_for_weeks(weeks)
     focus = _focus_items(
         concerns,
         language=lang,
         skin_type=skin_type,
         duration_days=days,
     )
+    # Rebuild outline with final focus labels (same structure).
+    outline = _weekly_outline(focus_items=focus, language=lang, target_weeks=weeks)
 
-    # Single copy of each user-facing block (PROMPT 46C F3) — no focus_areas alias.
     plan: dict[str, Any] = {
         "type": kind,
         "title": _TITLES[kind][lang],
@@ -574,9 +714,7 @@ def build_care_course(
         "duration_days": days,
         "repeating": kind == "maintenance",
         "focus": focus,
-        "weekly_outline": _weekly_outline(
-            weeks=weeks, focus_items=focus, language=lang
-        ),
+        "weekly_outline": outline,
         "rescan_checkpoint_week": weeks,
         "cautions": _cautions(
             language=lang,

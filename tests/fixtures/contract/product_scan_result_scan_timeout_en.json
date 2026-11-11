@@ -7,7 +7,7 @@
     "look_for": [
       {
         "ingredient_type": "clear on-pack ingredients",
-        "why": "So you can scan before buying."
+        "why": "So you can scan the list before you buy."
       },
       {
         "ingredient_type": "a texture that feels comfortable",
@@ -31,6 +31,6 @@
     "watch_out": [
       "Listed sensitivity: high sensitivity listed on your profile"
     ],
-    "why": "So you can scan before buying."
+    "why": "So you can scan the list before you buy."
   }
 }
