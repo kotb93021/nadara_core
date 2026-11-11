@@ -4,6 +4,8 @@
     "If pregnant or nursing, skip strong actives and ask your clinician what fits.",
     "Findings look intense or lasting — see a dermatologist for personal guidance."
   ],
+  "current_day": 1,
+  "current_week": 1,
   "disclaimer": "General Ciloria care-course guidance — not a substitute for specialist advice.",
   "duration_days": 56,
   "duration_weeks": 8,
@@ -205,6 +207,13 @@
         "week": 8
       }
     ]
+  },
+  "progress": {
+    "current_day": 1,
+    "current_week": 1,
+    "duration_days": 56,
+    "duration_weeks": 8,
+    "fraction": 0.0179
   },
   "repeating": false,
   "rescan_checkpoint_week": 8,

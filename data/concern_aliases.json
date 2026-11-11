@@ -1,0 +1,12 @@
+{
+  "acne": ["acne", "حبوب", "بثور", "acne-prone", "breakouts", "pimples"],
+  "dryness": ["dryness", "dry", "جفاف", "dehydrated", "dehydration"],
+  "oiliness": ["oiliness", "oily", "دهنية", "دهن", "shine", "لمعان", "oil"],
+  "dullness": ["dullness", "dull", "بهتان", "radiance", "glow", "إشراق"],
+  "sensitivity": ["sensitivity", "sensitive", "حساسية", "حساسة", "irritation"],
+  "pigmentation": ["pigmentation", "pigment", "بقع", "تصبغ", "dark spots", "melasma"],
+  "redness": ["redness", "red", "احمرار", "flushing"],
+  "texture": ["texture", "uneven texture", "ملمس", "rough", "bumpy", "pores", "مسام"],
+  "dark_circles": ["dark_circles", "dark circles", "هالات", "under-eye"],
+  "fine_lines": ["fine_lines", "fine lines", "خطوط", "wrinkles", "تجاعيد"]
+}

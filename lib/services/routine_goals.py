@@ -32,33 +32,30 @@ FACE_GOAL_CODES: tuple[str, ...] = (
     "fine_lines",
 )
 
-_FACE_FINDING_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("acne", ("acne", "حبوب", "بثور", "pimple")),
-    (
-        "pigmentation",
-        ("pigment", "dark spot", "dark_spot", "بقع", "تصبغ", "melasma"),
-    ),
-    ("hydration", ("dry", "dryness", "hydrat", "جفاف", "dehydr")),
-    ("radiance", ("dull", "radiance", "glow", "بهتان", "إشراق", "اشراق")),
-    ("oil_control", ("pore", "oil", "shine", "sebum", "مسام", "لمعان", "دهن")),
-    (
-        "sensitivity",
-        ("redness", "sensitiv", "irritat", "احمرار", "حساس"),
-    ),
-    ("fine_lines", ("fine line", "wrinkle", "aging", "تجاعيد", "خطوط")),
-)
-
-
-def _norm_blob(parts: list[Any]) -> str:
-    return " ".join(str(p or "") for p in parts).casefold()
+# Canonical concern code → routine goal code (PROMPT 46B — no display-text match).
+_CONCERN_TO_GOAL: dict[str, str] = {
+    "acne": "acne",
+    "pigmentation": "pigmentation",
+    "dryness": "hydration",
+    "dullness": "radiance",
+    "oiliness": "oil_control",
+    "sensitivity": "sensitivity",
+    "redness": "sensitivity",
+    "texture": "radiance",
+    "dark_circles": "radiance",
+    "fine_lines": "fine_lines",
+}
 
 
 def derive_goals_from_face_scan(scan: FaceScan) -> list[str]:
-    """Map face-scan findings / scores / concerns onto goal codes."""
-    concerns = list(getattr(scan, "concerns", None) or [])
-    summary = getattr(scan, "summary", "") or ""
-    advice = getattr(scan, "advice", "") or ""
-    blob = _norm_blob([*concerns, summary, advice])
+    """Map face-scan concern CODES + scores onto goal codes.
+
+    Concerns are normalized via data/concern_aliases.json so Arabic or English
+    stored labels both yield English codes before goal mapping.
+    """
+    from lib.services.concern_normalize import normalize_concerns
+
+    concerns = normalize_concerns(list(getattr(scan, "concerns", None) or []))
 
     # Score heuristics: lower scores (1-10, higher=better for acne/pigmentation/
     # radiance in this schema) suggest a goal when clearly weak.
@@ -69,23 +66,28 @@ def derive_goals_from_face_scan(scan: FaceScan) -> list[str]:
     }
 
     hits: list[str] = []
-    for code, needles in _FACE_FINDING_MAP:
-        if any(n in blob for n in needles):
-            hits.append(code)
-            continue
-        if code == "acne" and 0 < scores["acne"] <= 5:
-            hits.append(code)
-        elif code == "pigmentation" and 0 < scores["pigmentation"] <= 5:
-            hits.append(code)
-        elif code == "radiance" and 0 < scores["radiance"] <= 5:
-            hits.append(code)
+    for concern in concerns:
+        goal = _CONCERN_TO_GOAL.get(concern)
+        if goal and goal not in hits:
+            hits.append(goal)
+
+    if 0 < scores["acne"] <= 5 and "acne" not in hits:
+        hits.append("acne")
+    if 0 < scores["pigmentation"] <= 5 and "pigmentation" not in hits:
+        hits.append("pigmentation")
+    if 0 < scores["radiance"] <= 5 and "radiance" not in hits:
+        hits.append("radiance")
+
+    # Unknown / empty concerns must still yield a non-empty goal set.
+    if not hits:
+        hits = ["radiance"]
 
     # Preserve FACE_GOAL_CODES order, unique.
     ordered: list[str] = []
     for code in FACE_GOAL_CODES:
         if code in hits and code not in ordered:
             ordered.append(code)
-    return ordered
+    return ordered or ["radiance"]
 
 
 def latest_face_scan(session: Session, user_id: int) -> FaceScan | None:

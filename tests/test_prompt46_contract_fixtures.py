@@ -128,7 +128,63 @@ def build_all_fixtures(
         assert r.status_code >= 400, r.text
         body = r.json()
         assert body.get("code") == "needs_better_photo", body
+        assert isinstance(body.get("guidance"), dict), body
+        assert body["guidance"].get("look_for"), body
         out[f"product_scan_result_needs_better_photo_{lang}.json"] = body
+
+    # --- scan_timeout / AI failure (PROMPT 46B — guidance on every scan error) ---
+    import asyncio
+
+    async def _timeout(*_a, **_k):
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr("main._analyze_ingredients_with_retry", _timeout)
+    for lang in ("en", "ar"):
+        tok = _ready(client, session, f"p46.scan.timeout.{lang}@example.com")
+        r = client.post(
+            "/scan/analyze",
+            headers=auth_header(tok),
+            data={
+                "ingredients_text": "PRODUCT: Timeout Cream\nAqua, Glycerin",
+                "language": lang,
+            },
+        )
+        assert r.status_code == 504, r.text
+        body = r.json()
+        assert body.get("code") == "scan_timeout", body
+        assert isinstance(body.get("guidance"), dict), body
+        assert body["guidance"].get("look_for"), body
+        out[f"product_scan_result_scan_timeout_{lang}.json"] = body
+
+    async def _boom(*_a, **_k):
+        raise RuntimeError("ai down")
+
+    monkeypatch.setattr("main._analyze_ingredients_with_retry", _boom)
+    for lang in ("en", "ar"):
+        tok = _ready(client, session, f"p46.scan.ai.{lang}@example.com")
+        r = client.post(
+            "/scan/analyze",
+            headers=auth_header(tok),
+            data={
+                "ingredients_text": "PRODUCT: Boom Serum\nAqua, Glycerin",
+                "language": lang,
+            },
+        )
+        assert r.status_code == 502, r.text
+        body = r.json()
+        assert body.get("code") == "server_error_retry", body
+        assert isinstance(body.get("guidance"), dict), body
+        assert body["guidance"].get("look_for"), body
+        out[f"product_scan_result_server_error_{lang}.json"] = body
+
+    # Restore successful analyze path for later fixtures.
+    _fake = _fake_analyze_factory()
+    monkeypatch.setattr("main.analyze_ingredients", _fake)
+
+    async def _retry_ok(*args, **kwargs):
+        return await asyncio.to_thread(_fake, *args, **kwargs)
+
+    monkeypatch.setattr("main._analyze_ingredients_with_retry", _retry_ok)
 
     # --- scan history (brand + type display) ---
     for lang in ("en", "ar"):

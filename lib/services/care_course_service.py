@@ -40,14 +40,40 @@ def latest_face_scan(session: Session, user_id: int) -> FaceScan | None:
 def course_to_dict(row: UserCourse) -> dict[str, Any]:
     plan = dict(row.plan_json or {})
     focus = list(row.focus or []) or list(plan.get("focus") or plan.get("focus_areas") or [])
+    duration_days = int(
+        plan.get("duration_days") or (int(row.duration_weeks or 0) * 7) or 0
+    )
+    # Progress fields (PROMPT 46B Part 4) — computed from start_at.
+    current_day = 1
+    current_week = 1
+    if row.start_at is not None:
+        start = row.start_at
+        if getattr(start, "tzinfo", None) is not None:
+            start = start.replace(tzinfo=None)
+        elapsed = max(0, (datetime.utcnow() - start).days)
+        current_day = elapsed + 1
+        if duration_days > 0:
+            current_day = min(current_day, duration_days)
+        current_week = (elapsed // 7) + 1
+        weeks = int(row.duration_weeks or 0) or max(1, (duration_days + 6) // 7)
+        current_week = min(max(1, current_week), weeks)
+    progress = {
+        "current_day": current_day,
+        "current_week": current_week,
+        "duration_days": duration_days,
+        "duration_weeks": int(row.duration_weeks or 0),
+        "fraction": round(current_day / duration_days, 4) if duration_days else 0.0,
+    }
     return {
         "id": row.id,
         "type": row.type,
         "status": row.status,
         "start_at": row.start_at.isoformat() if row.start_at else None,
         "duration_weeks": row.duration_weeks,
-        "duration_days": plan.get("duration_days")
-        or (int(row.duration_weeks or 0) * 7),
+        "duration_days": duration_days,
+        "current_day": current_day,
+        "current_week": current_week,
+        "progress": progress,
         "focus": focus,
         "linked_face_scan_id": row.linked_face_scan_id,
         "title": plan.get("title"),
@@ -100,9 +126,11 @@ def start_care_course(
     skin_type = profile.skin_type if profile else None
     sensitivity = profile.sensitivity_level if profile else None
 
+    from lib.services.concern_normalize import normalize_concerns
+
     plan = build_care_course(
         overall_score=overall,
-        issue_codes=list(face.concerns or []),
+        issue_codes=normalize_concerns(list(face.concerns or [])),
         skin_type=skin_type,
         sensitivity=sensitivity,
         cycle_phase=cycle_phase,

@@ -291,33 +291,45 @@ def test_reserve_release_unit(session):
 
 
 def test_parallel_at_remaining_one(client, session):
+    """Deterministic: with 1 slot left, a second send while the first is
+    in-flight must not also succeed (PROMPT 46B — was sleep-race flaky).
+    """
     token = _user(client, session, "chat.parallel@example.com", "standard")
     # Burn 2 of 3.
     with patch("main.generate_settled_reply", return_value="ok"):
         assert _send(client, token, message="a").status_code == 200
         assert _send(client, token, message="b").status_code == 200
 
-    # Slow generator so both hit reserve/in-flight together.
+    import threading
     import time
 
-    def _slow(*_a, **_k):
-        time.sleep(0.35)
-        return "رد متزامن"
-
+    first_entered = threading.Event()
+    release_first = threading.Event()
     results: list[int] = []
 
-    def _worker(msg: str) -> int:
-        with patch("main.generate_settled_reply", side_effect=_slow):
-            return _send(client, token, message=msg).status_code
+    def _block_until_released(*_a, **_k):
+        first_entered.set()
+        assert release_first.wait(timeout=3.0)
+        time.sleep(0.05)
+        return "رد متزامن"
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        futs = [pool.submit(_worker, "p1"), pool.submit(_worker, "p2")]
-        results = [f.result() for f in futs]
+    def _first() -> None:
+        with patch("main.generate_settled_reply", side_effect=_block_until_released):
+            results.append(_send(client, token, message="p1").status_code)
 
-    # One succeeds (200); the other is in-flight 429 or limit 403.
+    t = threading.Thread(target=_first)
+    t.start()
+    assert first_entered.wait(timeout=3.0), "first send never entered generator"
+    # First holds the last quota/in-flight slot — second must be rejected.
+    with patch("main.generate_settled_reply", return_value="should-not-run"):
+        results.append(_send(client, token, message="p2").status_code)
+    release_first.set()
+    t.join(timeout=5.0)
+    assert not t.is_alive()
+
     assert 200 in results
     assert results.count(200) == 1
-    assert all(code in {200, 429, 403} for code in results)
+    assert all(code in {200, 429, 403} for code in results), results
     used = _status(client, token).json()["used"]
     assert used == 3  # 2 prior + 1 success
 

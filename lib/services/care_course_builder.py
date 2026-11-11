@@ -9,10 +9,12 @@ from __future__ import annotations
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
+from lib.services.concern_normalize import normalize_concern, normalize_concerns
 from lib.services.ingredient_guidance import guidance_for_category
 from lib.services.routine_taxonomy import CANONICAL_CATEGORIES
 
 # Concern codes derived from face-scan findings (NOT product categories).
+# Includes builder-only "barrier" (not a face-scan alias code).
 CONCERN_CODES: tuple[str, ...] = (
     "acne",
     "pigmentation",
@@ -22,43 +24,24 @@ CONCERN_CODES: tuple[str, ...] = (
     "sensitivity",
     "texture",
     "barrier",
+    "redness",
+    "dark_circles",
+    "fine_lines",
 )
 
-_ISSUE_ALIASES: dict[str, str] = {
-    "acne": "acne",
-    "blemishes": "acne",
-    "breakouts": "acne",
-    "حبوب": "acne",
-    "بثور": "acne",
-    "pigmentation": "pigmentation",
-    "dark_spots": "pigmentation",
-    "uneven_tone": "pigmentation",
-    "بقع": "pigmentation",
-    "تصبغ": "pigmentation",
-    "dullness": "dullness",
-    "radiance": "dullness",
-    "glow": "dullness",
-    "بهتان": "dullness",
-    "dehydration": "dryness",
-    "dryness": "dryness",
-    "dry": "dryness",
-    "جفاف": "dryness",
-    "oiliness": "oiliness",
-    "oily": "oiliness",
-    "shine": "oiliness",
-    "pores": "oiliness",
-    "لمعان": "oiliness",
-    "دهنية": "oiliness",
-    "redness": "sensitivity",
-    "sensitivity": "sensitivity",
-    "irritation": "sensitivity",
-    "احمرار": "sensitivity",
-    "texture": "texture",
-    "roughness": "texture",
-    "مسام": "texture",
+# Extra aliases not in data/concern_aliases.json (builder-only codes).
+_BUILDER_EXTRA: dict[str, str] = {
     "barrier": "barrier",
     "tightness": "barrier",
     "flaky": "barrier",
+    "blemishes": "acne",
+    "breakouts": "acne",
+    "dark_spots": "pigmentation",
+    "uneven_tone": "pigmentation",
+    "radiance": "dullness",
+    "glow": "dullness",
+    "roughness": "texture",
+    "aging": "fine_lines",
 }
 
 # Concern → preferred product category (official 8).
@@ -69,8 +52,11 @@ _CONCERN_TO_CATEGORY: dict[str, str] = {
     "dryness": "moisturizers_barrier",
     "oiliness": "cleansers_removers",
     "sensitivity": "moisturizers_barrier",
+    "redness": "moisturizers_barrier",
     "texture": "exfoliators",
     "barrier": "moisturizers_barrier",
+    "dark_circles": "eye_care",
+    "fine_lines": "serums_treatments",
 }
 
 # Short reason copy keyed by concern. Reviewed offline — see docs/EXPERT_REVIEW.md.
@@ -106,6 +92,18 @@ _REASON: dict[str, dict[str, str]] = {
     "barrier": {
         "en": "Barrier comfort is the priority so skin feels calmer day to day.",
         "ar": "راحة الحاجز أولوية عشان البشرة تحس بهدوء يوم ورا يوم.",
+    },
+    "redness": {
+        "en": "Redness cues keep this category gentle and simple.",
+        "ar": "إشارات الاحمرار تخلي الفئة دي لطيفة وبسيطة.",
+    },
+    "dark_circles": {
+        "en": "Under-eye cues steer this step toward a softer eye-area look.",
+        "ar": "إشارات الهالات توجّه الخطوة دي نحو مظهر ألطف حول العين.",
+    },
+    "fine_lines": {
+        "en": "Fine-line cues keep this category supportive and never aggressive.",
+        "ar": "إشارات الخطوط الدقيقة تخلي الفئة دي داعمة من غير قسوة.",
     },
 }
 
@@ -150,17 +148,25 @@ def course_types_for_score(overall_score: Any) -> tuple[str, ...]:
 
 
 def normalize_issue_codes(issue_codes: list[str] | None) -> list[str]:
+    """Normalize via data/concern_aliases.json (+ builder-only extras)."""
     out: list[str] = []
     seen: set[str] = set()
     for raw in issue_codes or []:
-        key = str(raw or "").strip().lower().replace(" ", "_")
-        concern = _ISSUE_ALIASES.get(key) or (
-            key if key in CONCERN_CODES else None
-        )
+        key = str(raw or "").strip().lower().replace(" ", "_").replace("-", "_")
+        concern = normalize_concern(raw) or _BUILDER_EXTRA.get(key)
+        if concern is None and key in CONCERN_CODES:
+            concern = key
+        # Map redness → sensitivity category path still uses redness code.
         if concern is None or concern in seen:
             continue
         seen.add(concern)
         out.append(concern)
+    # Also accept already-normalized lists from normalize_concerns.
+    if not out:
+        for code in normalize_concerns(list(issue_codes or [])):
+            if code not in seen:
+                seen.add(code)
+                out.append(code)
     return out
 
 

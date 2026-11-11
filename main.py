@@ -1346,6 +1346,8 @@ def _personalize_scan_text(text: str, user_name: str) -> str:
 
 
 def _latest_face_concerns(session: Session, user_id: int) -> list[str]:
+    from lib.services.concern_normalize import normalize_concerns
+
     row = session.exec(
         select(FaceScan)
         .where(FaceScan.user_id == user_id)
@@ -1353,7 +1355,7 @@ def _latest_face_concerns(session: Session, user_id: int) -> list[str]:
     ).first()
     if row is None:
         return []
-    return [str(c) for c in (row.concerns or []) if str(c).strip()]
+    return normalize_concerns(list(row.concerns or []))
 
 
 def _guidance_for_scan(
@@ -1398,6 +1400,41 @@ def _guidance_for_scan(
         category=str(raw.get("category") or "general"),
         why=str(raw.get("why") or ""),
         scan_next=str(raw.get("scan_next") or ""),
+    )
+
+
+def _scan_error_language(language: str | None, user: User | None = None) -> str:
+    """Prefer explicit form/body language; else middleware query/Accept-Language."""
+    if language and str(language).strip():
+        return resolve_request_language(language, user)
+    from lib.services.api_errors import current_error_language
+
+    return current_error_language()
+
+
+def _raise_scan_error(
+    status_code: int,
+    code: str,
+    *,
+    language: str,
+    skin_type: str | None,
+    concerns: list[str] | None,
+    sensitivity_level: str | None = None,
+) -> None:
+    """Raise scan api_error with additive generic guidance (PROMPT 46B)."""
+    guidance = _guidance_for_scan(
+        skin_type=skin_type,
+        concerns=concerns,
+        harmful_ingredients=None,
+        sensitivity_level=sensitivity_level,
+        language=language,
+        category="general",
+    )
+    raise api_error(
+        status_code,
+        code,
+        language=language,
+        extra={"guidance": guidance.model_dump()},
     )
 
 
@@ -1541,7 +1578,15 @@ async def analyze_scan(
     if image is not None:
         image_bytes = await image.read()
         if not image_bytes:
-            raise api_error(status.HTTP_400_BAD_REQUEST, "empty_image")
+            lang = _scan_error_language(language, user)
+            _raise_scan_error(
+                status.HTTP_400_BAD_REQUEST,
+                "empty_image",
+                language=lang,
+                skin_type=getattr(skin_profile, "skin_type", None),
+                concerns=_latest_face_concerns(session, user_id),
+                sensitivity_level=getattr(skin_profile, "sensitivity_level", None),
+            )
         _enforce_max_image_size(image_bytes)
         mime_type = image.content_type or "image/jpeg"
         try:
@@ -1553,7 +1598,16 @@ async def analyze_scan(
                 mime_type,
             )
         except Exception as exc:
-            raise _http_502(exc, context="scan OCR extract_package_from_image") from exc
+            logger.exception("scan OCR (%s)", type(exc).__name__)
+            lang = _scan_error_language(language, user)
+            _raise_scan_error(
+                status.HTTP_502_BAD_GATEWAY,
+                "server_error_retry",
+                language=lang,
+                skin_type=getattr(skin_profile, "skin_type", None),
+                concerns=_latest_face_concerns(session, user_id),
+                sensitivity_level=getattr(skin_profile, "sensitivity_level", None),
+            )
 
         detected_product_name = (ocr.product_name or "").strip()
         detected_brand = (ocr.brand or "").strip()
@@ -1593,22 +1647,14 @@ async def analyze_scan(
 
     if not resolved_ingredients:
         # Structured tip result — never a bare Arabic string / HTML 500.
-        # PROMPT 46 C2 — still attach non-empty educational guidance.
-        lang = resolve_request_language(language, user)
-        face_concerns = _latest_face_concerns(session, user_id)
-        guidance = _guidance_for_scan(
-            skin_type=getattr(skin_profile, "skin_type", None),
-            concerns=face_concerns,
-            harmful_ingredients=None,
-            sensitivity_level=getattr(skin_profile, "sensitivity_level", None),
-            language=lang,
-            category="general",
-        )
-        raise api_error(
+        lang = _scan_error_language(language, user)
+        _raise_scan_error(
             status.HTTP_400_BAD_REQUEST,
             "needs_better_photo",
             language=lang,
-            extra={"guidance": guidance.model_dump()},
+            skin_type=getattr(skin_profile, "skin_type", None),
+            concerns=_latest_face_concerns(session, user_id),
+            sensitivity_level=getattr(skin_profile, "sensitivity_level", None),
         )
 
     skin_type = skin_profile.skin_type.strip().lower()
@@ -1713,9 +1759,24 @@ async def analyze_scan(
         )
     except asyncio.TimeoutError as exc:
         logger.warning("scan analyze_ingredients timed out after %ss", SCAN_ANALYZE_TIMEOUT_SECONDS)
-        raise api_error(status.HTTP_504_GATEWAY_TIMEOUT, "scan_timeout") from exc
+        _raise_scan_error(
+            status.HTTP_504_GATEWAY_TIMEOUT,
+            "scan_timeout",
+            language=response_language,
+            skin_type=skin_type,
+            concerns=face_concerns,
+            sensitivity_level=sensitivity_level,
+        )
     except Exception as exc:
-        raise _http_502(exc, context="scan analyze_ingredients") from exc
+        logger.exception("scan analyze_ingredients (%s)", type(exc).__name__)
+        _raise_scan_error(
+            status.HTTP_502_BAD_GATEWAY,
+            "server_error_retry",
+            language=response_language,
+            skin_type=skin_type,
+            concerns=face_concerns,
+            sensitivity_level=sensitivity_level,
+        )
 
     analysis["recommended_alternatives"] = []
 
@@ -3080,6 +3141,8 @@ async def analyze_face_scan(
     if estimated_age < 14 or estimated_age > 80:
         estimated_age = 0
 
+    from lib.services.concern_normalize import normalize_concerns
+
     row = FaceScan(
         user_id=user_id,
         acne_score=int(analysis.get("acne_score") or 0),
@@ -3089,7 +3152,7 @@ async def analyze_face_scan(
         estimated_skin_age=estimated_age,
         summary=str(analysis.get("summary") or ""),
         advice=str(analysis.get("advice") or ""),
-        concerns=list(analysis.get("concerns") or []),
+        concerns=normalize_concerns(list(analysis.get("concerns") or [])),
     )
     session.add(row)
     session.commit()
@@ -3112,6 +3175,8 @@ async def analyze_face_scan(
     except Exception:
         logger.exception("points on face scan failed (non-fatal)")
 
+    from lib.services.concern_normalize import normalize_concerns
+
     return FaceScanResponse(
         face_scan_id=row.face_scan_id or 0,
         acne_score=row.acne_score,
@@ -3121,7 +3186,7 @@ async def analyze_face_scan(
         estimated_skin_age=int(getattr(row, "estimated_skin_age", 0) or 0),
         summary=row.summary,
         advice=row.advice,
-        concerns=list(row.concerns or []),
+        concerns=normalize_concerns(list(row.concerns or [])),
         scan_date=row.scan_date,
     )
 
@@ -3131,6 +3196,8 @@ def face_scan_history(
     user: User = require_tier("standard"),
     session: Session = Depends(get_session),
 ):
+    from lib.services.concern_normalize import normalize_concerns
+
     user_id = user.user_id or 0
     rows = session.exec(
         select(FaceScan)
@@ -3148,7 +3215,7 @@ def face_scan_history(
             estimated_skin_age=int(getattr(row, "estimated_skin_age", 0) or 0),
             summary=row.summary,
             advice=row.advice,
-            concerns=list(row.concerns or []),
+            concerns=normalize_concerns(list(row.concerns or [])),
             scan_date=row.scan_date,
         )
         for row in rows
@@ -3250,6 +3317,9 @@ class CareCourseOut(BaseModel):
     start_at: str | None = None
     duration_weeks: int
     duration_days: int = 0
+    current_day: int = 1
+    current_week: int = 1
+    progress: dict = {}
     focus: list = []
     linked_face_scan_id: int | None = None
     title: str | None = None

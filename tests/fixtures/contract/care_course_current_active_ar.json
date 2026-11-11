@@ -4,6 +4,8 @@
     "لو حامل أو مرضعة، تجنّبي النشطات القوية واسألي أخصائيتكِ إيه المناسب.",
     "الإشارات قوية أو مستمرة — راجعي طبيبة جلدية لإرشاد شخصي."
   ],
+  "current_day": 1,
+  "current_week": 1,
   "disclaimer": "إرشاد عام لكورس عناية سيلوريا — مش بديل عن استشارة متخصصة.",
   "duration_days": 56,
   "duration_weeks": 8,
@@ -205,6 +207,13 @@
         "week": 8
       }
     ]
+  },
+  "progress": {
+    "current_day": 1,
+    "current_week": 1,
+    "duration_days": 56,
+    "duration_weeks": 8,
+    "fraction": 0.0179
   },
   "repeating": false,
   "rescan_checkpoint_week": 8,

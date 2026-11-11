@@ -212,26 +212,18 @@ def _norm_skin(skin_type: str | None) -> str:
 
 
 def _norm_concerns(concerns: list[Any] | None) -> list[str]:
+    from lib.services.concern_normalize import normalize_concerns
+
+    # Prefer canonical English codes (PROMPT 46B). Keep unknown tokens as-is
+    # only when they already look like short English keys used by guidance maps.
+    codes = normalize_concerns(list(concerns or []))
+    if codes:
+        return codes
     out: list[str] = []
-    mapping = {
-        "حبوب": "acne",
-        "acne": "acne",
-        "تصبغات": "pigmentation",
-        "pigmentation": "pigmentation",
-        "جفاف": "dryness",
-        "dryness": "dryness",
-        "تجاعيد": "aging",
-        "aging": "aging",
-        "احمرار": "redness",
-        "redness": "redness",
-    }
     for item in concerns or []:
-        key = str(item or "").strip().lower()
-        if not key:
-            continue
-        mapped = mapping.get(key, key)
-        if mapped not in out:
-            out.append(mapped)
+        key = str(item or "").strip().lower().replace(" ", "_")
+        if key and key.isascii() and key not in out:
+            out.append(key)
     return out
 
 

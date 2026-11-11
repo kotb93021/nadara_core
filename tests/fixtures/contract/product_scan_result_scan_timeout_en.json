@@ -1,0 +1,36 @@
+{
+  "code": "scan_timeout",
+  "detail": "Analysis took too long. Please try again or take a clearer photo.",
+  "guidance": {
+    "category": "general",
+    "disclaimer": "This is general educational guidance — not a medical diagnosis or a product recommendation.",
+    "look_for": [
+      {
+        "ingredient_type": "clear on-pack ingredients",
+        "why": "So you can scan before buying."
+      },
+      {
+        "ingredient_type": "niacinamide",
+        "why": "Helps with the look of pores and oiliness feel."
+      },
+      {
+        "ingredient_type": "light humectants like glycerin",
+        "why": "Hydration without a heavy feel."
+      },
+      {
+        "ingredient_type": "gel / light lotion textures",
+        "why": "Less likely to feel greasy on oily skin."
+      },
+      {
+        "ingredient_type": "non-comedogenic (on-pack claim)",
+        "why": "Treat the claim as a search hint — not a guarantee."
+      }
+    ],
+    "scan_next": "When you find a product that fits, scan it in the app before adding it to your routine.",
+    "texture_tip": "Try a gel or light lotion — if it feels oily, refine cleansing rather than piling on heavy cream.",
+    "watch_out": [
+      "Listed sensitivity: high sensitivity listed on your profile"
+    ],
+    "why": "So you can scan before buying."
+  }
+}
