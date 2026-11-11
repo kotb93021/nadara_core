@@ -75,7 +75,7 @@ def test_course_context_block_includes_plan(session: Session):
         user_id=user.user_id or 0,
         type="care",
         duration_weeks=plan["duration_weeks"],
-        focus=plan["focus_areas"],
+        focus=plan["focus"],
         status="active",
         linked_face_scan_id=face.face_scan_id,
         plan_json=plan,

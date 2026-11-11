@@ -6,12 +6,15 @@ Use this file + code comments instead of embedding `TODO(expert-review)` in copy
 | Key | Where used | What needs review |
 |-----|------------|-------------------|
 | care_course.reason.* | `lib/services/care_course_builder.py` `_REASON` | Concern→reason one-liners (ar/en) |
-| care_course.weekly_outline | `care_course_builder.py` `_weekly_outline` | Week titles + bullets |
+| care_course.weekly_outline | `care_course_builder.py` `_weekly_outline` | Week titles + bullets (adapt / intro / patch / space / comfort / re-scan) |
+| care_course.duration | `care_course_builder.py` `_duration_days` | Default care 56d (severe) / 42d; maintenance 28d — scale with focus count via week slots |
 | care_course.cautions | `care_course_builder.py` `_cautions` | Retinoid/pregnancy/derm lines |
 | care_course.disclaimer | `care_course_builder.py` `build_care_course` | Footer disclaimer |
 | care_course.titles | `care_course_builder.py` `_TITLES` | Course titles |
+| care_course.display_labels | `data/display_labels.json` | Category + concern display names (ar/en) |
 | guidance.category_nudge | `lib/services/ingredient_guidance.py` `_CATEGORY_NUDGE` | Per-category type/why |
-| guidance.skin_look_for | `ingredient_guidance.py` `_skin_look_for_rows` | Look-for by skin type |
+| guidance.category_extra | `ingredient_guidance.py` `_CATEGORY_EXTRA` | New category-only look_for bullets (PROMPT 46C) |
+| guidance.skin_look_for | `ingredient_guidance.py` `_skin_look_for_rows` | Look-for by skin type (tagged; oily greasy lines must not leak to dry/sensitive) |
 | guidance.concern_rows | `ingredient_guidance.py` `_concern_rows` | Look-for by concern |
 | guidance.texture_tip | `ingredient_guidance.py` `_TEXTURE_TIP` | Texture tips |
 | guidance.disclaimer | `ingredient_guidance.py` `_DISCLAIMER` | Educational disclaimer |
@@ -21,3 +24,39 @@ Use this file + code comments instead of embedding `TODO(expert-review)` in copy
 | guidance.why_scan_next | `ingredient_guidance.py` `build_scan_guidance` | Top-level why + scan_next lines |
 | chat.brand_ban_fallback | `chat_brand_ban.py` | Brand-ban refusal fallback copy |
 | chat.safety_assurance | `chat_safety_assurance.py` | Assurance fallback copy |
+
+## PROMPT 46C — new category-appropriate look_for bullets (`_CATEGORY_EXTRA`)
+
+Each bullet is category-tagged only (skin `*`). Plain language; no brand names; no medical claims; no «آمن» / "safe".
+
+| Category | EN type | EN why | AR type | AR why |
+|----------|---------|--------|---------|--------|
+| cleansers_removers | creamy or gentle gel cleanser | Cleanses while keeping skin comfortable. | غسول كريمي أو جل لطيف | ينضّف وبيرطب إحساس البشرة في نفس الوقت. |
+| cleansers_removers | without harsh sulfates if skin feels dry | Strong surfactants can leave skin feeling stripped. | من غير كبريتات قاسية لو بشرتك ناشفة | السرفكتانت القوي ممكن ينشّف زيادة. |
+| toners_mists | toner with humectants like glycerin | Hydrates without a sticky finish. | تونر فيه مرطبات زي الجليسرين | بيرطّب من غير ما يلمّع زيادة. |
+| toners_mists | calming mist as needed | Not a substitute for moisturizer. | رذاذ مهدّئ للاستخدام حسب الحاجة | مش بديل عن المرطب. |
+| serums_treatments | one new serum at a time | So you can tell what suits you. | سيروم واحد جديد في المرة | عشان تعرفي إيه اللي ناسبك. |
+| serums_treatments | gentle evening starts | Evenings are calmer if you feel a mild warmth. | بدايات هادية بالليل | الليل أهدى لو في إحساس دفء خفيف. |
+| exfoliators | exfoliate about twice a week to start | Increase only if skin stays comfortable. | تقشير مرتين في الأسبوع كبداية | زوّدي بس لو بشرتك مرتاحة. |
+| exfoliators | mild formulas — not a strong nightly peel | Strong daily peeling can bother skin. | صيغ لطيفة مش مقشّرة بقوة كل ليلة | التقشير اليومي القوي ممكن يضايق. |
+| moisturizers_barrier | moisturizer with ceramides or panthenol | Supports a soft, comfortable skin feel. | مرطب فيه سيراميدات أو بانثينول | بيدعم إحساس نعومة البشرة. |
+| moisturizers_barrier | moisturizer layered after serum | Helps lock in hydration. | طبقة مرطب بعد السيروم | بيحبس الترطيب أحسن. |
+| sun_care | broad-spectrum sunscreen | Covers UVA and UVB as labeled on pack. | واقي شمس واسع الطيف | يغطي UVA و UVB حسب المكتوب على العبوة. |
+| sun_care | a texture you will actually wear daily | Consistency matters more than a heavy feel. | قوام ترتاحي بيه كل يوم | الاستمرار أهم من القوام التقيل. |
+| sun_care | reapply outdoors during the day | Follow the on-pack directions. | إعادة وضع في النهار لو خارجية | حسب تعليمات العبوة. |
+| eye_care | light texture around the eyes | This area is thinner than the rest of the face. | قوام خفيف حول العين | المنطقة دي أرفع من باقي الوجه. |
+| eye_care | without strong fragrance | Fragrance can bother the eye area. | من غير عطور قوية | العطور ممكن تهيّج حوالين العين. |
+| masks_extras | hydrating mask once or twice a week | Not every night. | ماسك مرطّب مرة أو مرتين في الأسبوع | مش كل ليلة. |
+| masks_extras | rinse well after the mask | So leftover product does not linger. | اشطفي كويس بعد الماسك | عشان مفيش بقايا تهيّج. |
+| general | clear on-pack ingredients | So you can scan before using. | مكوّنات واضحة على العبوة | عشان تقدري تفحصيها قبل الاستخدام. |
+| general | a texture that feels comfortable | Without a heavy or tight feel. | قوام مريح على بشرتك | من غير إحساس ثقل أو شد زيادة. |
+
+## PROMPT 46C — duration choices (`_duration_days`)
+
+| Course type | Condition | Days | Weeks (approx) |
+|-------------|-----------|------|----------------|
+| maintenance | always | 28 | 4 |
+| care | score ≤ 5.0 or ≥ 3 findings | 56 | 8 |
+| care | otherwise | 42 | 6 |
+
+Weekly outline always ends with a re-scan week; mid-course comfort check-in; strong categories (`serums_treatments`, `exfoliators`) never share an intro week (spacing week inserted).

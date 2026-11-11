@@ -1,0 +1,49 @@
+{
+  "categories": {
+    "cleansers_removers": {
+      "en": "cleansers & removers",
+      "ar": "غسول ومنظفات"
+    },
+    "toners_mists": {
+      "en": "toners & mists",
+      "ar": "تونر ورذاذ"
+    },
+    "serums_treatments": {
+      "en": "serums & treatments",
+      "ar": "سيروم وعلاجات"
+    },
+    "exfoliators": {
+      "en": "exfoliators",
+      "ar": "تقشير"
+    },
+    "moisturizers_barrier": {
+      "en": "moisturizers & comfort care",
+      "ar": "مرطبات وعناية بالراحة"
+    },
+    "sun_care": {
+      "en": "sun care",
+      "ar": "واقي شمس"
+    },
+    "eye_care": {
+      "en": "eye care",
+      "ar": "عناية العين"
+    },
+    "masks_extras": {
+      "en": "masks & extras",
+      "ar": "ماسكات وإضافات"
+    }
+  },
+  "concerns": {
+    "acne": { "en": "breakouts", "ar": "الحبوب" },
+    "pigmentation": { "en": "dark spots", "ar": "البقع" },
+    "dullness": { "en": "dull look", "ar": "الباهتة" },
+    "dryness": { "en": "dry feel", "ar": "الجفاف" },
+    "oiliness": { "en": "shine", "ar": "الدهنية" },
+    "sensitivity": { "en": "reactive skin", "ar": "الحساسية" },
+    "texture": { "en": "rough feel", "ar": "الملمس" },
+    "barrier": { "en": "skin comfort seal", "ar": "راحة الحاجز" },
+    "redness": { "en": "flush", "ar": "الاحمرار" },
+    "dark_circles": { "en": "under-eye shadows", "ar": "الهالات" },
+    "fine_lines": { "en": "fine lines", "ar": "الخطوط الدقيقة" }
+  }
+}

@@ -64,6 +64,9 @@ def course_to_dict(row: UserCourse) -> dict[str, Any]:
         "duration_weeks": int(row.duration_weeks or 0),
         "fraction": round(current_day / duration_days, 4) if duration_days else 0.0,
     }
+    # PROMPT 46C F3 — single top-level copy (no nested plan / focus_areas).
+    # Mobile reads focus + weekly_outline + title/durations/disclaimer at top level.
+    # Pre-care-course APKs never called /care-course; current +11 client does.
     return {
         "id": row.id,
         "type": row.type,
@@ -82,7 +85,6 @@ def course_to_dict(row: UserCourse) -> dict[str, Any]:
         "rescan_checkpoint_week": plan.get("rescan_checkpoint_week"),
         "repeating": bool(plan.get("repeating")),
         "disclaimer": plan.get("disclaimer"),
-        "plan": plan,
     }
 
 

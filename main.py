@@ -3328,7 +3328,6 @@ class CareCourseOut(BaseModel):
     rescan_checkpoint_week: int | None = None
     repeating: bool = False
     disclaimer: str | None = None
-    plan: dict = {}
 
 
 @app.post("/api/v1/care-course/start", response_model=CareCourseOut)

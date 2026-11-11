@@ -10,8 +10,12 @@
         "why": "So you can scan before buying."
       },
       {
+        "ingredient_type": "a texture that feels comfortable",
+        "why": "Without a heavy or tight feel."
+      },
+      {
         "ingredient_type": "niacinamide",
-        "why": "Helps with the look of pores and oiliness feel."
+        "why": "Helps with the look of pores and shine feel."
       },
       {
         "ingredient_type": "light humectants like glycerin",
@@ -20,10 +24,6 @@
       {
         "ingredient_type": "gel / light lotion textures",
         "why": "Less likely to feel greasy on oily skin."
-      },
-      {
-        "ingredient_type": "non-comedogenic (on-pack claim)",
-        "why": "Treat the claim as a search hint — not a guarantee."
       }
     ],
     "scan_next": "When you find a product that fits, scan it in the app before adding it to your routine.",

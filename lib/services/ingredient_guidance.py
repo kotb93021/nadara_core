@@ -117,7 +117,7 @@ _TEXTURE_TIP: dict[str, tuple[str, str]] = {
 }
 
 _TEXTURE_GENERIC = (
-    "اختاري القوام اللي بيريح بشرتكِ، وافحصي المكوّنات قبل الشراء.",
+    "اختاري القوام اللي بيريح بشرتك، وافحصي المكوّنات قبل الشراء.",
     "Choose a texture that feels good on your skin, and scan ingredients before you buy.",
 )
 
@@ -137,7 +137,7 @@ _CATEGORY_NUDGE: dict[str, tuple[str, str, str, str]] = {
         "Cleans without over-stripping.",
     ),
     "moisturizers_barrier": (
-        "مرطب يناسب نوع بشرتكِ",
+        "مرطب يناسب نوع بشرتك",
         "moisturizer matched to your skin",
         "الترطيب أساس الروتين.",
         "Hydration is a routine foundation.",
@@ -248,8 +248,8 @@ def _skin_look_for_rows(
             (
                 ("نياسيناميد", "niacinamide"),
                 (
-                    "بيساعد على مظهر المسام وتنظيم الإحساس بالدهنية.",
-                    "Helps with the look of pores and oiliness feel.",
+                    "بيساعد على مظهر المسام وتنظيم الإحساس باللمعان.",
+                    "Helps with the look of pores and shine feel.",
                 ),
             ),
             (
@@ -278,8 +278,8 @@ def _skin_look_for_rows(
             (
                 ("سيراميدات", "ceramides"),
                 (
-                    "بتدعم إحساس الحاجز الجلدي بالترطيب.",
-                    "Support a comfortable, moisturized barrier feel.",
+                    "بتدعم إحساس نعومة البشرة بالترطيب.",
+                    "Support a comfortable, moisturized skin feel.",
                 ),
             ),
             (
@@ -362,12 +362,12 @@ def _skin_look_for_rows(
             ),
             (
                 ("سيراميدات أو بانثينول", "ceramides or panthenol"),
-                ("إحساس بهدوء الحاجز.", "A calmer barrier feel."),
+                ("إحساس بهدوء ونعومة.", "A calmer, softer skin feel."),
             ),
             (
                 ("قوام لطيف غير مقشّر قوي", "gentle non-harsh texture"),
                 (
-                    "تجنّبي التقشير القوي لو بشرتكِ متضايقة.",
+                    "تجنّبي التقشير القوي لو بشرتك متضايقة.",
                     "Skip strong exfoliation when skin feels reactive.",
                 ),
             ),
@@ -381,7 +381,7 @@ def _skin_look_for_rows(
         ],
         "unknown": [
             (
-                ("ترطيب مناسب لنوع بشرتكِ", "hydration suited to your skin"),
+                ("ترطيب مناسب لنوع بشرتك", "hydration suited to your skin"),
                 ("اختاري قوام مريح ليكي.", "Pick a texture that feels comfortable on you."),
             ),
             (
@@ -434,7 +434,7 @@ def _concern_rows(
             (
                 ("سيراميدات + مرطب أغنى", "ceramides + richer cream"),
                 (
-                    "زودي الترطيب لو بشرتكِ ناشفة.",
+                    "زودي الترطيب لو بشرتك ناشفة.",
                     "Add richer moisture if skin feels dry.",
                 ),
             ),
@@ -479,6 +479,252 @@ def _watch_out_from_flags(
     return out
 
 
+# Extra category-only bullets (PROMPT 46C) — reviewed in docs/EXPERT_REVIEW.md.
+_CATEGORY_EXTRA: dict[str, list[tuple[str, str, str, str]]] = {
+    "cleansers_removers": [
+        (
+            "غسول كريمي أو جل لطيف",
+            "creamy or gentle gel cleanser",
+            "ينضّف وبيرطب إحساس البشرة في نفس الوقت.",
+            "Cleanses while keeping skin comfortable.",
+        ),
+        (
+            "من غير كبريتات قاسية لو بشرتك ناشفة",
+            "without harsh sulfates if skin feels dry",
+            "السرفكتانت القوي ممكن ينشّف زيادة.",
+            "Strong surfactants can leave skin feeling stripped.",
+        ),
+    ],
+    "toners_mists": [
+        (
+            "تونر فيه مرطبات زي الجليسرين",
+            "toner with humectants like glycerin",
+            "بيرطّب من غير ما يلمّع زيادة.",
+            "Hydrates without a sticky finish.",
+        ),
+        (
+            "رذاذ مهدّئ للاستخدام حسب الحاجة",
+            "calming mist as needed",
+            "مش بديل عن المرطب.",
+            "Not a substitute for moisturizer.",
+        ),
+    ],
+    "serums_treatments": [
+        (
+            "سيروم واحد جديد في المرة",
+            "one new serum at a time",
+            "عشان تعرفي إيه اللي ناسبك.",
+            "So you can tell what suits you.",
+        ),
+        (
+            "بدايات هادية بالليل",
+            "gentle evening starts",
+            "الليل أهدى لو في إحساس دفء خفيف.",
+            "Evenings are calmer if you feel a mild warmth.",
+        ),
+    ],
+    "exfoliators": [
+        (
+            "تقشير مرتين في الأسبوع كبداية",
+            "exfoliate about twice a week to start",
+            "زوّدي بس لو بشرتك مرتاحة.",
+            "Increase only if skin stays comfortable.",
+        ),
+        (
+            "صيغ لطيفة مش مقشّرة بقوة كل ليلة",
+            "mild formulas — not a strong nightly peel",
+            "التقشير اليومي القوي ممكن يضايق.",
+            "Strong daily peeling can bother skin.",
+        ),
+    ],
+    "moisturizers_barrier": [
+        (
+            "مرطب فيه سيراميدات أو بانثينول",
+            "moisturizer with ceramides or panthenol",
+            "بيدعم إحساس نعومة البشرة.",
+            "Supports a soft, comfortable skin feel.",
+        ),
+        (
+            "طبقة مرطب بعد السيروم",
+            "moisturizer layered after serum",
+            "بيحبس الترطيب أحسن.",
+            "Helps lock in hydration.",
+        ),
+    ],
+    "sun_care": [
+        (
+            "واقي شمس واسع الطيف",
+            "broad-spectrum sunscreen",
+            "يغطي UVA و UVB حسب المكتوب على العبوة.",
+            "Covers UVA and UVB as labeled on pack.",
+        ),
+        (
+            "قوام ترتاحي بيه كل يوم",
+            "a texture you will actually wear daily",
+            "الاستمرار أهم من القوام التقيل.",
+            "Consistency matters more than a heavy feel.",
+        ),
+        (
+            "إعادة وضع في النهار لو خارجية",
+            "reapply outdoors during the day",
+            "حسب تعليمات العبوة.",
+            "Follow the on-pack directions.",
+        ),
+    ],
+    "eye_care": [
+        (
+            "قوام خفيف حول العين",
+            "light texture around the eyes",
+            "المنطقة دي أرفع من باقي الوجه.",
+            "This area is thinner than the rest of the face.",
+        ),
+        (
+            "من غير عطور قوية",
+            "without strong fragrance",
+            "العطور ممكن تهيّج حوالين العين.",
+            "Fragrance can bother the eye area.",
+        ),
+    ],
+    "masks_extras": [
+        (
+            "ماسك مرطّب مرة أو مرتين في الأسبوع",
+            "hydrating mask once or twice a week",
+            "مش كل ليلة.",
+            "Not every night.",
+        ),
+        (
+            "اشطفي كويس بعد الماسك",
+            "rinse well after the mask",
+            "عشان مفيش بقايا تهيّج.",
+            "So leftover product does not linger.",
+        ),
+    ],
+    "general": [
+        (
+            "مكوّنات واضحة على العبوة",
+            "clear on-pack ingredients",
+            "عشان تقدري تفحصيها قبل الاستخدام.",
+            "So you can scan before using.",
+        ),
+        (
+            "قوام مريح على بشرتك",
+            "a texture that feels comfortable",
+            "من غير إحساس ثقل أو شد زيادة.",
+            "Without a heavy or tight feel.",
+        ),
+    ],
+}
+
+
+def _bullet(
+    type_ar: str,
+    type_en: str,
+    why_ar: str,
+    why_en: str,
+    *,
+    categories: list[str],
+    skin_types: list[str] | None = None,
+    concerns: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "type_ar": type_ar,
+        "type_en": type_en,
+        "why_ar": why_ar,
+        "why_en": why_en,
+        "categories": list(categories),
+        "skin_types": list(skin_types) if skin_types is not None else ["*"],
+        # When set, bullet only applies if one of these concern codes is active.
+        "concerns": list(concerns) if concerns is not None else [],
+    }
+
+
+def _tagged_bullet_catalog() -> list[dict[str, Any]]:
+    """All look_for candidates with category + skin tags (PROMPT 46C)."""
+    out: list[dict[str, Any]] = []
+    for cat, nudge in _CATEGORY_NUDGE.items():
+        out.append(_bullet(*nudge, categories=[cat], skin_types=["*"]))
+    for cat, extras in _CATEGORY_EXTRA.items():
+        for row in extras:
+            out.append(_bullet(*row, categories=[cat], skin_types=["*"]))
+    # Skin-specific tips — tagged to matching skin only; allowed across categories
+    # that benefit from that skin cue (not sun_care-only oily "greasy" lines).
+    _skin_cats_face = [
+        "cleansers_removers",
+        "toners_mists",
+        "serums_treatments",
+        "exfoliators",
+        "moisturizers_barrier",
+        "eye_care",
+        "masks_extras",
+        "general",
+    ]
+    for skin, rows in {
+        "oily": _skin_look_for_rows("oily"),
+        "dry": _skin_look_for_rows("dry"),
+        "combination": _skin_look_for_rows("combination"),
+        "normal": _skin_look_for_rows("normal"),
+        "sensitive": _skin_look_for_rows("sensitive"),
+        "unknown": _skin_look_for_rows("unknown"),
+    }.items():
+        for (type_ar, type_en), (why_ar, why_en) in rows:
+            out.append(
+                _bullet(
+                    type_ar,
+                    type_en,
+                    why_ar,
+                    why_en,
+                    categories=_skin_cats_face,
+                    skin_types=[skin],
+                )
+            )
+    for concern, rows in {
+        "acne": _concern_rows("acne"),
+        "pigmentation": _concern_rows("pigmentation"),
+        "dryness": _concern_rows("dryness"),
+        "aging": _concern_rows("aging"),
+        "redness": _concern_rows("redness"),
+    }.items():
+        concern_cats = {
+            "acne": ["serums_treatments", "cleansers_removers", "exfoliators"],
+            "pigmentation": ["serums_treatments", "sun_care"],
+            "dryness": ["moisturizers_barrier", "masks_extras"],
+            "aging": ["serums_treatments", "eye_care", "sun_care"],
+            "redness": ["moisturizers_barrier", "cleansers_removers", "toners_mists"],
+        }.get(concern, ["general"])
+        for (type_ar, type_en), (why_ar, why_en) in rows:
+            out.append(
+                _bullet(
+                    type_ar,
+                    type_en,
+                    why_ar,
+                    why_en,
+                    categories=concern_cats,
+                    skin_types=["*"],
+                    concerns=[concern],
+                )
+            )
+    return out
+
+
+def _bullet_matches(
+    bullet: dict[str, Any],
+    *,
+    category: str,
+    skin: str,
+    active_concerns: list[str] | None = None,
+) -> bool:
+    cats = [str(c) for c in (bullet.get("categories") or [])]
+    skins = [str(s) for s in (bullet.get("skin_types") or ["*"])]
+    cat_ok = "*" in cats or category in cats
+    skin_ok = "*" in skins or skin in skins
+    needed = [str(c) for c in (bullet.get("concerns") or [])]
+    if needed:
+        active = {str(c) for c in (active_concerns or [])}
+        if not active.intersection(needed):
+            return False
+    return cat_ok and skin_ok
+
+
 def guidance_for_category(
     category: str,
     skin_type: str,
@@ -514,57 +760,52 @@ def build_scan_guidance(
     look_for: list[dict[str, str]] = []
     seen_types: set[str] = set()
 
-    def _add(type_ar: str, type_en: str, why_ar: str, why_en: str) -> None:
-        label = type_ar if arabic else type_en
+    def _add_from_tagged(bullet: dict[str, Any]) -> None:
+        label = bullet["type_ar"] if arabic else bullet["type_en"]
+        why = bullet["why_ar"] if arabic else bullet["why_en"]
         key = label.casefold()
         if key in seen_types:
             return
         seen_types.add(key)
-        look_for.append(
-            {
-                "ingredient_type": label,
-                "why": why_ar if arabic else why_en,
-            }
+        look_for.append({"ingredient_type": label, "why": why})
+
+    # Prefer category-tagged bullets first, then skin-matched, then concern.
+    catalog = _tagged_bullet_catalog()
+    primary = [
+        b
+        for b in catalog
+        if _bullet_matches(
+            b, category=cat, skin=skin, active_concerns=concern_keys
         )
-
-    nudge = _CATEGORY_NUDGE.get(cat)
-    if nudge:
-        _add(*nudge)
-
-    for (type_ar, type_en), (why_ar, why_en) in _skin_look_for_rows(skin):
-        _add(type_ar, type_en, why_ar, why_en)
+        and cat in (b.get("categories") or [])
+        and not (b.get("concerns") or [])
+    ]
+    secondary = [
+        b
+        for b in catalog
+        if _bullet_matches(
+            b, category=cat, skin=skin, active_concerns=concern_keys
+        )
+        and b not in primary
+    ]
+    for bullet in primary + secondary:
+        _add_from_tagged(bullet)
         if len(look_for) >= 5:
             break
 
-    if len(look_for) < 5:
-        for concern in concern_keys:
-            for (type_ar, type_en), (why_ar, why_en) in _concern_rows(concern):
-                _add(type_ar, type_en, why_ar, why_en)
-                if len(look_for) >= 5:
-                    break
-            if len(look_for) >= 5:
-                break
-
-    if len(look_for) < 3:
-        for (type_ar, type_en), (why_ar, why_en) in _skin_look_for_rows("unknown"):
-            _add(type_ar, type_en, why_ar, why_en)
-            if len(look_for) >= 3:
-                break
-
-    # Never return empty look_for (PROMPT 46 Part C).
+    # Category floor — never borrow another category's only-tagged bullets.
     if len(look_for) < 2:
-        _add(
-            "مكوّنات واضحة على العبوة",
-            "clear on-pack ingredients",
-            "عشان تقدري تفحصيها قبل الاستخدام.",
-            "So you can scan before using.",
-        )
-        _add(
-            "قوام مريح على بشرتكِ",
-            "a texture that feels comfortable",
-            "من غير إحساس ثقل أو شد زيادة.",
-            "Without a heavy or tight feel.",
-        )
+        for row in _CATEGORY_EXTRA.get(cat) or _CATEGORY_EXTRA["general"]:
+            _add_from_tagged(_bullet(*row, categories=[cat], skin_types=["*"]))
+            if len(look_for) >= 2:
+                break
+    if len(look_for) < 2:
+        nudge = _CATEGORY_NUDGE.get(cat) or _CATEGORY_NUDGE["general"]
+        _add_from_tagged(_bullet(*nudge, categories=[cat], skin_types=["*"]))
+        for row in _CATEGORY_EXTRA["general"]:
+            _add_from_tagged(_bullet(*row, categories=[cat], skin_types=["*"]))
+            if len(look_for) >= 2:
+                break
 
     watch_out = _watch_out_from_flags(harmful_ingredients, arabic=arabic)
     for allergy in allergies or []:
@@ -572,7 +813,7 @@ def build_scan_guidance(
         if not label:
             continue
         caution = (
-            f"حساسية مسجّلة عندكِ: {label}"
+            f"حساسية مسجّلة عندك: {label}"
             if arabic
             else f"Listed sensitivity: {label}"
         )
@@ -581,6 +822,7 @@ def build_scan_guidance(
 
     tip_pair = _TEXTURE_TIP.get(skin, _TEXTURE_GENERIC)
     disc = _DISCLAIMER
+    nudge = _CATEGORY_NUDGE.get(cat)
     if nudge:
         why = nudge[3] if not arabic else nudge[2]
     else:

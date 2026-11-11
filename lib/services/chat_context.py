@@ -505,8 +505,13 @@ def build_course_section(
     why_lines: list[str] = []
     for item in focus[:4]:
         if isinstance(item, dict):
-            cat = sanitize_untrusted_text(item.get("category"), max_len=40)
-            concern = sanitize_untrusted_text(item.get("concern"), max_len=40)
+            # Prefer display labels (PROMPT 46C); fall back to machine codes.
+            cat = sanitize_untrusted_text(
+                item.get("category_label") or item.get("category"), max_len=40
+            )
+            concern = sanitize_untrusted_text(
+                item.get("concern_label") or item.get("concern"), max_len=40
+            )
             reason = sanitize_untrusted_text(
                 item.get("reason") or item.get("why"), max_len=_MAX_REASON
             )
