@@ -389,3 +389,136 @@ After §B–§E succeed and **before** installing the new APK:
   defaults false; 7 taps on “Live scan” label within 3s). Safe to ship for
   support; displays brightness/faces/size/center/yaw-pitch-roll/gate/good-frames
   only — no PII/tokens.
+
+---
+
+## I. Release — backend main + mobile 1.1.0+12 (PROMPT 47)
+
+Ordered PowerShell steps. **No push/deploy from the readiness agent** — run these
+yourself when ready.
+
+### I.0 Preflight
+
+```powershell
+cd C:\Users\omar\Desktop\nadara_core
+git status --short
+git log --oneline origin/main..HEAD
+cd C:\Users\omar\Desktop\nadara_mobile
+git status --short
+git log --oneline origin/master..HEAD
+# Confirm pubspec is 1.1.0+12
+Select-String -Path pubspec.yaml -Pattern '^version:'
+```
+
+### I.1 Railway DB backup first
+
+Same as §A (Railway Postgres → Data → Backups, or `pg_dump`). Record the backup
+id/timestamp in release notes.
+
+### I.2 WIP backup push (both repos)
+
+```powershell
+$stamp = Get-Date -Format 'yyyy-MM-dd'
+cd C:\Users\omar\Desktop\nadara_core
+git push origin HEAD:refs/heads/wip/backup-p47-$stamp
+cd C:\Users\omar\Desktop\nadara_mobile
+git push origin HEAD:refs/heads/wip/backup-p47-$stamp
+```
+
+### I.3 Push core to `main` (deploys on Railway)
+
+```powershell
+cd C:\Users\omar\Desktop\nadara_core
+git push origin HEAD:main
+```
+
+### I.4 Watch Railway startup logs
+
+Expect (no traceback):
+
+- `chat_banned_brands loaded: N entries` (N was **186** in local dry-run)
+- Lightweight migrations / `create_all` for new objects:
+  - table **`user_course`**
+  - `scanhistory.product_brand`, `product_name`, `custom_display_name`
+  - `user_latest_routine.goals`, `result_summary`
+  - (idempotent) rewards EN backfill; points rules halved (ceil); scan
+    `product_category` legacy→canonical rewrite
+- `GET /health` → 200
+- **Second restart** is a no-op (no duplicate rewards/rules; ledger unchanged)
+
+### I.5 SQL check (Railway Postgres → Query)
+
+```sql
+SELECT to_regclass('public.user_course') AS user_course_table;
+SELECT column_name, data_type, is_nullable
+FROM information_schema.columns
+WHERE table_name = 'scanhistory'
+  AND column_name IN ('product_brand','product_name','custom_display_name','product_category')
+ORDER BY column_name;
+SELECT column_name, data_type, is_nullable
+FROM information_schema.columns
+WHERE table_name = 'user_latest_routine'
+  AND column_name IN ('goals','result_summary')
+ORDER BY column_name;
+SELECT column_name FROM information_schema.columns
+WHERE table_name = 'user_course' ORDER BY column_name;
+SELECT event_type, points FROM points_rule
+WHERE event_type IN ('app_open','routine_morning','scan_daily')
+ORDER BY event_type;
+```
+
+### I.6 Optional env vars (defaults — prod works with NONE set)
+
+| Variable | Default | Effect if unset |
+|---|---|---|
+| `CARE_COURSE_ENABLED` | `true` | Care-course on |
+| `GUIDANCE_EXPERT_GATED_ENABLED` | `false` | No `expert_gated` bullets |
+| `REWARDS_REDEMPTION_ENABLED` | `false` | Redeem stays off (pre-existing) |
+
+Do **not** set `GUIDANCE_EXPERT_GATED_ENABLED=true` in prod until expert review.
+
+### I.7 Old-APK check (+11 / commit `0e5e828`)
+
+Keep the installed **1.1.0+11** APK. After backend deploy, manually:
+login → product scan → history → chat → points/rewards.
+Expect: **no crash**. New error payloads may include `guidance` (ignored by +11
+UI beyond `detail`); new endpoints (care-course / routine goals) are unused by +11.
+
+### I.8 Push mobile + build APK +12
+
+```powershell
+cd C:\Users\omar\Desktop\nadara_mobile
+git push origin HEAD:master
+flutter clean
+flutter pub get
+flutter analyze
+flutter test
+python tools\_verify_contrast.py
+flutter build apk --release
+# Artifact: build\app\outputs\flutter-apk\app-release.apk
+```
+
+### I.9 Install notes
+
+1. **Uninstall the old app first** if the signing key differs or side-load
+   conflicts; otherwise update in place with the **same** release keystore.
+2. Open **Profile** → footer must show **`Ciloria 1.1.0 (build 12)`**
+   (`PackageInfo` via `_ProfileAppVersionFooter` in `profile_screen.dart`).
+
+### I.10 Rollback
+
+- **Backend:** Railway → prior successful deployment. Do **not** DROP
+  `user_course` or new columns (additive).
+- **Mobile:** reinstall prior `+11` APK; backend remains backward-compatible
+  for old parsers on core scan/history/points shapes.
+- Restore §I.1 backup only if data corruption is confirmed.
+
+### I.11 Unauthenticated smoke (rehearse locally)
+
+```powershell
+$Base = "http://127.0.0.1:8000"   # or production URL after deploy
+curl.exe -sS "$Base/"
+curl.exe -sS "$Base/health"
+curl.exe -sS -o NUL -w "delete-account:%{http_code}`n" "$Base/delete-account"
+```
+
