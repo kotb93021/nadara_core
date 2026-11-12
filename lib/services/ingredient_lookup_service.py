@@ -27,6 +27,8 @@ from google.genai import types
 from google.genai.types import HttpOptions
 from sqlmodel import Session
 
+from lib.services import web_lookup_budget
+
 logger = logging.getLogger(__name__)
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY")
@@ -652,6 +654,7 @@ def resolve_ingredients_by_product_identity(
     *,
     session: Session | None = None,
     debug_steps: list[dict[str, Any]] | None = None,
+    user_id: int | None = None,
 ) -> IngredientLookupResult | None:
     """Hybrid resolver: catalog → OBF → web search → model knowledge.
 
@@ -693,16 +696,21 @@ def resolve_ingredients_by_product_identity(
     if not force_obf_miss:
         _note("open_beauty_facts", "miss", **obf_dbg)
 
-    web_dbg: dict[str, Any] = {}
-    web = lookup_via_web_search(product_name, brand, debug_out=web_dbg)
-    if web is not None:
-        web_dbg.setdefault(
-            "ingredient_count",
-            len([p for p in (web.ingredients_text or "").split(",") if p.strip()]),
-        )
-        _note("web_search", "hit", **web_dbg)
-        return web
-    _note("web_search", "miss", **web_dbg)
+    if not web_lookup_budget.web_lookup_enabled():
+        _note("web_search", "skipped", reason="disabled")
+    elif not web_lookup_budget.try_consume(user_id):
+        _note("web_search", "skipped", reason="daily_cap")
+    else:
+        web_dbg: dict[str, Any] = {}
+        web = lookup_via_web_search(product_name, brand, debug_out=web_dbg)
+        if web is not None:
+            web_dbg.setdefault(
+                "ingredient_count",
+                len([p for p in (web.ingredients_text or "").split(",") if p.strip()]),
+            )
+            _note("web_search", "hit", **web_dbg)
+            return web
+        _note("web_search", "miss", **web_dbg)
 
     knowledge_dbg: dict[str, Any] = {}
     knowledge = lookup_via_model_knowledge(

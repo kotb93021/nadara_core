@@ -480,6 +480,8 @@ def main() -> int:
     require_usable_gemini_key(os.environ.get("GEMINI_API_KEY"))
     os.environ["SECRET_KEY"] = os.environ.get("SECRET_KEY") or "p50c-live-eval-secret-key-32chars!"
     os.environ["DATABASE_URL"] = "sqlite:///./_p50c_live_eval.sqlite"
+    # One eval user scans every photo; the per-user web cap must not skew results.
+    os.environ.setdefault("WEB_LOOKUP_DAILY_CAP_PER_USER", "1000")
 
     photos_dir: Path = args.photos
     if not photos_dir.exists():

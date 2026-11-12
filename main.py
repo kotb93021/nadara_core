@@ -1928,6 +1928,7 @@ async def analyze_scan(
                     detected_product_name,
                     detected_brand,
                     debug_steps=lookup_debug_steps,
+                    user_id=user_id,
                 )
 
             try:

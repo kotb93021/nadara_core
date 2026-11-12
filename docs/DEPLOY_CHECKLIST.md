@@ -109,6 +109,8 @@ previous healthy deployment.
 | `DATABASE_URL` | Postgres (required in prod) |
 | `GEMINI_API_KEY` | LLM/vision (required — import crash if missing) |
 | `GEMINI_LOOKUP_MODEL` | Optional ingredient-lookup model override |
+| `WEB_LOOKUP_ENABLED` | Optional, default `true`. `false` skips the paid grounded web lookup (falls back to OBF → model_knowledge → identity_only, no error) |
+| `WEB_LOOKUP_DAILY_CAP_PER_USER` | Optional, default `20`. Grounded web attempts per user per UTC day; over the cap the step is skipped silently. In-memory per process — resets on restart |
 | `PORT` | Set by Railway |
 | `PUBLIC_API_BASE_URL` | Absolute links / Paymob return |
 | `PUBLIC_WEB_BASE_URL` | Email HTTPS links |
