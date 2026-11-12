@@ -66,6 +66,8 @@ class IngredientLookupResult:
     source: str = ""  # open_beauty_facts | web_search | model_knowledge | local_catalog
     source_label: str = ""
     source_url: str = ""
+    # PROMPT 50D — real site host from a grounding chunk (web_search only).
+    grounding_host: str = ""
 
 
 def _normalize(text: str) -> str:
@@ -126,6 +128,13 @@ def _ingredients_quality(ingredients: str) -> float:
 def _product_label(product_name: str, brand: str = "") -> str:
     name = (product_name or "").strip()
     brand_clean = (brand or "").strip()
+    # PROMPT 50D — OCR often repeats the brand inside the name ("Tersus Tersus …").
+    if (
+        brand_clean
+        and brand_clean.lower() != "unknown"
+        and name.lower().startswith(brand_clean.lower() + " ")
+    ):
+        name = name[len(brand_clean) :].strip()
     return " ".join(
         part
         for part in (
@@ -172,6 +181,8 @@ def lookup_local_catalog(
 def lookup_open_beauty_facts(
     product_name: str,
     brand: str = "",
+    *,
+    debug_out: dict[str, Any] | None = None,
 ) -> IngredientLookupResult | None:
     terms = _product_label(product_name, brand)
     if not terms:
@@ -188,6 +199,8 @@ def lookup_open_beauty_facts(
         "fields": "product_name,brands,ingredients_text,ingredients_text_en,code,url",
     }
     headers = {"User-Agent": OBF_USER_AGENT}
+    if debug_out is not None:
+        debug_out["query"] = terms
 
     try:
         with httpx.Client(timeout=12.0) as client:
@@ -196,9 +209,13 @@ def lookup_open_beauty_facts(
             payload = resp.json()
     except Exception as exc:
         logger.warning("Open Beauty Facts lookup failed: %s", exc)
+        if debug_out is not None:
+            debug_out["rejected"] = f"http_error:{type(exc).__name__}"
         return None
 
     products = payload.get("products") or []
+    if debug_out is not None:
+        debug_out["candidate_count"] = len(products)
     best: dict[str, Any] | None = None
     best_score = 0.0
     name_norm = _normalize(name) if name and name.lower() != "unknown" else ""
@@ -231,7 +248,12 @@ def lookup_open_beauty_facts(
             best_score = score
             best = {**item, "_ingredients": ingredients}
 
+    if debug_out is not None:
+        debug_out["best_score"] = round(best_score, 3)
+
     if best is None or best_score < 0.45:
+        if debug_out is not None:
+            debug_out["rejected"] = "no_match" if best is None else "score_below_0.45"
         return None
 
     code = str(best.get("code") or "").strip()
@@ -239,8 +261,14 @@ def lookup_open_beauty_facts(
     if not url and code:
         url = f"https://world.openbeautyfacts.org/product/{code}"
 
+    ings = str(best["_ingredients"])
+    if debug_out is not None:
+        debug_out["ingredient_count"] = len(
+            [p for p in ings.split(",") if p.strip()]
+        )
+
     return IngredientLookupResult(
-        ingredients_text=str(best["_ingredients"]),
+        ingredients_text=ings,
         product_name=str(best.get("product_name") or product_name),
         brand=str(best.get("brands") or brand),
         source="open_beauty_facts",
@@ -308,43 +336,95 @@ def _generate_with_retries(
     return None
 
 
+_GROUNDING_REDIRECT_HOSTS = ("vertexaisearch.cloud.google.com",)
+
+
+def _host_of(uri: str) -> str:
+    from urllib.parse import urlparse
+
+    try:
+        host = (urlparse(uri).hostname or "").lower()
+    except Exception:
+        return ""
+    return host[4:] if host.startswith("www.") else host
+
+
+def _grounding_chunk_sources(chunks: Any) -> list[tuple[str, str]]:
+    """Return [(uri, host)] for every real web grounding chunk.
+
+    Gemini returns ``vertexaisearch.cloud.google.com/grounding-api-redirect``
+    URIs; the real site domain is in ``web.title`` (e.g. ``cerave.eg``).
+    """
+    out: list[tuple[str, str]] = []
+    for chunk in chunks or []:
+        try:
+            web = getattr(chunk, "web", None)
+            uri = str(getattr(web, "uri", "") or "").strip()
+            if not uri.startswith("http"):
+                continue
+            host = _host_of(uri)
+            if host in _GROUNDING_REDIRECT_HOSTS or not host:
+                title = str(getattr(web, "title", "") or "").strip().lower()
+                if title.startswith("www."):
+                    title = title[4:]
+                host = title if ("." in title and " " not in title) else ""
+            out.append((uri, host))
+        except Exception:
+            continue
+    return out
+
+
+def _grounding_chunk_uris(chunks: Any) -> list[str]:
+    return [uri for uri, _ in _grounding_chunk_sources(chunks)]
+
+
+def _norm_token(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", (text or "").lower())
+
+
+def _keep_tokens_present_in(ingredients: str, source_text: str) -> str:
+    """Drop any ingredient not literally present in the grounded source text."""
+    src = _norm_token(source_text)
+    kept = []
+    for part in ingredients.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        key = _norm_token(token)
+        if key and key in src:
+            kept.append(token)
+    return ", ".join(kept)
+
+
 def lookup_via_web_search(
     product_name: str,
     brand: str = "",
+    *,
+    debug_out: dict[str, Any] | None = None,
 ) -> IngredientLookupResult | None:
-    """Gemini + Google Search. Accepts grounded results; also accepts a strong
-    INCI list with a source URL when grounding metadata is missing."""
+    """Gemini + Google Search in two steps (PROMPT 50D).
+
+    1) Grounded call with a plain question — output-format demands (JSON-only)
+       made Gemini skip Google Search entirely (live trace: 0 chunks on every
+       product, including NIVEA/CeraVe) and answer from memory.
+    2) No-tool extraction from the grounded text only; every kept ingredient
+       must literally appear in that grounded text.
+
+    Requires ≥1 real grounding chunk in the raw response; a model-supplied URL
+    alone is never enough for ingredients_source=web_search.
+    """
     label = _product_label(product_name, brand)
     if not label:
         return None
 
-    name = (product_name or "").strip()
-    brand_clean = (brand or "").strip()
+    queries = [f"{label} ingredients", f"{label} INCI"]
 
-    prompt = f"""Search the web for the published INCI / ingredients list of this cosmetic product.
-
-Product from package photo:
-- Brand: {brand_clean or "unknown"}
-- Product name: {name or "unknown"}
-- Search queries to try: "{label} ingredients", "{label} INCI", "{label} ingredients list"
-
-RULES:
-1) Prefer brand site, Sephora, Ulta, Cult Beauty, Lookfantastic, INCIDecoder, Open Beauty Facts, or retailer pages.
-2) Return the full comma-separated INCI list when found.
-3) Do NOT invent a generic category formula. Only return a list for THIS named product.
-4) If multiple variants exist, pick the closest match to the product name.
-5) If you find the list, set found=true even if the page is a retailer reprint of the label.
-
-Return ONLY valid JSON:
-{{
-  "found": true or false,
-  "product_name": "<resolved name or empty>",
-  "brand": "<resolved brand or empty>",
-  "ingredients": "<comma-separated INCI list or empty>",
-  "source_title": "<page title or site name or empty>",
-  "source_url": "<https url or empty>"
-}}
-"""
+    prompt = (
+        f"What is the full published INCI ingredients list of {label}? "
+        "Search the web and quote the list exactly as published by the brand "
+        "or a retailer. If no full list is published for this exact product, "
+        "say so plainly."
+    )
 
     response = _generate_with_retries(
         contents=prompt,
@@ -353,9 +433,17 @@ Return ONLY valid JSON:
         ),
     )
     if response is None:
+        if debug_out is not None:
+            debug_out.update(
+                {
+                    "queries": queries,
+                    "rejected": "generate_failed",
+                    "grounding_chunk_count": 0,
+                    "grounding_hosts": [],
+                }
+            )
         return None
 
-    grounding = None
     chunks = None
     try:
         candidates = getattr(response, "candidates", None) or []
@@ -365,50 +453,103 @@ Return ONLY valid JSON:
     except Exception:
         chunks = None
 
-    data = _parse_json_object(getattr(response, "text", None) or "")
+    sources = _grounding_chunk_sources(chunks)
+    chunk_hosts = [h for _, h in sources if h]
+
+    if debug_out is not None:
+        debug_out.update(
+            {
+                "queries": queries,
+                "grounding_chunk_count": len(sources),
+                "grounding_hosts": chunk_hosts,
+            }
+        )
+
+    # PROMPT 50D — web_search requires real grounding chunks from the raw response.
+    if not sources:
+        logger.info(
+            "Web-search lookup discarded: no grounding chunks for %s", label
+        )
+        if debug_out is not None:
+            debug_out["rejected"] = "no_grounding_chunks"
+        return None
+
+    grounded_text = (getattr(response, "text", None) or "").strip()
+    if not grounded_text:
+        if debug_out is not None:
+            debug_out["rejected"] = "empty_grounded_text"
+        return None
+
+    extract_prompt = f"""Below is text returned by a web search about the cosmetic product "{label}".
+
+Extract the ingredients list ONLY if the text contains the full published INCI list
+for this exact product. Copy ingredient names exactly as written in the text.
+Do not add, guess, or complete anything that is not written in the text.
+If the text only names a few key ingredients, or says no full list was found,
+set found=false.
+
+TEXT:
+\"\"\"
+{grounded_text[:6000]}
+\"\"\"
+
+Return ONLY valid JSON:
+{{"found": true or false, "product_name": "<name or empty>", "ingredients": "<comma-separated list or empty>"}}
+"""
+    extracted = _generate_with_retries(
+        contents=extract_prompt,
+        config=types.GenerateContentConfig(),
+        attempts=2,
+    )
+    data = _parse_json_object(getattr(extracted, "text", None) or "") if extracted else None
     if not data or not data.get("found"):
-        logger.info("Web-search lookup: model returned found=false for %s", label)
+        logger.info("Web-search lookup: no full list in grounded text for %s", label)
+        if debug_out is not None:
+            debug_out["rejected"] = "found_false"
         return None
 
     ingredients = _clean_ingredients(str(data.get("ingredients") or ""))
+    # Honesty: keep only ingredients that literally appear in the grounded text.
+    ingredients = _keep_tokens_present_in(ingredients, grounded_text)
     if not ingredients:
+        if debug_out is not None:
+            debug_out["rejected"] = "empty_ingredients"
         return None
 
-    # PROMPT 50C — web_search requires at least one grounding URL (host stored).
     parts = [p for p in ingredients.split(",") if p.strip()]
-    source_url = str(data.get("source_url") or "").strip()
-    if not source_url.startswith("http") and chunks:
-        try:
-            first = chunks[0]
-            web = getattr(first, "web", None)
-            source_url = str(getattr(web, "uri", "") or "")
-        except Exception:
-            source_url = ""
-
-    if not source_url.startswith("http"):
-        logger.info(
-            "Web-search lookup discarded: no grounding URL for %s", label
-        )
-        return None
     if len(parts) < 4:
         logger.info("Web-search lookup discarded: weak list for %s", label)
+        if debug_out is not None:
+            debug_out["rejected"] = "weak_list"
+            debug_out["ingredient_count"] = len(parts)
         return None
 
-    source_title = str(data.get("source_title") or "").strip() or "Web search"
+    source_url, grounding_host = sources[0]
+    for uri, host in sources:
+        if host:
+            source_url, grounding_host = uri, host
+            break
+
+    if debug_out is not None:
+        debug_out["ingredient_count"] = len(parts)
+        debug_out["rejected"] = None
 
     return IngredientLookupResult(
         ingredients_text=ingredients,
         product_name=str(data.get("product_name") or product_name),
-        brand=str(data.get("brand") or brand),
+        brand=brand,
         source="web_search",
-        source_label=source_title,
+        source_label=grounding_host or "Web search",
         source_url=source_url,
+        grounding_host=grounding_host,
     )
 
 
 def lookup_via_model_knowledge(
     product_name: str,
     brand: str = "",
+    *,
+    debug_out: dict[str, Any] | None = None,
 ) -> IngredientLookupResult | None:
     """Last-resort: ask Gemini for the known published INCI of a commercial SKU.
 
@@ -417,10 +558,15 @@ def lookup_via_model_knowledge(
     """
     label = _product_label(product_name, brand)
     if not label:
+        if debug_out is not None:
+            debug_out["attempted"] = False
+            debug_out["why"] = "empty_label"
         return None
 
     name = (product_name or "").strip()
     brand_clean = (brand or "").strip()
+    if debug_out is not None:
+        debug_out["attempted"] = True
 
     prompt = f"""You are helping a skincare app recover the published INCI ingredient list
 for a commercial product identified from its front label photo.
@@ -455,22 +601,40 @@ Return ONLY valid JSON:
         attempts=3,
     )
     if response is None:
+        if debug_out is not None:
+            debug_out["refusal_or_parse"] = "generate_failed"
         return None
 
-    data = _parse_json_object(getattr(response, "text", None) or "")
+    raw_text = getattr(response, "text", None) or ""
+    data = _parse_json_object(raw_text)
     if not data or not data.get("found"):
+        if debug_out is not None:
+            snippet = (raw_text or "").strip().replace("\n", " ")[:150]
+            debug_out["refusal_or_parse"] = snippet or "found_false_or_unparseable"
         return None
 
     confidence = str(data.get("confidence") or "").strip().lower()
     ingredients = _clean_ingredients(str(data.get("ingredients") or ""))
     if not ingredients:
+        if debug_out is not None:
+            debug_out["refusal_or_parse"] = "empty_ingredients"
         return None
     parts = [p for p in ingredients.split(",") if p.strip()]
     # Require a reasonably complete list; reject tiny/low-confidence guesses.
     if len(parts) < 4:
+        if debug_out is not None:
+            debug_out["ingredient_count"] = len(parts)
+            debug_out["refusal_or_parse"] = "weak_list"
         return None
     if confidence == "low" and len(parts) < 8:
+        if debug_out is not None:
+            debug_out["ingredient_count"] = len(parts)
+            debug_out["refusal_or_parse"] = "low_confidence_short"
         return None
+
+    if debug_out is not None:
+        debug_out["ingredient_count"] = len(parts)
+        debug_out["refusal_or_parse"] = None
 
     return IngredientLookupResult(
         ingredients_text=ingredients,
@@ -514,41 +678,40 @@ def resolve_ingredients_by_product_identity(
         "true",
         "yes",
     }
+    obf_dbg: dict[str, Any] = {}
     if force_obf_miss:
         _note("open_beauty_facts", "skipped", reason="SCAN_EVAL_FORCE_OBF_MISS")
         obf = None
     else:
-        obf = lookup_open_beauty_facts(product_name, brand)
+        obf = lookup_open_beauty_facts(product_name, brand, debug_out=obf_dbg)
     if obf is not None:
-        _note(
-            "open_beauty_facts",
-            "hit",
-            ingredient_count=len(
-                [p for p in (obf.ingredients_text or "").split(",") if p.strip()]
-            ),
+        obf_dbg["ingredient_count"] = len(
+            [p for p in (obf.ingredients_text or "").split(",") if p.strip()]
         )
+        _note("open_beauty_facts", "hit", **obf_dbg)
         return obf
     if not force_obf_miss:
-        _note("open_beauty_facts", "miss")
+        _note("open_beauty_facts", "miss", **obf_dbg)
 
-    web = lookup_via_web_search(product_name, brand)
+    web_dbg: dict[str, Any] = {}
+    web = lookup_via_web_search(product_name, brand, debug_out=web_dbg)
     if web is not None:
-        _note(
-            "web_search",
-            "hit",
-            ingredient_count=len(
-                [p for p in (web.ingredients_text or "").split(",") if p.strip()]
-            ),
+        web_dbg.setdefault(
+            "ingredient_count",
+            len([p for p in (web.ingredients_text or "").split(",") if p.strip()]),
         )
+        _note("web_search", "hit", **web_dbg)
         return web
-    _note("web_search", "miss")
+    _note("web_search", "miss", **web_dbg)
 
-    knowledge = lookup_via_model_knowledge(product_name, brand)
+    knowledge_dbg: dict[str, Any] = {}
+    knowledge = lookup_via_model_knowledge(
+        product_name, brand, debug_out=knowledge_dbg
+    )
     if knowledge is not None:
-        _note(
-            "model_knowledge",
-            "hit",
-            ingredient_count=len(
+        knowledge_dbg.setdefault(
+            "ingredient_count",
+            len(
                 [
                     p
                     for p in (knowledge.ingredients_text or "").split(",")
@@ -556,6 +719,7 @@ def resolve_ingredients_by_product_identity(
                 ]
             ),
         )
+        _note("model_knowledge", "hit", **knowledge_dbg)
         return knowledge
-    _note("model_knowledge", "miss")
+    _note("model_knowledge", "miss", **knowledge_dbg)
     return None

@@ -92,6 +92,10 @@ ERROR_CATALOG: dict[str, dict[str, str]] = {
         "ar": "السيرفر مشغول دلوقتي. جرّبي بعد شوية.",
         "en": "The server is busy right now. Please try again in a moment.",
     },
+    "rate_limited": {
+        "ar": "حاولتي كتير في دقيقة واحدة. استني دقيقة وجرّبي تاني.",
+        "en": "Too many tries in one minute. Wait a minute and try again.",
+    },
     "barcode_already_registered": {
         "ar": "الباركود مسجّل مسبقًا",
         "en": "Barcode is already registered.",

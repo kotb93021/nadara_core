@@ -8,9 +8,8 @@ import time
 from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, EmailStr, Field
-from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from sqlmodel import Session, or_, select
 
@@ -229,7 +228,42 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Nadara Core | صيدلي البشرة الذكي", lifespan=lifespan)
 app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+async def _rate_limit_envelope_handler(request: Request, exc: RateLimitExceeded):
+    """Return {detail, code, guidance} — never SlowAPI's plain string body."""
+    from lib.services.api_errors import (
+        current_error_language,
+        localize_error,
+        resolve_error_language,
+    )
+
+    lang = resolve_error_language(
+        language=request.query_params.get("language"),
+        accept_language=request.headers.get("accept-language"),
+    ) or current_error_language()
+    # Form language for multipart /scan/analyze is not available on the exception
+    # path; Accept-Language / query cover mobile + eval clients.
+    detail = localize_error("rate_limited", lang)
+    guidance = _guidance_for_scan(
+        skin_type=None,
+        concerns=None,
+        harmful_ingredients=None,
+        sensitivity_level=None,
+        language=lang,
+        category="general",
+    )
+    return JSONResponse(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        content={
+            "detail": detail,
+            "code": "rate_limited",
+            "guidance": guidance.model_dump(),
+        },
+    )
+
+
+app.add_exception_handler(RateLimitExceeded, _rate_limit_envelope_handler)
 register_api_error_handlers(app)
 app.include_router(auth_email_router)
 app.include_router(points_router)
@@ -1751,6 +1785,7 @@ async def analyze_scan(
     has_identity = False
     lookup_debug_steps: list[dict[str, Any]] = []
     ocr_debug: dict[str, Any] | None = None
+    timing_debug: dict[str, float] = {}
     # PROMPT 50 — one wall-clock budget for OCR + lookup + analyze.
     scan_deadline = time.monotonic() + float(SCAN_ANALYZE_TIMEOUT_SECONDS)
 
@@ -1763,6 +1798,7 @@ async def analyze_scan(
         return {
             "ocr": ocr_debug,
             "lookup_steps": list(lookup_debug_steps),
+            "timing_s": dict(timing_debug),
         }
 
     if image is not None:
@@ -1790,10 +1826,12 @@ async def analyze_scan(
                     operation="scan_ocr",
                 )
 
+            _t_ocr = time.perf_counter()
             ocr = await asyncio.wait_for(
                 asyncio.to_thread(_ocr_with_retries),
                 timeout=_scan_remaining(),
             )
+            timing_debug["ocr"] = round(time.perf_counter() - _t_ocr, 3)
         except asyncio.TimeoutError:
             lang = _scan_error_language(language, user)
             logger.warning("scan OCR timed out (e2e budget)")
@@ -1833,12 +1871,28 @@ async def analyze_scan(
             (ocr.ingredients_text or "").strip()
         )
         if _eval_debug_enabled():
+            raw_ing = (ocr.ingredients_text or "").strip()
+            candidate_tokens = [
+                p.strip() for p in raw_ing.replace("\n", ",").split(",") if p.strip()
+            ]
+            blob = f"{detected_brand} {detected_product_name} {raw_ing}"
+            has_ar = any("\u0600" <= ch <= "\u06ff" for ch in blob)
+            has_lat = any("a" <= ch.lower() <= "z" for ch in blob if ch.isalpha())
+            if has_ar and has_lat:
+                ocr_lang = "mixed"
+            elif has_ar:
+                ocr_lang = "ar"
+            elif has_lat:
+                ocr_lang = "en"
+            else:
+                ocr_lang = "unknown"
             ocr_debug = {
                 "brand": detected_brand or None,
                 "name": detected_product_name or None,
-                "ingredient_count_from_photo": len(
-                    list_ingredients((ocr.ingredients_text or "").strip())
-                ),
+                "product_type": None,  # OCR schema has no product_type field
+                "language": ocr_lang,
+                "ingredient_candidate_token_count": len(candidate_tokens),
+                "ingredient_count_from_photo": len(list_ingredients(raw_ing)),
                 "usable_inci": bool(resolved_ingredients),
                 "image_unclear": bool(getattr(ocr, "image_unclear", False)),
             }
@@ -1867,10 +1921,12 @@ async def analyze_scan(
                 )
 
             try:
+                _t_lookup = time.perf_counter()
                 lookup = await asyncio.wait_for(
                     asyncio.to_thread(_do_lookup),
                     timeout=_scan_remaining(),
                 )
+                timing_debug["lookup"] = round(time.perf_counter() - _t_lookup, 3)
             except asyncio.TimeoutError:
                 lang = _scan_error_language(language, user)
                 logger.warning("scan lookup timed out (e2e budget)")
@@ -1889,7 +1945,15 @@ async def analyze_scan(
                 resolved_ingredients = lookup.ingredients_text.strip()
                 ingredients_source = lookup.source or "web_search"
                 ingredients_source_label = lookup.source_label or lookup.source
-                grounding_host = host_from_url(getattr(lookup, "source_url", "") or "")
+                grounding_host = (
+                    getattr(lookup, "grounding_host", "")
+                    or host_from_url(getattr(lookup, "source_url", "") or "")
+                )
+                if ingredients_source == "web_search" and not getattr(
+                    lookup, "grounding_host", ""
+                ):
+                    # Never let a redirect/model URL stand in for a real chunk host.
+                    grounding_host = ""
                 logger.info(
                     "scan_lookup ok source=%s",
                     ingredients_source,
@@ -2247,6 +2311,7 @@ async def analyze_scan(
         )
 
     try:
+        _t_analyze = time.perf_counter()
         analysis = await asyncio.wait_for(
             _analyze_ingredients_with_retry(
                 resolved_ingredients,
@@ -2259,6 +2324,7 @@ async def analyze_scan(
             ),
             timeout=_scan_remaining(),
         )
+        timing_debug["analyze"] = round(time.perf_counter() - _t_analyze, 3)
     except asyncio.TimeoutError:
         logger.warning(
             "scan analyze_ingredients timed out (e2e budget %ss)",

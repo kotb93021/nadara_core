@@ -90,12 +90,17 @@ def _classify_row(
     elapsed: float,
 ) -> str:
     src = (analysis_source or "").strip()
-    ver = (verification or "").strip()
-    if expected in {"front", "ingredients", "arabic"}:
+    _ = verification
+    if expected in {"front", "arabic"}:
         if status < 400 and src in {"ingredients_from_photo", "name_lookup"} and ingredients_n > 0:
             return "PASS"
         if status < 400 and src == "identity_only":
             return "WEAK"
+        return "FAIL"
+    if expected == "ingredients":
+        # PASS only when back-of-pack path actually used photo INCI.
+        if status < 400 and src == "ingredients_from_photo" and ingredients_n > 0:
+            return "PASS"
         return "FAIL"
     if expected == "blurry":
         if status < 400:
@@ -115,6 +120,115 @@ def _classify_row(
             return "FAIL"  # not the structured no-product guidance
         return "FAIL"
     return "FAIL"
+
+
+def _plain_cause(eval_debug: dict | None, analysis_source: str | None) -> str:
+    steps = (eval_debug or {}).get("lookup_steps") or []
+    by = {s.get("step"): s for s in steps if isinstance(s, dict)}
+    bits = []
+    obf = by.get("open_beauty_facts") or {}
+    web = by.get("web_search") or {}
+    mk = by.get("model_knowledge") or {}
+    if obf.get("result") == "hit":
+        bits.append("OBF hit")
+    elif obf.get("result") == "miss":
+        bits.append(f"not on OBF ({obf.get('rejected') or 'miss'})")
+    elif obf.get("result") == "skipped":
+        bits.append("OBF skipped")
+    if web.get("result") == "hit":
+        bits.append(
+            f"web hit chunks={web.get('grounding_chunk_count')} hosts={web.get('grounding_hosts')}"
+        )
+    elif web.get("result") == "miss":
+        bits.append(f"web found nothing ({web.get('rejected') or 'miss'})")
+    if mk.get("result") == "hit":
+        bits.append(f"model hit n={mk.get('ingredient_count')}")
+    elif mk.get("result") == "miss":
+        why = mk.get("refusal_or_parse") or mk.get("why") or "declined"
+        bits.append(f"model declined ({str(why)[:80]})")
+    elif not mk:
+        bits.append("model not attempted")
+    src = (analysis_source or "").strip()
+    if src == "identity_only":
+        bits.append("final=identity_only")
+    elif src == "name_lookup" and not bits:
+        bits.append("lookup without scored verdict")
+    return "; ".join(bits) if bits else "no lookup debug"
+
+
+def _print_trace(folder: str, filename: str, body: dict) -> None:
+    dbg = body.get("eval_debug") or {}
+    ocr = dbg.get("ocr") or {}
+    steps = dbg.get("lookup_steps") or []
+    by = {s.get("step"): s for s in steps if isinstance(s, dict)}
+    print(f"\n=== TRACE {folder}/{filename} ===")
+    print(
+        "OCR: brand={brand} name={name} product_type={ptype} language={lang} "
+        "ingredient_candidate_tokens={tok}".format(
+            brand=ocr.get("brand"),
+            name=ocr.get("name"),
+            ptype=ocr.get("product_type"),
+            lang=ocr.get("language"),
+            tok=ocr.get("ingredient_candidate_token_count"),
+        )
+    )
+    obf = by.get("open_beauty_facts") or {}
+    print(
+        "OBF: query={q} hit/miss={r} candidates={c} best_score={s} chosen_ing={n}".format(
+            q=obf.get("query"),
+            r=obf.get("result"),
+            c=obf.get("candidate_count"),
+            s=obf.get("best_score"),
+            n=obf.get("ingredient_count"),
+        )
+    )
+    web = by.get("web_search") or {}
+    print(
+        "web_search: queries={q} raw_grounding_chunks={gc} hosts={h} "
+        "ingredients_parsed={n} rejected={rej}".format(
+            q=web.get("queries"),
+            gc=web.get("grounding_chunk_count"),
+            h=web.get("grounding_hosts"),
+            n=web.get("ingredient_count"),
+            rej=web.get("rejected"),
+        )
+    )
+    mk = by.get("model_knowledge") or {}
+    print(
+        "model_knowledge: attempted={a} ingredient_count={n} refusal_or_parse={r}".format(
+            a=mk.get("attempted", mk.get("result") is not None),
+            n=mk.get("ingredient_count"),
+            r=(mk.get("refusal_or_parse") or mk.get("why") or "")[:150],
+        )
+    )
+    print(
+        "final: analysis_source={src} ingredients_source={isrc} verification={v} "
+        "reason={cause}".format(
+            src=body.get("analysis_source"),
+            isrc=body.get("ingredients_source"),
+            v=body.get("verification"),
+            cause=_plain_cause(dbg, body.get("analysis_source")),
+        )
+    )
+    timing = dbg.get("timing_s") or {}
+    if timing:
+        print(
+            "timing_s: ocr={o} lookup={l} analyze={a} (web/model inside lookup)".format(
+                o=timing.get("ocr"),
+                l=timing.get("lookup"),
+                a=timing.get("analyze"),
+            )
+        )
+    if (body.get("ingredients_source") or "") == "web_search":
+        print(
+            "WEB_SEARCH_PROOF raw_chunks={gc} hosts={h} ingredients={ings}".format(
+                gc=web.get("grounding_chunk_count"),
+                h=web.get("grounding_hosts"),
+                ings=body.get("found_ingredients") or [],
+            )
+        )
+        if not web.get("grounding_chunk_count"):
+            print("BUG: ingredients_source=web_search but raw grounding_chunk_count is 0")
 
 
 def _parse_usage_from_logs(log_text: str) -> dict[str, dict[str, int]]:
@@ -167,6 +281,11 @@ def _run_via_testclient(pairs: list[tuple[str, Path]]) -> list[dict]:
     )
 
     create_db_and_tables()
+    # Live photo eval is not a rate-limit test — disable SlowAPI so pacing
+    # alone does not turn a good OCR path into a false FAIL.
+    from main import limiter as _lim
+
+    _lim.enabled = False
     client = TestClient(app)
     email = "p50c.live.eval@example.com"
     try:
@@ -188,6 +307,11 @@ def _run_via_testclient(pairs: list[tuple[str, Path]]) -> list[dict]:
     }
     if debug:
         os.environ["SCAN_EVAL_DEBUG"] = "1"
+    if (os.environ.get("SCAN_EVAL_FORCE_OBF_MISS") or "").strip():
+        print(
+            "NOTE: SCAN_EVAL_FORCE_OBF_MISS is set — OBF will be skipped "
+            f"(value={os.environ.get('SCAN_EVAL_FORCE_OBF_MISS')!r})"
+        )
 
     log_buf = io.StringIO()
     handler = logging.StreamHandler(log_buf)
@@ -212,6 +336,16 @@ def _run_via_testclient(pairs: list[tuple[str, Path]]) -> list[dict]:
                 files={"image": (photo.name, data, mime)},
                 data={"language": "en"},
             )
+            if r.status_code == 429:
+                print(f"429 on {expected}/{photo.name} — waiting 65s then retry once")
+                time.sleep(65.0)
+                t0 = time.perf_counter()
+                r = client.post(
+                    "/scan/analyze",
+                    headers=auth_header(token),
+                    files={"image": (photo.name, data, mime)},
+                    data={"language": "en"},
+                )
             elapsed = time.perf_counter() - t0
             try:
                 body = r.json()
@@ -251,8 +385,15 @@ def _run_via_testclient(pairs: list[tuple[str, Path]]) -> list[dict]:
                 "class": verdict,
             }
             rows.append(row)
-            if debug and body.get("eval_debug"):
-                print(f"DEBUG {expected}/{photo.name}: {body.get('eval_debug')}")
+            if debug:
+                src = (body.get("analysis_source") or "").strip()
+                needs_trace = src == "identity_only" or (
+                    src == "name_lookup" and not body.get("medical_verdict")
+                ) or (body.get("ingredients_source") == "web_search") or (
+                    src == "name_lookup" and body.get("verification") == "unverified"
+                )
+                if needs_trace or body.get("eval_debug"):
+                    _print_trace(expected, photo.name, body)
             if verdict == "FAIL" and r.status_code >= 500:
                 hard_fail_streak += 1
                 if hard_fail_streak >= 3:
@@ -295,6 +436,21 @@ def _print_table(rows: list[dict]) -> None:
         counts = {k: sum(1 for r in sub if r["class"] == k) for k in ("PASS", "WEAK", "FAIL")}
         print(f"  {folder}: PASS={counts['PASS']} WEAK={counts['WEAK']} FAIL={counts['FAIL']} (n={len(sub)})")
 
+    mainstream = [r for r in rows if str(r.get("file", "")).lower().startswith("main_")]
+    if mainstream:
+        counts = {
+            k: sum(1 for r in mainstream if r["class"] == k) for k in ("PASS", "WEAK", "FAIL")
+        }
+        print(
+            f"  mainstream(main_*): PASS={counts['PASS']} WEAK={counts['WEAK']} "
+            f"FAIL={counts['FAIL']} (n={len(mainstream)})"
+        )
+        if counts["WEAK"] >= max(1, len(mainstream) // 2):
+            print(
+                f"NOTE: mainstream mostly WEAK ({counts['WEAK']}/{len(mainstream)}) — "
+                "lookup is not good enough for real well-known products."
+            )
+
     # Before/after verdict estimate: previously any name_lookup/photo with score;
     # now only allow_verdict tiers.
     would_verdict_before = sum(
@@ -319,9 +475,9 @@ def main() -> int:
     args = parser.parse_args()
 
     _load_dotenv()
-    if not os.environ.get("GEMINI_API_KEY") or len(os.environ["GEMINI_API_KEY"]) < 20:
-        print("GEMINI_API_KEY missing or too short — set in .env")
-        return 2
+    from lib.services.gemini_key_guard import require_usable_gemini_key
+
+    require_usable_gemini_key(os.environ.get("GEMINI_API_KEY"))
     os.environ["SECRET_KEY"] = os.environ.get("SECRET_KEY") or "p50c-live-eval-secret-key-32chars!"
     os.environ["DATABASE_URL"] = "sqlite:///./_p50c_live_eval.sqlite"
 

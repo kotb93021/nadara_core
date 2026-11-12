@@ -6,10 +6,7 @@
   "detected_brand": "",
   "detected_product_name": "",
   "display_name": "Unnamed moisturizer",
-  "eval_debug": {
-    "lookup_steps": [],
-    "ocr": null
-  },
+  "eval_debug": null,
   "found_ingredients": [
     "Aqua",
     "Glycerin",
