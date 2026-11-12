@@ -524,8 +524,14 @@ curl.exe -sS -o NUL -w "delete-account:%{http_code}`n" "$Base/delete-account"
 ```
 
 
-## PROMPT 50C � eval-only flags (never enable in production)
+## PROMPT 50C — eval-only flags (never enable in production)
 
-- `SCAN_EVAL_DEBUG=1` � attach OCR/lookup debug to scan responses (dev/eval only).
-- `SCAN_EVAL_FORCE_OBF_MISS=1` � skip Open Beauty Facts to exercise web_search / model_knowledge paths (eval cost measurement only).
+- `SCAN_EVAL_DEBUG=1` — attach OCR/lookup debug to scan responses (dev/eval only).
+- `SCAN_EVAL_FORCE_OBF_MISS=1` — skip Open Beauty Facts to exercise web_search / model_knowledge paths (eval cost measurement only).
 Both default **off**. Do not set them on Railway.
+
+## PROMPT 51 — 429 codes (no new env vars)
+
+- Per-minute limits (`/scan/analyze`, `/login`, checkout, points) → `{"code": "rate_limited"}` ("wait a minute").
+- Longer windows (`/support/contact` 5/hour) → `{"code": "rate_limited_long"}` ("try again a bit later").
+- Envelope stays `{detail, code, guidance}`. Older apps (+11) show `detail` text for unknown codes.
