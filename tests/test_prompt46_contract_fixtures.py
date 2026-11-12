@@ -97,6 +97,14 @@ def build_all_fixtures(
     # PROMPT 46F — default fixtures with expert gate OFF.
     monkeypatch.setenv("GUIDANCE_EXPERT_GATED_ENABLED", "false")
 
+    # Full INCI (≥ MIN_INGREDIENTS_FOR_VERDICT) so normal fixtures stay scored.
+    _full_inci = (
+        "PRODUCT: Soft Cream\n"
+        "Aqua, Glycerin, Ceramide NP, Dimethicone, Sodium Hyaluronate, "
+        "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, "
+        "Cetyl Alcohol, Stearic Acid, Xanthan Gum"
+    )
+
     # --- product scan normal (ar + en) ---
     for lang in ("en", "ar"):
         tok = _ready(client, session, f"p46.scan.normal.{lang}@example.com")
@@ -104,7 +112,7 @@ def build_all_fixtures(
             "/scan/analyze",
             headers=auth_header(tok),
             data={
-                "ingredients_text": "PRODUCT: Soft Cream\nAqua, Glycerin, Ceramide NP",
+                "ingredients_text": _full_inci,
                 "language": lang,
             },
         )
@@ -118,7 +126,7 @@ def build_all_fixtures(
         "/scan/analyze",
         headers=auth_header(tok),
         data={
-            "ingredients_text": "PRODUCT: Soft Cream\nAqua, Glycerin, Ceramide NP",
+            "ingredients_text": _full_inci,
             "language": "en",
         },
     )
@@ -163,7 +171,12 @@ def build_all_fixtures(
             "/scan/analyze",
             headers=auth_header(tok),
             data={
-                "ingredients_text": "PRODUCT: Timeout Cream\nAqua, Glycerin",
+                "ingredients_text": (
+                    "PRODUCT: Timeout Cream\n"
+                    "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, "
+                    "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, "
+                    "Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum"
+                ),
                 "language": lang,
             },
         )
@@ -184,7 +197,12 @@ def build_all_fixtures(
             "/scan/analyze",
             headers=auth_header(tok),
             data={
-                "ingredients_text": "PRODUCT: Boom Serum\nAqua, Glycerin",
+                "ingredients_text": (
+                    "PRODUCT: Boom Serum\n"
+                    "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, "
+                    "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, "
+                    "Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum"
+                ),
                 "language": lang,
             },
         )

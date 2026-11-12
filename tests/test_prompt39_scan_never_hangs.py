@@ -34,7 +34,7 @@ def test_invalid_gemini_json_retries_once_then_structured_error(client, monkeypa
     r = client.post(
         "/scan/analyze",
         headers=auth_header(token),
-        data={"ingredients_text": "PRODUCT: X\nAqua", "language": "en"},
+        data={"ingredients_text": "PRODUCT: X\nAqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum", "language": "en"},
     )
     assert r.status_code == 502, r.text
     body = r.json()
@@ -69,7 +69,7 @@ def test_history_save_failure_still_returns_analysis(client, monkeypatch):
         "/scan/analyze",
         headers=auth_header(token),
         data={
-            "ingredients_text": "PRODUCT: Soft Cream\nAqua, Glycerin",
+            "ingredients_text": "PRODUCT: Soft Cream\nAqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum",
             "language": "en",
         },
     )
@@ -115,7 +115,7 @@ def test_missing_product_category_column_still_returns_201(client, monkeypatch):
     r = client.post(
         "/scan/analyze",
         headers=auth_header(token),
-        data={"ingredients_text": "PRODUCT: Y\nAqua", "language": "en"},
+        data={"ingredients_text": "PRODUCT: Y\nAqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum", "language": "en"},
     )
     # Soft-fail save → still 201 with saved:false (same path as save failure).
     assert r.status_code == 201, r.text
@@ -173,7 +173,7 @@ def test_scan_analyze_bounded_by_request_timeout(client, monkeypatch):
     r = client.post(
         "/scan/analyze",
         headers=auth_header(token),
-        data={"ingredients_text": "PRODUCT: Slow\nAqua", "language": "en"},
+        data={"ingredients_text": "PRODUCT: Slow\nAqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum", "language": "en"},
     )
     assert r.status_code == 504, r.text
     body = r.json()

@@ -6,6 +6,25 @@
   "detected_brand": "",
   "detected_product_name": "",
   "display_name": "Unnamed moisturizer",
+  "eval_debug": {
+    "lookup_steps": [],
+    "ocr": null
+  },
+  "found_ingredients": [
+    "Aqua",
+    "Glycerin",
+    "Ceramide NP",
+    "Dimethicone",
+    "Sodium Hyaluronate",
+    "Phenoxyethanol",
+    "Carbomer",
+    "Tocopherol",
+    "Panthenol",
+    "Niacinamide",
+    "Cetyl Alcohol",
+    "Stearic Acid",
+    "Xanthan Gum"
+  ],
   "from_cache": false,
   "guidance": {
     "category": "moisturizers_barrier",
@@ -42,6 +61,7 @@
   "harmful_ingredients": [],
   "ingredient_conflicts": [],
   "ingredient_conflicts_basic": [],
+  "ingredients_partial": false,
   "ingredients_source": "label",
   "ingredients_source_label": "",
   "lookup_notice": "",

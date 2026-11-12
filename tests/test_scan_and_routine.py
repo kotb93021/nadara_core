@@ -23,7 +23,7 @@ def test_product_scan_analyze_with_ingredients_text(client):
         "/scan/analyze",
         headers=auth_header(token),
         data={
-            "ingredients_text": "Aqua, Glycerin, Niacinamide, Phenoxyethanol",
+            "ingredients_text": "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum",
             "language": "ar",
         },
     )
@@ -53,7 +53,7 @@ def test_product_scan_empty_alternatives_all_tiers(client, session):
             "/scan/analyze",
             headers=auth_header(token),
             data={
-                "ingredients_text": "Aqua, Glycerin, Niacinamide, Phenoxyethanol",
+                "ingredients_text": "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum",
                 "language": "ar",
             },
         )

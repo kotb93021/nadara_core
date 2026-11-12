@@ -56,7 +56,8 @@ def test_front_pack_name_lookup_returns_report_not_400(client, monkeypatch):
     class _Lookup:
         ingredients_text = (
             "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, "
-            "Phenoxyethanol, Carbomer"
+            "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, "
+            "Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum"
         )
         product_name = "Hydro Boost Water Gel"
         brand = "Neutrogena"
@@ -99,7 +100,9 @@ def test_marketing_copy_inci_still_triggers_name_lookup(client, monkeypatch):
 
     class _Lookup:
         ingredients_text = (
-            "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol"
+            "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, "
+            "Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, "
+            "Stearic Acid, Xanthan Gum"
         )
         product_name = "Hydro Boost Water Gel"
         brand = "Neutrogena"
@@ -130,7 +133,9 @@ def test_photo_inci_sets_ingredients_from_photo(client, monkeypatch):
         product_name = "Hydro Boost"
         brand = "Neutrogena"
         ingredients_text = (
-            "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol"
+            "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, "
+            "Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, "
+            "Stearic Acid, Xanthan Gum, Citric Acid"
         )
         image_unclear = False
 

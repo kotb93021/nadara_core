@@ -81,7 +81,7 @@ def test_scan_timeout_has_guidance(client, session, monkeypatch):
         "/scan/analyze",
         headers=auth_header(tok),
         data={
-            "ingredients_text": "PRODUCT: X\nAqua, Glycerin",
+            "ingredients_text": "PRODUCT: X\nAqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum",
             "language": "en",
         },
     )
@@ -101,7 +101,7 @@ def test_ai_failure_has_guidance(client, session, monkeypatch):
         "/scan/analyze",
         headers=auth_header(tok),
         data={
-            "ingredients_text": "PRODUCT: Y\nAqua, Glycerin",
+            "ingredients_text": "PRODUCT: Y\nAqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum",
             "language": "ar",
         },
     )

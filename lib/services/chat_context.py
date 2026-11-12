@@ -415,13 +415,23 @@ def build_product_scan_section(
         if w
     ]
 
+    analysis_source = sanitize_untrusted_text(
+        getattr(scan, "analysis_source", None) or "ingredients_from_photo",
+        max_len=40,
+    )
     body_lines = [
         f"product_name: {name}",
         f"product_category: {category}",
+        f"analysis_source: {analysis_source}",
         f"safety_score: {scan.safety_score}",
         f"skin_compatibility: {bool(scan.skin_type_compatibility)}",
         "flagged_ingredients:",
     ]
+    if analysis_source == "identity_only":
+        body_lines.append(
+            "note: product identified from photo; ingredient list not found — "
+            "ask her to photograph the INCI list."
+        )
     if flagged:
         body_lines.extend(f"  - {f}" for f in flagged)
     else:

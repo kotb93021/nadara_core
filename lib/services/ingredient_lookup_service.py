@@ -483,18 +483,75 @@ def resolve_ingredients_by_product_identity(
     brand: str = "",
     *,
     session: Session | None = None,
+    debug_steps: list[dict[str, Any]] | None = None,
 ) -> IngredientLookupResult | None:
-    """Hybrid resolver: catalog → OBF → web search → model knowledge."""
+    """Hybrid resolver: catalog → OBF → web search → model knowledge.
+
+    debug_steps: when provided (dev/eval only), append step hit/miss dicts.
+    Never includes image bytes or user PII beyond the product label already used.
+    """
+
+    def _note(step: str, result: str, **extra: Any) -> None:
+        if debug_steps is None:
+            return
+        row = {"step": step, "result": result}
+        row.update(extra)
+        debug_steps.append(row)
+
     local = lookup_local_catalog(session, product_name, brand)
     if local is not None:
+        _note("local_catalog", "hit", source=local.source)
         return local
+    _note("local_catalog", "miss")
 
-    obf = lookup_open_beauty_facts(product_name, brand)
+    # Dev/eval only: force OBF miss to measure web-search / model cost paths.
+    force_obf_miss = (os.environ.get("SCAN_EVAL_FORCE_OBF_MISS") or "").strip() in {
+        "1",
+        "true",
+        "yes",
+    }
+    if force_obf_miss:
+        _note("open_beauty_facts", "skipped", reason="SCAN_EVAL_FORCE_OBF_MISS")
+        obf = None
+    else:
+        obf = lookup_open_beauty_facts(product_name, brand)
     if obf is not None:
+        _note(
+            "open_beauty_facts",
+            "hit",
+            ingredient_count=len(
+                [p for p in (obf.ingredients_text or "").split(",") if p.strip()]
+            ),
+        )
         return obf
+    if not force_obf_miss:
+        _note("open_beauty_facts", "miss")
 
     web = lookup_via_web_search(product_name, brand)
     if web is not None:
+        _note(
+            "web_search",
+            "hit",
+            ingredient_count=len(
+                [p for p in (web.ingredients_text or "").split(",") if p.strip()]
+            ),
+        )
         return web
+    _note("web_search", "miss")
 
-    return lookup_via_model_knowledge(product_name, brand)
+    knowledge = lookup_via_model_knowledge(product_name, brand)
+    if knowledge is not None:
+        _note(
+            "model_knowledge",
+            "hit",
+            ingredient_count=len(
+                [
+                    p
+                    for p in (knowledge.ingredients_text or "").split(",")
+                    if p.strip()
+                ]
+            ),
+        )
+        return knowledge
+    _note("model_knowledge", "miss")
+    return None

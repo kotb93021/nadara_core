@@ -1,38 +1,14 @@
 {
   "categories": {
-    "cleansers_removers": [
-      {
-        "brand": "",
-        "category": "cleansers_removers",
-        "display_name": "غسول بدون اسم",
-        "last_scanned": "2026-01-15T12:00:00Z",
-        "scan_id": 1
-      }
-    ],
+    "cleansers_removers": [],
     "exfoliators": [],
     "eye_care": [],
     "masks_extras": [],
-    "moisturizers_barrier": [
-      {
-        "brand": "",
-        "category": "moisturizers_barrier",
-        "display_name": "مرطب بدون اسم",
-        "last_scanned": "2026-01-15T12:00:00Z",
-        "scan_id": 2
-      }
-    ],
+    "moisturizers_barrier": [],
     "serums_treatments": [],
     "sun_care": [],
     "toners_mists": []
   },
-  "excluded_count": 0,
-  "unknown_category": [
-    {
-      "brand": "",
-      "category": "unknown",
-      "display_name": "mystery unknowncat cyclopentasiloxane",
-      "last_scanned": "2026-01-15T12:00:00Z",
-      "scan_id": 3
-    }
-  ]
+  "excluded_count": 3,
+  "unknown_category": []
 }

@@ -496,7 +496,7 @@ def test_scan_daily_once_and_no_points_on_failure(client, session, monkeypatch):
     r1 = client.post(
         "/scan/analyze",
         headers=auth_header(token),
-        data={"ingredients_text": "Aqua, Glycerin", "language": "ar"},
+        data={"ingredients_text": "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum", "language": "ar"},
     )
     assert r1.status_code == 201, r1.text
 
@@ -520,7 +520,7 @@ def test_scan_daily_once_and_no_points_on_failure(client, session, monkeypatch):
     r2 = client.post(
         "/scan/analyze",
         headers=auth_header(token),
-        data={"ingredients_text": "Aqua, Niacinamide", "language": "ar"},
+        data={"ingredients_text": "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum", "language": "ar"},
     )
     assert r2.status_code == 201
     scan_rows2 = session.exec(
@@ -541,7 +541,7 @@ def test_scan_daily_once_and_no_points_on_failure(client, session, monkeypatch):
     r3 = client.post(
         "/scan/analyze",
         headers=auth_header(token),
-        data={"ingredients_text": "Aqua, FAIL", "language": "ar"},
+        data={"ingredients_text": "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum", "language": "ar"},
     )
     assert r3.status_code == 502
     after = len(
@@ -1285,7 +1285,7 @@ def test_points_disabled_at_every_award_site(client, session, monkeypatch):
     scan = client.post(
         "/scan/analyze",
         headers=auth_header(token),
-        data={"ingredients_text": "Aqua, Glycerin", "language": "ar"},
+        data={"ingredients_text": "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum", "language": "ar"},
     )
     assert scan.status_code == 201, scan.text
 

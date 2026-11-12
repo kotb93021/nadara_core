@@ -41,7 +41,7 @@ def test_scan_analyze_prompt_has_no_alternatives_instruction():
         sensitivity="low",
         age_context="25_34",
         sensitivity_block="",
-        ingredients_text="Aqua, Glycerin",
+        ingredients_text="Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum",
         reason_lang="Arabic",
         brand_ban_extra=False,
     )
@@ -81,7 +81,7 @@ def test_scan_analyze_returns_empty_alternatives_and_guidance(client):
         headers=auth_header(token),
         data={
             "ingredients_text": (
-                "Aqua, Alcohol Denat., Fragrance, Glycerin, Parfum"
+                "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum, Alcohol Denat., Fragrance, Parfum"
             ),
             "language": "ar",
         },
@@ -223,7 +223,7 @@ def test_history_strips_legacy_alternatives_and_computes_guidance(
     ]
     row = ScanHistory(
         user_id=user.user_id,
-        ingredients_text="Aqua, Alcohol Denat., Fragrance, Glycerin",
+        ingredients_text="Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum, Alcohol Denat., Fragrance",
         skin_type=profile.skin_type,
         ingredients_hash="legacy-guide-hash",
         compatibility_score=0.5,

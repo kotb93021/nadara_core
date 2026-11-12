@@ -39,6 +39,12 @@ from lib.services.ingredient_lookup_service import (
     resolve_ingredients_by_product_identity,
     usable_inci_from_photo,
 )
+from lib.services.scan_ingredient_policy import (
+    MIN_INGREDIENTS_FOR_VERDICT,
+    OBF_ATTRIBUTION,
+    is_partial_ingredient_list,
+    list_ingredients,
+)
 from lib.services.ingredient_guidance import build_scan_guidance
 from lib.services.owned_products_eligibility import (
     CHAT_PREFILL_KEY,
@@ -935,12 +941,17 @@ class ScanAnalyzeResponse(BaseModel):
     product_category: str = "unknown"
     display_name: str = ""
     # PROMPT 50 — honesty envelope (additive; old clients ignore).
-    # ingredients_from_photo | name_lookup
+    # ingredients_from_photo | name_lookup | identity_only
     analysis_source: str = "ingredients_from_photo"
-    # exact | lower
+    # exact | lower | none
     confidence: str = "exact"
     # Localized notice when analysis_source == name_lookup; empty otherwise.
     lookup_notice: str = ""
+    # PROMPT 50B — additive; old clients ignore.
+    ingredients_partial: bool = False
+    found_ingredients: list[str] = []
+    # Dev/eval only when SCAN_EVAL_DEBUG=1 — never set in production.
+    eval_debug: dict[str, Any] | None = None
 
 
 # Wall-clock bound for a single /scan/analyze (OCR + lookup + Gemini).
@@ -1480,6 +1491,39 @@ def _lookup_notice_for_language(language: str) -> str:
     )
 
 
+def _identity_only_notice(language: str) -> str:
+    if (language or "").strip().lower().startswith("ar"):
+        return (
+            "تعرّفنا على المنتج، لكن مقدرناش نجيب قائمة المكونات. "
+            "صوّري قائمة المكونات (INCI) على العبوة لنتيجة كاملة."
+        )
+    return (
+        "We identified the product, but could not find its ingredient list. "
+        "Photograph the on-pack ingredient list (INCI) for a full result."
+    )
+
+
+def _partial_list_notice(language: str) -> str:
+    if (language or "").strip().lower().startswith("ar"):
+        return (
+            "قائمة المكونات تبدو غير كاملة، فمفيش تقييم نهائي. "
+            "عرضنا اللي اتلاقا، وصوّري قائمة المكونات كاملة لنتيجة أدق."
+        )
+    return (
+        "The ingredient list looks incomplete, so there is no final score. "
+        "We show what was found — scan the full ingredient list for an exact result."
+    )
+
+
+def _append_obf_attribution(notice: str, ingredients_source: str) -> str:
+    if (ingredients_source or "").strip().lower() != "open_beauty_facts":
+        return notice
+    if OBF_ATTRIBUTION in (notice or ""):
+        return notice
+    base = (notice or "").strip()
+    return f"{base} {OBF_ATTRIBUTION}".strip() if base else OBF_ATTRIBUTION
+
+
 def _analysis_honesty(
     *,
     ingredients_source: str,
@@ -1489,7 +1533,19 @@ def _analysis_honesty(
     src = (ingredients_source or "label").strip().lower()
     if src in {"", "label"}:
         return "ingredients_from_photo", "exact", ""
-    return "name_lookup", "lower", _lookup_notice_for_language(language)
+    notice = _append_obf_attribution(
+        _lookup_notice_for_language(language),
+        src,
+    )
+    return "name_lookup", "lower", notice
+
+
+def _eval_debug_enabled() -> bool:
+    return (os.environ.get("SCAN_EVAL_DEBUG") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
 
 
 def _build_scan_response(
@@ -1509,6 +1565,10 @@ def _build_scan_response(
     analysis_source: str = "ingredients_from_photo",
     confidence: str = "exact",
     lookup_notice: str = "",
+    ingredients_partial: bool = False,
+    found_ingredients: list[str] | None = None,
+    eval_debug: dict[str, Any] | None = None,
+    product_category_override: str | None = None,
 ) -> ScanAnalyzeResponse:
     from ai_service import coerce_product_category
     from lib.services.scan_display import build_display_name, resolve_scan_category
@@ -1518,7 +1578,8 @@ def _build_scan_response(
         detected_product_name or getattr(scan, "product_name", None) or ""
     ).strip()
     category = resolve_scan_category(
-        product_category=getattr(scan, "product_category", None),
+        product_category=product_category_override
+        or getattr(scan, "product_category", None),
         brand=brand,
         product_name=pname,
         ingredients_text=scan.ingredients_text,
@@ -1530,6 +1591,11 @@ def _build_scan_response(
         category=category,
         ingredients_text=scan.ingredients_text,
         language=language,
+    )
+    found = (
+        list(found_ingredients)
+        if found_ingredients is not None
+        else list_ingredients(scan.ingredients_text or "")
     )
     # PROMPT 26: never return stored alternatives — old APKs get [].
     return ScanAnalyzeResponse(
@@ -1558,6 +1624,9 @@ def _build_scan_response(
         analysis_source=analysis_source or "ingredients_from_photo",
         confidence=confidence or "exact",
         lookup_notice=lookup_notice or "",
+        ingredients_partial=bool(ingredients_partial),
+        found_ingredients=found,
+        eval_debug=eval_debug,
     )
 
 
@@ -1634,11 +1703,22 @@ async def analyze_scan(
     ingredients_source_label = ""
     detected_product_name = ""
     detected_brand = ""
+    has_identity = False
+    lookup_debug_steps: list[dict[str, Any]] = []
+    ocr_debug: dict[str, Any] | None = None
     # PROMPT 50 — one wall-clock budget for OCR + lookup + analyze.
     scan_deadline = time.monotonic() + float(SCAN_ANALYZE_TIMEOUT_SECONDS)
 
     def _scan_remaining() -> float:
         return max(1.0, scan_deadline - time.monotonic())
+
+    def _pack_eval_debug() -> dict[str, Any] | None:
+        if not _eval_debug_enabled():
+            return None
+        return {
+            "ocr": ocr_debug,
+            "lookup_steps": list(lookup_debug_steps),
+        }
 
     if image is not None:
         image_bytes = await image.read()
@@ -1694,6 +1774,16 @@ async def analyze_scan(
         resolved_ingredients = usable_inci_from_photo(
             (ocr.ingredients_text or "").strip()
         )
+        if _eval_debug_enabled():
+            ocr_debug = {
+                "brand": detected_brand or None,
+                "name": detected_product_name or None,
+                "ingredient_count_from_photo": len(
+                    list_ingredients((ocr.ingredients_text or "").strip())
+                ),
+                "usable_inci": bool(resolved_ingredients),
+                "image_unclear": bool(getattr(ocr, "image_unclear", False)),
+            }
 
         # Front-of-pack (or unreadable INCI): resolve ingredients from the
         # product identity via OBF / web search / model knowledge.
@@ -1711,13 +1801,16 @@ async def analyze_scan(
                 ),
             )
             # Do not pass the SQLAlchemy Session across threads.
+            def _do_lookup():
+                return resolve_ingredients_by_product_identity(
+                    detected_product_name,
+                    detected_brand,
+                    debug_steps=lookup_debug_steps,
+                )
+
             try:
                 lookup = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        resolve_ingredients_by_product_identity,
-                        detected_product_name,
-                        detected_brand,
-                    ),
+                    asyncio.to_thread(_do_lookup),
                     timeout=_scan_remaining(),
                 )
             except asyncio.TimeoutError:
@@ -1757,25 +1850,143 @@ async def analyze_scan(
                     )
             else:
                 logger.info("scan_lookup miss")
+    skin_type = skin_profile.skin_type.strip().lower()
+    sensitivity_level = (skin_profile.sensitivity_level or "").strip().lower()
+    response_language = resolve_request_language(language, user)
+    face_concerns_early = _latest_face_concerns(session, user_id)
+
     if not resolved_ingredients:
-        # Structured tip result — never a bare Arabic string / HTML 500.
+        # PROMPT 50B — identified product, no ingredients → identity_only (2xx).
+        if has_identity:
+            from ai_service import coerce_product_category
+            from lib.services.scan_display import resolve_scan_category
+
+            category = coerce_product_category(
+                resolve_scan_category(
+                    product_category=None,
+                    brand=detected_brand,
+                    product_name=detected_product_name,
+                    ingredients_text="",
+                )
+            )
+            identity_blob = "\n".join(
+                bit
+                for bit in (
+                    f"PRODUCT: {detected_product_name}"
+                    if detected_product_name
+                    else "",
+                    f"BRAND: {detected_brand}" if detected_brand else "",
+                    "INGREDIENTS:",
+                )
+                if bit
+            )
+            identity_hash = build_ingredients_hash(
+                f"identity_only|{detected_brand}|{detected_product_name}",
+                skin_type,
+                "id",
+                sensitivity_level,
+            )
+            notice = _identity_only_notice(response_language)
+            analysis = {
+                "safety_score": 0,
+                "skin_type_compatibility": False,
+                "harmful_ingredients": [],
+                # +11 shows medical_verdict as report body — put notice here.
+                "medical_verdict": notice,
+                "recommended_alternatives": [],
+                "natural_tip": "",
+                "product_category": category,
+            }
+            saved = True
+            try:
+                scan = _save_scan_result(
+                    session,
+                    user_id=user_id,
+                    ingredients_text=identity_blob,
+                    skin_type=skin_type,
+                    ingredients_hash=identity_hash,
+                    analysis=analysis,
+                    detected_brand=detected_brand,
+                    detected_product_name=detected_product_name,
+                    ingredients_source="none",
+                    analysis_source="identity_only",
+                )
+            except Exception:
+                logger.exception("identity_only save failed — ephemeral")
+                saved = False
+                scan = _ephemeral_scan_from_analysis(
+                    user_id=user_id,
+                    ingredients_text=identity_blob,
+                    skin_type=skin_type,
+                    ingredients_hash=identity_hash,
+                    analysis=analysis,
+                )
+                scan.product_brand = detected_brand or None
+                scan.product_name = detected_product_name or None
+                scan.analysis_source = "identity_only"
+            if saved:
+                try:
+                    run_in_award_session(
+                        on_scan_success,
+                        user_id=user_id,
+                        ref_id=str(scan.scan_id or ""),
+                    )
+                except Exception:
+                    logger.exception(
+                        "points on identity_only scan failed (non-fatal)"
+                    )
+            guidance = _guidance_for_scan(
+                skin_type=skin_type,
+                concerns=face_concerns_early,
+                harmful_ingredients=[],
+                sensitivity_level=skin_profile.sensitivity_level,
+                language=response_language,
+                category=category,
+            )
+            return _build_scan_response(
+                scan,
+                from_cache=False,
+                ingredients_source="none",
+                ingredients_source_label="",
+                detected_product_name=detected_product_name,
+                detected_brand=detected_brand,
+                user_name=first_name(user.full_name),
+                guidance=guidance,
+                saved=saved,
+                language=response_language,
+                analysis_source="identity_only",
+                confidence="none",
+                lookup_notice=notice,
+                ingredients_partial=False,
+                found_ingredients=[],
+                eval_debug=_pack_eval_debug(),
+                product_category_override=category,
+            )
+
         lang = _scan_error_language(language, user)
         _raise_scan_error(
             status.HTTP_400_BAD_REQUEST,
             "needs_better_photo",
             language=lang,
             skin_type=getattr(skin_profile, "skin_type", None),
-            concerns=_latest_face_concerns(session, user_id),
+            concerns=face_concerns_early,
             sensitivity_level=getattr(skin_profile, "sensitivity_level", None),
         )
 
-    skin_type = skin_profile.skin_type.strip().lower()
-    sensitivity_level = (skin_profile.sensitivity_level or "").strip().lower()
-    response_language = resolve_request_language(language, user)
     analysis_source, confidence, lookup_notice = _analysis_honesty(
         ingredients_source=ingredients_source,
         language=response_language,
     )
+    ingredients_partial = is_partial_ingredient_list(resolved_ingredients)
+    found_ings = list_ingredients(resolved_ingredients)
+    if ingredients_partial:
+        confidence = "lower"
+        partial_notice = _partial_list_notice(response_language)
+        if lookup_notice:
+            lookup_notice = f"{lookup_notice} {partial_notice}".strip()
+        else:
+            lookup_notice = partial_notice
+        lookup_notice = _append_obf_attribution(lookup_notice, ingredients_source)
     user_country = getattr(user, "country", None) or "EG"
     # Keep Egyptian-dialect and MSA/English results in separate cache buckets so a
     # scan cached for one dialect never leaks into another user's different voice.
@@ -1794,7 +2005,7 @@ async def analyze_scan(
     face_concerns = _latest_face_concerns(session, user_id)
 
     cached_scan = None
-    if response_language == "ar":
+    if response_language == "ar" and not ingredients_partial:
         cached_scan = _find_cached_scan(session, ingredients_hash, skin_type)
     # Cache no longer requires stored alternatives (PROMPT 26 removed them).
     if cached_scan is not None:
@@ -1863,6 +2074,111 @@ async def analyze_scan(
             analysis_source=analysis_source,
             confidence=confidence,
             lookup_notice=lookup_notice,
+            ingredients_partial=ingredients_partial,
+            found_ingredients=found_ings,
+            eval_debug=_pack_eval_debug(),
+        )
+
+    # PROMPT 50B — partial lists: conflicts/allergies only, no score/verdict.
+    if ingredients_partial:
+        from ai_service import coerce_product_category
+        from lib.services.scan_display import resolve_scan_category
+
+        category = coerce_product_category(
+            resolve_scan_category(
+                product_category=None,
+                brand=detected_brand,
+                product_name=detected_product_name,
+                ingredients_text=resolved_ingredients,
+            )
+        )
+        analysis = {
+            "safety_score": 0,
+            "skin_type_compatibility": False,
+            "harmful_ingredients": [],
+            "medical_verdict": lookup_notice,
+            "recommended_alternatives": [],
+            "natural_tip": "",
+            "product_category": category,
+        }
+        saved = True
+        try:
+            scan = _save_scan_result(
+                session,
+                user_id=user_id,
+                ingredients_text=resolved_ingredients,
+                skin_type=skin_type,
+                ingredients_hash=ingredients_hash,
+                analysis=analysis,
+                detected_brand=detected_brand,
+                detected_product_name=detected_product_name,
+                ingredients_source=ingredients_source,
+                analysis_source=analysis_source,
+            )
+        except Exception:
+            logger.exception("partial scan save failed — ephemeral")
+            saved = False
+            scan = _ephemeral_scan_from_analysis(
+                user_id=user_id,
+                ingredients_text=resolved_ingredients,
+                skin_type=skin_type,
+                ingredients_hash=ingredients_hash,
+                analysis=analysis,
+            )
+        full_conflicts: list[IngredientConflictWarning] = []
+        if saved:
+            full_conflicts = _conflicts_for_candidate_vs_history(
+                session,
+                user_id=user_id,
+                candidate_name=_scan_product_label(resolved_ingredients),
+                candidate_ingredients=resolved_ingredients,
+                language=response_language,
+                exclude_scan_id=scan.scan_id,
+            )
+            try:
+                _persist_scan_conflicts(session, scan, full_conflicts)
+            except Exception:
+                logger.exception("persist partial conflicts failed (non-fatal)")
+        vip_conflicts, basic_conflicts = _tier_conflict_payload(
+            user, full_conflicts, language=response_language
+        )
+        if saved:
+            try:
+                run_in_award_session(
+                    on_scan_success,
+                    user_id=user_id,
+                    ref_id=str(scan.scan_id or ""),
+                )
+            except Exception:
+                logger.exception("points on partial scan failed (non-fatal)")
+        guidance = _guidance_for_scan(
+            skin_type=skin_type,
+            concerns=face_concerns,
+            harmful_ingredients=[],
+            sensitivity_level=skin_profile.sensitivity_level,
+            language=response_language,
+            category=category,
+        )
+        return _build_scan_response(
+            scan,
+            from_cache=False,
+            ingredient_conflicts=vip_conflicts,
+            ingredient_conflicts_basic=basic_conflicts,
+            ingredients_source=ingredients_source,
+            ingredients_source_label=ingredients_source_label,
+            detected_product_name=detected_product_name,
+            detected_brand=detected_brand,
+            user_name=first_name(user.full_name),
+            guidance=guidance,
+            saved=saved,
+            language=response_language,
+            analysis_source=analysis_source,
+            confidence=confidence,
+            lookup_notice=lookup_notice,
+            ingredients_partial=True,
+            found_ingredients=found_ings,
+            eval_debug=_pack_eval_debug(),
+            product_category_override=category,
         )
 
     try:
@@ -1979,6 +2295,9 @@ async def analyze_scan(
         analysis_source=analysis_source,
         confidence=confidence,
         lookup_notice=lookup_notice,
+        ingredients_partial=False,
+        found_ingredients=found_ings,
+        eval_debug=_pack_eval_debug(),
     )
 
 
