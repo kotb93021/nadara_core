@@ -96,6 +96,10 @@ ERROR_CATALOG: dict[str, dict[str, str]] = {
         "ar": "حاولتي كتير في دقيقة واحدة. استني دقيقة وجرّبي تاني.",
         "en": "Too many tries in one minute. Wait a minute and try again.",
     },
+    "rate_limited_long": {
+        "ar": "حاولتي كتير. جرّبي تاني بعد شوية.",
+        "en": "Too many tries. Please try again a bit later.",
+    },
     "barcode_already_registered": {
         "ar": "الباركود مسجّل مسبقًا",
         "en": "Barcode is already registered.",

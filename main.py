@@ -230,6 +230,15 @@ app = FastAPI(title="Nadara Core | صيدلي البشرة الذكي", lifespan
 app.state.limiter = limiter
 
 
+def _rate_limit_code(exc: RateLimitExceeded) -> str:
+    """``rate_limited`` ("wait a minute") only when the window is ≤ 1 minute."""
+    try:
+        window_s = int(exc.limit.limit.get_expiry())
+    except Exception:
+        return "rate_limited_long"
+    return "rate_limited" if window_s <= 60 else "rate_limited_long"
+
+
 async def _rate_limit_envelope_handler(request: Request, exc: RateLimitExceeded):
     """Return {detail, code, guidance} — never SlowAPI's plain string body."""
     from lib.services.api_errors import (
@@ -244,7 +253,8 @@ async def _rate_limit_envelope_handler(request: Request, exc: RateLimitExceeded)
     ) or current_error_language()
     # Form language for multipart /scan/analyze is not available on the exception
     # path; Accept-Language / query cover mobile + eval clients.
-    detail = localize_error("rate_limited", lang)
+    code = _rate_limit_code(exc)
+    detail = localize_error(code, lang)
     guidance = _guidance_for_scan(
         skin_type=None,
         concerns=None,
@@ -257,7 +267,7 @@ async def _rate_limit_envelope_handler(request: Request, exc: RateLimitExceeded)
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         content={
             "detail": detail,
-            "code": "rate_limited",
+            "code": code,
             "guidance": guidance.model_dump(),
         },
     )
