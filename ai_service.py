@@ -358,7 +358,7 @@ class CompactIngredientAnalysis(BaseModel):
 
     safety_score: int = Field(
         description=(
-            "Overall safety score from 1 to 10; lower for reactive/sensitive users "
+            "Overall check score from 1 to 10; lower for reactive/sensitive users "
             "when irritants are present"
         )
     )
@@ -901,6 +901,7 @@ Return ONLY compact JSON (no prose paragraphs):
   (use unknown when unsure; do not invent other values)
 Do NOT invent ingredients not present in the list for flags.
 Do NOT recommend, suggest, or name any products, brands, or shopping alternatives.
+- NEVER describe the product as "safe", "harmless", "risk-free" or «آمن» / «آمنة» in any text field.
 Field names stay English."""
 
 
@@ -1523,10 +1524,10 @@ def _generate_skin_routine_with_fallback(prompt: str) -> dict:
 
 class SkinRoutineFromProductsResult(BaseModel):
     morning_steps: list[str] = Field(
-        description="Exactly 3 ordered morning steps using the user's owned products safely"
+        description="Exactly 3 ordered morning steps using the user's owned products, conflicts spaced out"
     )
     night_steps: list[str] = Field(
-        description="Exactly 3 ordered evening steps using the user's owned products safely"
+        description="Exactly 3 ordered evening steps using the user's owned products, conflicts spaced out"
     )
     expert_advice: str = Field(
         description="Warm expert summary: conflicts avoided, how to use the schedule, 2-3 sentences"
@@ -1573,7 +1574,8 @@ Cycle-phase frequency guidance (IMPORTANT — adjust WHEN/HOW OFTEN to use her O
 {phase_block}
 
 Instructions:
-- Assign these owned products into a SAFE morning and evening routine (exactly 3 steps each).
+- Assign these owned products into a gentle, conflict-aware morning and evening routine (exactly 3 steps each).
+- NEVER call a product or the routine "safe", "harmless", "risk-free" or «آمن» / «آمنة» in any text field.
 - Prevent ingredient conflicts (e.g., do not combine strong retinoids with acids in the same routine without spacing).
 - During menstrual phase, lower frequency of strong retinoids/acids among owned products; favor gentle/hydrating owned items.
 - During follicular phase, you may schedule actives a bit more often if she owns them.
@@ -1582,7 +1584,7 @@ Instructions:
 - Use the user's product names when they fit a step; if a step needs a category they lack, describe the gap in missing_essential_steps.
 - morning_steps and night_steps: exactly 3 concise steps in {lang_label}. Each step names the product or product type and brief usage (include frequency cues when phase matters).
 - missing_essential_steps: list in {lang_label} any essential steps not covered by owned products (e.g., sunscreen AM). Empty list if complete.
-- expert_advice: 2-3 warm sentences in {lang_label} explaining the schedule, safety notes, and any cycle-phase frequency tweak.
+- expert_advice: 2-3 warm sentences in {lang_label} explaining the schedule, usage cautions, and any cycle-phase frequency tweak.
 - Return ONLY valid JSON matching the required schema. Field names must stay in English."""
 
     last_error: Exception | None = None
