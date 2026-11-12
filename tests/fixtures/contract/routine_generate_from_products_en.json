@@ -1,14 +1,38 @@
 {
-  "categories": [],
+  "categories": [
+    {
+      "key": "cleansers_removers",
+      "products": [
+        {
+          "id": 1,
+          "name": "Unnamed cleanser",
+          "when": [
+            "am",
+            "pm"
+          ]
+        }
+      ]
+    },
+    {
+      "key": "moisturizers_barrier",
+      "products": [
+        {
+          "id": 2,
+          "name": "Unnamed moisturizer",
+          "when": [
+            "am",
+            "pm"
+          ]
+        }
+      ]
+    }
+  ],
   "chat_prefill_key": "routine_from_products_missing",
   "cycle_adjusted": true,
   "cycle_phase": "menstrual",
-  "excluded_count": 2,
-  "excluded_ids": [
-    12,
-    13
-  ],
-  "expert_advice": "None of the products you listed currently qualify for a routine based on their scan results. Scan products that passed your check, then try again.  Goals in focus: hydration, barrier.",
+  "excluded_count": 0,
+  "excluded_ids": [],
+  "expert_advice": "نصيحة تجريبية  Goals in focus: hydration, barrier.",
   "goal_notes": [
     {
       "goal": "hydration",
@@ -21,100 +45,35 @@
   ],
   "ingredient_conflicts": [],
   "ingredient_conflicts_basic": [],
-  "legacy_categories": [],
+  "legacy_categories": [
+    {
+      "key": "cleanser",
+      "products": [
+        {
+          "id": 3,
+          "name": "Unnamed cleanser",
+          "when": [
+            "am",
+            "pm"
+          ]
+        }
+      ]
+    },
+    {
+      "key": "moisturizer",
+      "products": [
+        {
+          "id": 4,
+          "name": "Unnamed moisturizer",
+          "when": [
+            "am",
+            "pm"
+          ]
+        }
+      ]
+    }
+  ],
   "missing": [
-    {
-      "guidance": {
-        "category": "cleansers_removers",
-        "disclaimer": "This is general educational guidance — not a medical diagnosis or a product recommendation.",
-        "look_for": [
-          {
-            "concept": "cleanser_gel_foam",
-            "ingredient_type": "gel or foaming texture that rinses clean but is not harsh",
-            "tier": "standard",
-            "why": "Clears shine without leaving a tight feel."
-          },
-          {
-            "concept": "gentle_cleanser",
-            "ingredient_type": "gentle cleanser",
-            "tier": "standard",
-            "why": "Lifts dirt and oil without leaving skin feeling tight."
-          },
-          {
-            "concept": "cleanser_texture",
-            "ingredient_type": "creamy or gentle gel cleanser",
-            "tier": "standard",
-            "why": "Cleanses while keeping skin comfortable."
-          },
-          {
-            "concept": "no_harsh_sulfates",
-            "ingredient_type": "without harsh sulfates if skin feels dry",
-            "tier": "standard",
-            "why": "Strong cleansers can leave skin feeling stripped."
-          }
-        ],
-        "scan_next": "When you find a product that fits, scan it in the app before adding it to your routine.",
-        "texture_tip": "Try a gel or light lotion — if it feels oily, refine cleansing rather than piling on heavy cream.",
-        "watch_out": [],
-        "why": "Lifts dirt and oil without leaving skin feeling tight."
-      },
-      "key": "cleansers_removers",
-      "left_out_ids": [
-        12
-      ],
-      "reason_code": "left_out_by_scan",
-      "reason_short": "You own a product in this category, but its scan left it out of the routine.",
-      "required": true,
-      "uncertain": false
-    },
-    {
-      "guidance": {
-        "category": "moisturizers_barrier",
-        "disclaimer": "This is general educational guidance — not a medical diagnosis or a product recommendation.",
-        "look_for": [
-          {
-            "concept": "ceramides",
-            "ingredient_type": "moisturizer with ceramides or panthenol",
-            "tier": "standard",
-            "why": "Supports a soft, comfortable skin feel."
-          },
-          {
-            "concept": "moisturizer_match",
-            "ingredient_type": "moisturizer matched to your skin",
-            "tier": "standard",
-            "why": "Hydrates the surface and eases tightness through the day."
-          },
-          {
-            "concept": "layer_after_serum",
-            "ingredient_type": "moisturizer layered after serum",
-            "tier": "standard",
-            "why": "Helps lock in hydration."
-          },
-          {
-            "concept": "niacinamide_shine",
-            "ingredient_type": "niacinamide",
-            "tier": "standard",
-            "why": "Helps with the look of pores and shine feel."
-          },
-          {
-            "concept": "humectant_light",
-            "ingredient_type": "light humectants like glycerin",
-            "tier": "standard",
-            "why": "Hydration without a heavy feel."
-          }
-        ],
-        "scan_next": "When you find a product that fits, scan it in the app before adding it to your routine.",
-        "texture_tip": "Try a gel or light lotion — if it feels oily, refine cleansing rather than piling on heavy cream.",
-        "watch_out": [],
-        "why": "Hydrates the surface and eases tightness through the day."
-      },
-      "key": "moisturizers_barrier",
-      "left_out_ids": [],
-      "reason_code": "none_owned",
-      "reason_short": "No clear moisturizer among products that passed her scan.",
-      "required": true,
-      "uncertain": false
-    },
     {
       "guidance": {
         "category": "sun_care",
@@ -164,13 +123,17 @@
       "uncertain": false
     }
   ],
-  "missing_essential_steps": [
-    "cleanser",
-    "moisturizer",
-    "sunscreen"
+  "missing_essential_steps": [],
+  "morning_steps": [
+    "غسول",
+    "مرطب",
+    "واقي شمس"
   ],
-  "morning_steps": [],
-  "night_steps": [],
+  "night_steps": [
+    "غسول",
+    "سيروم",
+    "مرطب"
+  ],
   "personalized_from": [
     "scan_history",
     "skin_type",

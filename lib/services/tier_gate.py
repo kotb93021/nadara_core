@@ -365,11 +365,27 @@ def release_daily_usage(
     return int(row.count) if row else 0
 
 
+def _quota_scan_filter():
+    """PROMPT 50C — identity_only + model_knowledge (unverified) do not count."""
+    from sqlalchemy import and_, or_
+
+    return and_(
+        or_(
+            ScanHistory.analysis_source.is_(None),
+            ScanHistory.analysis_source != "identity_only",
+        ),
+        or_(
+            ScanHistory.ingredients_source.is_(None),
+            ScanHistory.ingredients_source != "model_knowledge",
+        ),
+    )
+
+
 def _product_scan_lifetime_count(session: Session, user_id: int) -> int:
     result = session.exec(
         select(func.count())
         .select_from(ScanHistory)
-        .where(ScanHistory.user_id == user_id)
+        .where(ScanHistory.user_id == user_id, _quota_scan_filter())
     ).one()
     return int(result or 0)
 
@@ -389,6 +405,7 @@ def _product_scan_monthly_count(session: Session, user_id: int) -> int:
             ScanHistory.user_id == user_id,
             ScanHistory.scan_date >= month_start,
             ScanHistory.scan_date < next_month,
+            _quota_scan_filter(),
         )
     ).one()
     return int(result or 0)

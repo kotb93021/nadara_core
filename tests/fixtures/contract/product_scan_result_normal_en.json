@@ -26,6 +26,7 @@
     "Xanthan Gum"
   ],
   "from_cache": false,
+  "grounding_host": "",
   "guidance": {
     "category": "moisturizers_barrier",
     "disclaimer": "This is general educational guidance — not a medical diagnosis or a product recommendation.",
@@ -72,5 +73,6 @@
   "safety_score": 8,
   "saved": true,
   "scan_id": 1,
-  "skin_type_compatibility": true
+  "skin_type_compatibility": true,
+  "verification": "verified"
 }

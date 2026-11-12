@@ -2,7 +2,7 @@
   "alternatives": [],
   "brand": "",
   "category": "serums_treatments",
-  "compatibility_score": 0.0,
+  "compatibility_score": 0.8,
   "display_name": "My Serum",
   "guidance": {
     "category": "general",
@@ -36,14 +36,14 @@
   "ingredient_conflicts": [],
   "ingredient_conflicts_basic": [],
   "ingredients_text": "glycerin, product: patch me aqua",
-  "medical_verdict": "The ingredient list looks incomplete, so there is no final score. We show what was found — scan the full ingredient list for an exact result.",
-  "natural_tip": "",
+  "medical_verdict": "Looks suitable for oily skin.",
+  "natural_tip": "Patch test new actives.",
   "product_label": "My Serum",
   "product_name": "",
   "recommended_alternatives": [],
-  "safety_score": 0,
+  "safety_score": 8,
   "scan_date": "2026-01-15T12:00:00Z",
   "scan_id": 1,
   "skin_type": "oily",
-  "skin_type_compatibility": false
+  "skin_type_compatibility": true
 }

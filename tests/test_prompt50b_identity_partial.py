@@ -66,9 +66,20 @@ class _FrontOcr:
 
 def test_min_ingredients_threshold_constant():
     assert MIN_INGREDIENTS_FOR_VERDICT == 12
-    assert is_partial_ingredient_list(_long_inci(11)) is True
-    assert is_partial_ingredient_list(_long_inci(12)) is False
-    assert is_partial_ingredient_list(_long_inci(15)) is False
+    # Photo lists are never partial by count (PROMPT 50C).
+    assert is_partial_ingredient_list(_long_inci(11), ingredients_source="label") is False
+    assert (
+        is_partial_ingredient_list(
+            _long_inci(11), ingredients_source="open_beauty_facts"
+        )
+        is True
+    )
+    assert (
+        is_partial_ingredient_list(
+            _long_inci(12), ingredients_source="open_beauty_facts"
+        )
+        is False
+    )
 
 
 def test_identity_only_when_lookup_misses(client, monkeypatch):
@@ -107,16 +118,29 @@ def test_identity_only_when_lookup_misses(client, monkeypatch):
 
 
 def test_partial_below_threshold_no_score(client, monkeypatch):
+    """OBF short lists are partial; photo short lists are scored (50C)."""
     short = _long_inci(MIN_INGREDIENTS_FOR_VERDICT - 1)
 
-    class _Ocr:
+    class _Front:
         product_name = "Hydro Boost"
         brand = "Neutrogena"
-        ingredients_text = short
+        ingredients_text = ""
         image_unclear = False
 
+    class _Lookup:
+        ingredients_text = short
+        product_name = "Hydro Boost"
+        brand = "Neutrogena"
+        source = "open_beauty_facts"
+        source_label = "Open Beauty Facts"
+        source_url = "https://world.openbeautyfacts.org/product/1"
+
     monkeypatch.setattr(
-        "main.extract_package_from_image", lambda *_a, **_k: _Ocr()
+        "main.extract_package_from_image", lambda *_a, **_k: _Front()
+    )
+    monkeypatch.setattr(
+        "main.resolve_ingredients_by_product_identity",
+        lambda *_a, **_k: _Lookup(),
     )
     monkeypatch.setattr(
         "main.analyze_ingredients",
@@ -127,14 +151,14 @@ def test_partial_below_threshold_no_score(client, monkeypatch):
     r = client.post(
         "/scan/analyze",
         headers=auth_header(token),
-        files={"image": ("back.jpg", b"\xff\xd8\xfffakejpeg", "image/jpeg")},
+        files={"image": ("front.jpg", b"\xff\xd8\xfffakejpeg", "image/jpeg")},
         data={"language": "en"},
     )
     assert r.status_code in {200, 201}, r.text
     body = r.json()
     assert body.get("ingredients_partial") is True
     assert body.get("safety_score") == 0
-    assert body.get("analysis_source") == "ingredients_from_photo"
+    assert body.get("analysis_source") == "name_lookup"
     assert len(body.get("found_ingredients") or []) == MIN_INGREDIENTS_FOR_VERDICT - 1
     notice = (body.get("lookup_notice") or "").lower()
     assert "incomplete" in notice

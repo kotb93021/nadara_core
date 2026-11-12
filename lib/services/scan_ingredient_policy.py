@@ -1,16 +1,21 @@
-"""PROMPT 50B — ingredient-count policy for scan verdicts.
+"""PROMPT 50B/50C — ingredient source policy for scan verdicts.
 
-MIN_INGREDIENTS_FOR_VERDICT is based on:
-- Live eval name_lookup hits returning 3–10 ingredients (too short for a verdict)
-- Open Beauty Facts samples for common retail SKUs (14–36; median ~23)
+MIN_INGREDIENTS_FOR_VERDICT applies to looked-up lists (OBF / web_search),
+NOT to ingredients read from the pack photo.
 
-Below the threshold we still surface found ingredients and run allergy /
-conflict checks, but we do not emit a pass-style score or medical verdict.
+Sources:
+- label / photo → verdict allowed (any length after usable_inci_from_photo)
+- open_beauty_facts → verdict only if count >= MIN; else partial
+- web_search → same as OBF AND requires grounding_host
+- model_knowledge → never verdict; verification=unverified; no quota
+- identity_only → no list; no score; no quota
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
+from urllib.parse import urlparse
 
 # Config constant — document wording in docs/EXPERT_REVIEW.md.
 MIN_INGREDIENTS_FOR_VERDICT = 12
@@ -26,7 +31,6 @@ def count_ingredients(ingredients_text: str) -> int:
             raw = line.split(":", 1)[1]
             break
     parts = [p.strip() for p in raw.replace("\n", ",").split(",") if p.strip()]
-    # Drop PRODUCT:/BRAND: leftovers if the whole blob was passed.
     parts = [
         p
         for p in parts
@@ -49,5 +53,147 @@ def list_ingredients(ingredients_text: str) -> list[str]:
     ]
 
 
-def is_partial_ingredient_list(ingredients_text: str) -> bool:
-    return count_ingredients(ingredients_text) < MIN_INGREDIENTS_FOR_VERDICT
+def host_from_url(url: str) -> str:
+    """Store only the host (no path/query) for grounding attribution."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urlparse(raw if "://" in raw else f"https://{raw}")
+        host = (parsed.hostname or "").strip().lower()
+        return host
+    except Exception:
+        return ""
+
+
+@dataclass(frozen=True)
+class IngredientTierDecision:
+    allow_verdict: bool
+    ingredients_partial: bool
+    verification: str  # verified | unverified
+    analysis_source: str  # ingredients_from_photo | name_lookup | identity_only
+    confidence: str  # exact | lower | none
+    counts_toward_quota: bool
+    notice_key: str  # lookup | partial | unverified | identity | ""
+
+
+def decide_ingredient_tier(
+    *,
+    ingredients_source: str,
+    ingredients_text: str,
+    grounding_host: str = "",
+) -> IngredientTierDecision:
+    """Apply PROMPT 50C source-of-ingredients policy."""
+    src = (ingredients_source or "label").strip().lower()
+    count = count_ingredients(ingredients_text)
+
+    if src in {"", "label", "photo"}:
+        return IngredientTierDecision(
+            allow_verdict=True,
+            ingredients_partial=False,
+            verification="verified",
+            analysis_source="ingredients_from_photo",
+            confidence="exact",
+            counts_toward_quota=True,
+            notice_key="",
+        )
+
+    if src == "none" or src == "identity_only":
+        return IngredientTierDecision(
+            allow_verdict=False,
+            ingredients_partial=False,
+            verification="unverified",
+            analysis_source="identity_only",
+            confidence="none",
+            counts_toward_quota=False,
+            notice_key="identity",
+        )
+
+    if src == "model_knowledge":
+        return IngredientTierDecision(
+            allow_verdict=False,
+            ingredients_partial=False,
+            verification="unverified",
+            analysis_source="name_lookup",
+            confidence="lower",
+            counts_toward_quota=False,
+            notice_key="unverified",
+        )
+
+    if src == "web_search":
+        host = (grounding_host or "").strip().lower()
+        if not host:
+            # Ungrounded web result must not produce a scored report.
+            return IngredientTierDecision(
+                allow_verdict=False,
+                ingredients_partial=False,
+                verification="unverified",
+                analysis_source="name_lookup",
+                confidence="lower",
+                counts_toward_quota=False,
+                notice_key="unverified",
+            )
+        if count < MIN_INGREDIENTS_FOR_VERDICT:
+            return IngredientTierDecision(
+                allow_verdict=False,
+                ingredients_partial=True,
+                verification="verified",
+                analysis_source="name_lookup",
+                confidence="lower",
+                counts_toward_quota=True,
+                notice_key="partial",
+            )
+        return IngredientTierDecision(
+            allow_verdict=True,
+            ingredients_partial=False,
+            verification="verified",
+            analysis_source="name_lookup",
+            confidence="lower",
+            counts_toward_quota=True,
+            notice_key="lookup",
+        )
+
+    if src in {"open_beauty_facts", "local_catalog"}:
+        if count < MIN_INGREDIENTS_FOR_VERDICT:
+            return IngredientTierDecision(
+                allow_verdict=False,
+                ingredients_partial=True,
+                verification="verified",
+                analysis_source="name_lookup",
+                confidence="lower",
+                counts_toward_quota=True,
+                notice_key="partial",
+            )
+        return IngredientTierDecision(
+            allow_verdict=True,
+            ingredients_partial=False,
+            verification="verified",
+            analysis_source="name_lookup",
+            confidence="lower",
+            counts_toward_quota=True,
+            notice_key="lookup",
+        )
+
+    # Unknown source — conservative: no verdict.
+    return IngredientTierDecision(
+        allow_verdict=False,
+        ingredients_partial=False,
+        verification="unverified",
+        analysis_source="name_lookup",
+        confidence="lower",
+        counts_toward_quota=False,
+        notice_key="unverified",
+    )
+
+
+def is_partial_ingredient_list(
+    ingredients_text: str,
+    *,
+    ingredients_source: str = "label",
+) -> bool:
+    """Backward-compatible helper — photo lists are never partial by count."""
+    decision = decide_ingredient_tier(
+        ingredients_source=ingredients_source,
+        ingredients_text=ingredients_text,
+    )
+    return decision.ingredients_partial

@@ -374,14 +374,9 @@ Return ONLY valid JSON:
     if not ingredients:
         return None
 
-    # Prefer grounded answers, but don't discard a solid INCI list just because
-    # grounding metadata was omitted (common with some Gemini builds / quotas).
+    # PROMPT 50C — web_search requires at least one grounding URL (host stored).
     parts = [p for p in ingredients.split(",") if p.strip()]
     source_url = str(data.get("source_url") or "").strip()
-    if not chunks and len(parts) < 4 and not source_url.startswith("http"):
-        logger.info("Web-search lookup discarded: weak ungrounded result for %s", label)
-        return None
-
     if not source_url.startswith("http") and chunks:
         try:
             first = chunks[0]
@@ -389,6 +384,15 @@ Return ONLY valid JSON:
             source_url = str(getattr(web, "uri", "") or "")
         except Exception:
             source_url = ""
+
+    if not source_url.startswith("http"):
+        logger.info(
+            "Web-search lookup discarded: no grounding URL for %s", label
+        )
+        return None
+    if len(parts) < 4:
+        logger.info("Web-search lookup discarded: weak list for %s", label)
+        return None
 
     source_title = str(data.get("source_title") or "").strip() or "Web search"
 

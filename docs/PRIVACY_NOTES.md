@@ -16,3 +16,7 @@ What each feature sends or stores. Keep this accurate when endpoints change.
 ## Open Beauty Facts (product-name lookup)
 
 When a front-of-pack photo has no readable INCI list, the server may fetch a published ingredient list from **Open Beauty Facts** (https://world.openbeautyfacts.org/). That data is under the **Open Database License (ODbL)**. When OBF data is used in a scan report, the response includes the attribution line: **Product data: Open Beauty Facts (ODbL)**. No OBF account credentials are stored; the app uses a public search User-Agent only.
+
+## Product-scan grounding host (PROMPT 50C)
+
+When ingredient lists come from Gemini Google Search grounding (`ingredients_source=web_search`), the API may store and return **`grounding_host`** — the hostname only (e.g. `sephora.com`), never the full URL, never the page body. No search-query text is persisted beyond the product brand/name already kept on the scan row.

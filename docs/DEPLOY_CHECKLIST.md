@@ -523,3 +523,9 @@ curl.exe -sS "$Base/health"
 curl.exe -sS -o NUL -w "delete-account:%{http_code}`n" "$Base/delete-account"
 ```
 
+
+## PROMPT 50C — eval-only flags (never enable in production)
+
+- `SCAN_EVAL_DEBUG=1` — attach OCR/lookup debug to scan responses (dev/eval only).
+- `SCAN_EVAL_FORCE_OBF_MISS=1` — skip Open Beauty Facts to exercise web_search / model_knowledge paths (eval cost measurement only).
+Both default **off**. Do not set them on Railway.

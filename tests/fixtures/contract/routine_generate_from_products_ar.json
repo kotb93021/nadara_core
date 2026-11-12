@@ -1,14 +1,38 @@
 {
-  "categories": [],
+  "categories": [
+    {
+      "key": "cleansers_removers",
+      "products": [
+        {
+          "id": 1,
+          "name": "غسول بدون اسم",
+          "when": [
+            "am",
+            "pm"
+          ]
+        }
+      ]
+    },
+    {
+      "key": "moisturizers_barrier",
+      "products": [
+        {
+          "id": 2,
+          "name": "مرطب بدون اسم",
+          "when": [
+            "am",
+            "pm"
+          ]
+        }
+      ]
+    }
+  ],
   "chat_prefill_key": "routine_from_products_missing",
   "cycle_adjusted": true,
   "cycle_phase": "menstrual",
-  "excluded_count": 2,
-  "excluded_ids": [
-    14,
-    15
-  ],
-  "expert_advice": "مفيش منتجات مناسبة حاليًا للروتين بناءً على نتائج الفحص. افحصي منتجات عدّت فحصكِ وجرّبي تاني.  الأهداف اللي في التركيز: hydration, barrier.",
+  "excluded_count": 0,
+  "excluded_ids": [],
+  "expert_advice": "نصيحة تجريبية  الأهداف اللي في التركيز: hydration, barrier.",
   "goal_notes": [
     {
       "goal": "hydration",
@@ -21,100 +45,35 @@
   ],
   "ingredient_conflicts": [],
   "ingredient_conflicts_basic": [],
-  "legacy_categories": [],
+  "legacy_categories": [
+    {
+      "key": "cleanser",
+      "products": [
+        {
+          "id": 3,
+          "name": "غسول بدون اسم",
+          "when": [
+            "am",
+            "pm"
+          ]
+        }
+      ]
+    },
+    {
+      "key": "moisturizer",
+      "products": [
+        {
+          "id": 4,
+          "name": "مرطب بدون اسم",
+          "when": [
+            "am",
+            "pm"
+          ]
+        }
+      ]
+    }
+  ],
   "missing": [
-    {
-      "guidance": {
-        "category": "cleansers_removers",
-        "disclaimer": "ده توجيه تعليمي عام مش تشخيص طبي ولا ترشيح لمنتج معيّن.",
-        "look_for": [
-          {
-            "concept": "cleanser_gel_foam",
-            "ingredient_type": "قوام جل أو رغوي ينضّف كويس من غير قسوة",
-            "tier": "standard",
-            "why": "ينضّف اللمعان من غير ما يسيّب شد."
-          },
-          {
-            "concept": "gentle_cleanser",
-            "ingredient_type": "غسول لطيف",
-            "tier": "standard",
-            "why": "بيشيل الأوساخ والزيوت من غير ما يسيّب شد على البشرة."
-          },
-          {
-            "concept": "cleanser_texture",
-            "ingredient_type": "غسول كريمي أو جل لطيف",
-            "tier": "standard",
-            "why": "ينضّف وبيرطب إحساس البشرة في نفس الوقت."
-          },
-          {
-            "concept": "no_harsh_sulfates",
-            "ingredient_type": "من غير كبريتات قاسية لو بشرتك ناشفة",
-            "tier": "standard",
-            "why": "المنظفات القوية ممكن تنشّف زيادة."
-          }
-        ],
-        "scan_next": "لما تلاقي منتج مناسب، امسحيه في التطبيق قبل ما تضيفه للروتين.",
-        "texture_tip": "جرّبي جل أو لوشن خفيف — لو حسّيتي بدهنية زودي الغسول اللطيف مش الترطيب التقيل.",
-        "watch_out": [],
-        "why": "بيشيل الأوساخ والزيوت من غير ما يسيّب شد على البشرة."
-      },
-      "key": "cleansers_removers",
-      "left_out_ids": [
-        14
-      ],
-      "reason_code": "left_out_by_scan",
-      "reason_short": "عندكِ منتج في الفئة دي، بس نتيجة الفحص استبعدته من الروتين.",
-      "required": true,
-      "uncertain": false
-    },
-    {
-      "guidance": {
-        "category": "moisturizers_barrier",
-        "disclaimer": "ده توجيه تعليمي عام مش تشخيص طبي ولا ترشيح لمنتج معيّن.",
-        "look_for": [
-          {
-            "concept": "ceramides",
-            "ingredient_type": "مرطب فيه سيراميدات أو بانثينول",
-            "tier": "standard",
-            "why": "بيدعم إحساس نعومة البشرة."
-          },
-          {
-            "concept": "moisturizer_match",
-            "ingredient_type": "مرطب يناسب نوع بشرتك",
-            "tier": "standard",
-            "why": "بيرطّب الطبقة السطحية وبيقلل إحساس الشد على مدار اليوم."
-          },
-          {
-            "concept": "layer_after_serum",
-            "ingredient_type": "طبقة مرطب بعد السيروم",
-            "tier": "standard",
-            "why": "بيحبس الترطيب أحسن."
-          },
-          {
-            "concept": "niacinamide_shine",
-            "ingredient_type": "نياسيناميد",
-            "tier": "standard",
-            "why": "بيساعد على مظهر المسام وتنظيم الإحساس باللمعان."
-          },
-          {
-            "concept": "humectant_light",
-            "ingredient_type": "مرطبات خفيفة زي الجليسرين",
-            "tier": "standard",
-            "why": "ترطيب من غير قوام تقيل."
-          }
-        ],
-        "scan_next": "لما تلاقي منتج مناسب، امسحيه في التطبيق قبل ما تضيفه للروتين.",
-        "texture_tip": "جرّبي جل أو لوشن خفيف — لو حسّيتي بدهنية زودي الغسول اللطيف مش الترطيب التقيل.",
-        "watch_out": [],
-        "why": "بيرطّب الطبقة السطحية وبيقلل إحساس الشد على مدار اليوم."
-      },
-      "key": "moisturizers_barrier",
-      "left_out_ids": [],
-      "reason_code": "none_owned",
-      "reason_short": "مفيش مرطب واضح ضمن المنتجات اللي عدّت فحصها.",
-      "required": true,
-      "uncertain": false
-    },
     {
       "guidance": {
         "category": "sun_care",
@@ -164,13 +123,17 @@
       "uncertain": false
     }
   ],
-  "missing_essential_steps": [
+  "missing_essential_steps": [],
+  "morning_steps": [
     "غسول",
     "مرطب",
     "واقي شمس"
   ],
-  "morning_steps": [],
-  "night_steps": [],
+  "night_steps": [
+    "غسول",
+    "سيروم",
+    "مرطب"
+  ],
   "personalized_from": [
     "scan_history",
     "skin_type",

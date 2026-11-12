@@ -39,10 +39,14 @@ from lib.services.ingredient_lookup_service import (
     resolve_ingredients_by_product_identity,
     usable_inci_from_photo,
 )
+from lib.services.gemini_errors import (
+    classify_gemini_error,
+    sync_call_with_gemini_retries,
+)
 from lib.services.scan_ingredient_policy import (
-    MIN_INGREDIENTS_FOR_VERDICT,
     OBF_ATTRIBUTION,
-    is_partial_ingredient_list,
+    decide_ingredient_tier,
+    host_from_url,
     list_ingredients,
 )
 from lib.services.ingredient_guidance import build_scan_guidance
@@ -950,6 +954,10 @@ class ScanAnalyzeResponse(BaseModel):
     # PROMPT 50B — additive; old clients ignore.
     ingredients_partial: bool = False
     found_ingredients: list[str] = []
+    # PROMPT 50C — verified | unverified (additive).
+    verification: str = "verified"
+    # Host only when web_search grounding was used (additive).
+    grounding_host: str = ""
     # Dev/eval only when SCAN_EVAL_DEBUG=1 — never set in production.
     eval_debug: dict[str, Any] | None = None
 
@@ -1452,13 +1460,15 @@ def _raise_scan_error(
     skin_type: str | None,
     concerns: list[str] | None,
     sensitivity_level: str | None = None,
+    gemini_status: str | None = None,
 ) -> None:
     """Raise scan api_error with additive generic guidance (PROMPT 46B)."""
-    # PROMPT 50 — log stable code only (no image bytes, OCR text, or PII).
+    # PROMPT 50/50C — log stable codes only (no keys, image bytes, or user text).
     logger.info(
-        "scan_analyze_error code=%s status=%s",
+        "scan_analyze_error code=%s status=%s gemini_status=%s",
         code,
         status_code,
+        gemini_status or "",
     )
     guidance = _guidance_for_scan(
         skin_type=skin_type,
@@ -1515,6 +1525,34 @@ def _partial_list_notice(language: str) -> str:
     )
 
 
+def _unverified_list_notice(language: str) -> str:
+    if (language or "").strip().lower().startswith("ar"):
+        return (
+            "دي مكونات محتملة وغير مؤكدة. مفيش تقييم نهائي. "
+            "صوّري ظهر العبوة (قائمة المكونات) للفحص الكامل."
+        )
+    return (
+        "These are possible ingredients (unverified). There is no final score. "
+        "Photograph the back of the pack for a full check."
+    )
+
+
+def _notice_for_key(key: str, language: str, ingredients_source: str = "") -> str:
+    if key == "identity":
+        return _identity_only_notice(language)
+    if key == "partial":
+        return _append_obf_attribution(
+            _partial_list_notice(language), ingredients_source
+        )
+    if key == "unverified":
+        return _unverified_list_notice(language)
+    if key == "lookup":
+        return _append_obf_attribution(
+            _lookup_notice_for_language(language), ingredients_source
+        )
+    return ""
+
+
 def _append_obf_attribution(notice: str, ingredients_source: str) -> str:
     if (ingredients_source or "").strip().lower() != "open_beauty_facts":
         return notice
@@ -1567,6 +1605,8 @@ def _build_scan_response(
     lookup_notice: str = "",
     ingredients_partial: bool = False,
     found_ingredients: list[str] | None = None,
+    verification: str = "verified",
+    grounding_host: str = "",
     eval_debug: dict[str, Any] | None = None,
     product_category_override: str | None = None,
 ) -> ScanAnalyzeResponse:
@@ -1626,6 +1666,8 @@ def _build_scan_response(
         lookup_notice=lookup_notice or "",
         ingredients_partial=bool(ingredients_partial),
         found_ingredients=found,
+        verification=(verification or "verified"),
+        grounding_host=(grounding_host or ""),
         eval_debug=eval_debug,
     )
 
@@ -1684,7 +1726,9 @@ async def _analyze_ingredients_with_retry(
 
 
 @app.post("/scan/analyze", response_model=ScanAnalyzeResponse, status_code=status.HTTP_201_CREATED)
+@limiter.limit("10/minute", key_func=user_or_ip_key)
 async def analyze_scan(
+    request: Request,
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
     image: UploadFile | None = File(None),
@@ -1703,6 +1747,7 @@ async def analyze_scan(
     ingredients_source_label = ""
     detected_product_name = ""
     detected_brand = ""
+    grounding_host = ""
     has_identity = False
     lookup_debug_steps: list[dict[str, Any]] = []
     ocr_debug: dict[str, Any] | None = None
@@ -1737,12 +1782,16 @@ async def analyze_scan(
         try:
             # Runs Gemini's blocking SDK call off the event loop so one slow
             # scan doesn't stall every other request being served.
+            # PROMPT 50C — bounded retries for 429/503/timeout inside e2e budget.
+            def _ocr_with_retries():
+                return sync_call_with_gemini_retries(
+                    lambda: extract_package_from_image(image_bytes, mime_type),
+                    deadline_monotonic=scan_deadline,
+                    operation="scan_ocr",
+                )
+
             ocr = await asyncio.wait_for(
-                asyncio.to_thread(
-                    extract_package_from_image,
-                    image_bytes,
-                    mime_type,
-                ),
+                asyncio.to_thread(_ocr_with_retries),
                 timeout=_scan_remaining(),
             )
         except asyncio.TimeoutError:
@@ -1755,17 +1804,26 @@ async def analyze_scan(
                 skin_type=getattr(skin_profile, "skin_type", None),
                 concerns=_latest_face_concerns(session, user_id),
                 sensitivity_level=getattr(skin_profile, "sensitivity_level", None),
+                gemini_status="DEADLINE_EXCEEDED",
             )
         except Exception as exc:
-            logger.exception("scan OCR (%s)", type(exc).__name__)
+            info = classify_gemini_error(exc)
+            logger.warning(
+                "scan OCR failed type=%s gemini_status=%s http=%s",
+                type(exc).__name__,
+                info.google_status,
+                info.http_status,
+            )
             lang = _scan_error_language(language, user)
+            # Always server_busy for Gemini upstream failures — never "bad photo".
             _raise_scan_error(
                 status.HTTP_502_BAD_GATEWAY,
-                "server_error_retry",
+                "server_busy",
                 language=lang,
                 skin_type=getattr(skin_profile, "skin_type", None),
                 concerns=_latest_face_concerns(session, user_id),
                 sensitivity_level=getattr(skin_profile, "sensitivity_level", None),
+                gemini_status=info.google_status,
             )
 
         detected_product_name = (ocr.product_name or "").strip()
@@ -1826,10 +1884,12 @@ async def analyze_scan(
                         skin_profile, "sensitivity_level", None
                     ),
                 )
+            grounding_host = ""
             if lookup is not None and lookup.ingredients_text.strip():
                 resolved_ingredients = lookup.ingredients_text.strip()
                 ingredients_source = lookup.source or "web_search"
                 ingredients_source_label = lookup.source_label or lookup.source
+                grounding_host = host_from_url(getattr(lookup, "source_url", "") or "")
                 logger.info(
                     "scan_lookup ok source=%s",
                     ingredients_source,
@@ -1959,6 +2019,8 @@ async def analyze_scan(
                 lookup_notice=notice,
                 ingredients_partial=False,
                 found_ingredients=[],
+                verification="unverified",
+                grounding_host="",
                 eval_debug=_pack_eval_debug(),
                 product_category_override=category,
             )
@@ -1973,20 +2035,19 @@ async def analyze_scan(
             sensitivity_level=getattr(skin_profile, "sensitivity_level", None),
         )
 
-    analysis_source, confidence, lookup_notice = _analysis_honesty(
-        ingredients_source=ingredients_source,
-        language=response_language,
-    )
-    ingredients_partial = is_partial_ingredient_list(resolved_ingredients)
     found_ings = list_ingredients(resolved_ingredients)
-    if ingredients_partial:
-        confidence = "lower"
-        partial_notice = _partial_list_notice(response_language)
-        if lookup_notice:
-            lookup_notice = f"{lookup_notice} {partial_notice}".strip()
-        else:
-            lookup_notice = partial_notice
-        lookup_notice = _append_obf_attribution(lookup_notice, ingredients_source)
+    tier = decide_ingredient_tier(
+        ingredients_source=ingredients_source,
+        ingredients_text=resolved_ingredients,
+        grounding_host=grounding_host,
+    )
+    analysis_source = tier.analysis_source
+    confidence = tier.confidence
+    ingredients_partial = tier.ingredients_partial
+    verification = tier.verification
+    lookup_notice = _notice_for_key(
+        tier.notice_key, response_language, ingredients_source
+    )
     user_country = getattr(user, "country", None) or "EG"
     # Keep Egyptian-dialect and MSA/English results in separate cache buckets so a
     # scan cached for one dialect never leaks into another user's different voice.
@@ -2005,7 +2066,7 @@ async def analyze_scan(
     face_concerns = _latest_face_concerns(session, user_id)
 
     cached_scan = None
-    if response_language == "ar" and not ingredients_partial:
+    if response_language == "ar" and tier.allow_verdict:
         cached_scan = _find_cached_scan(session, ingredients_hash, skin_type)
     # Cache no longer requires stored alternatives (PROMPT 26 removed them).
     if cached_scan is not None:
@@ -2076,11 +2137,13 @@ async def analyze_scan(
             lookup_notice=lookup_notice,
             ingredients_partial=ingredients_partial,
             found_ingredients=found_ings,
+            verification=verification,
+            grounding_host=grounding_host,
             eval_debug=_pack_eval_debug(),
         )
 
-    # PROMPT 50B — partial lists: conflicts/allergies only, no score/verdict.
-    if ingredients_partial:
+    # PROMPT 50B/50C — no-verdict tiers (partial / unverified): conflicts only.
+    if not tier.allow_verdict:
         from ai_service import coerce_product_category
         from lib.services.scan_display import resolve_scan_category
 
@@ -2175,8 +2238,10 @@ async def analyze_scan(
             analysis_source=analysis_source,
             confidence=confidence,
             lookup_notice=lookup_notice,
-            ingredients_partial=True,
+            ingredients_partial=ingredients_partial,
             found_ingredients=found_ings,
+            verification=verification,
+            grounding_host=grounding_host,
             eval_debug=_pack_eval_debug(),
             product_category_override=category,
         )
@@ -2297,6 +2362,8 @@ async def analyze_scan(
         lookup_notice=lookup_notice,
         ingredients_partial=False,
         found_ingredients=found_ings,
+        verification=verification,
+        grounding_host=grounding_host,
         eval_debug=_pack_eval_debug(),
     )
 

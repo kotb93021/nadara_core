@@ -63,6 +63,7 @@ def test_front_pack_name_lookup_returns_report_not_400(client, monkeypatch):
         brand = "Neutrogena"
         source = "web_search"
         source_label = "Retailer INCI reprint"
+        source_url = "https://www.sephora.com/product/hydro-boost"
 
     monkeypatch.setattr(
         "main.resolve_ingredients_by_product_identity",
