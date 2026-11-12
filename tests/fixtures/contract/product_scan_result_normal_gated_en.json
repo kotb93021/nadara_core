@@ -1,6 +1,8 @@
 {
   "alternatives": [],
+  "analysis_source": "ingredients_from_photo",
   "compatibility_score": 0.8,
+  "confidence": "exact",
   "detected_brand": "",
   "detected_product_name": "",
   "display_name": "Unnamed moisturizer",
@@ -42,6 +44,7 @@
   "ingredient_conflicts_basic": [],
   "ingredients_source": "label",
   "ingredients_source_label": "",
+  "lookup_notice": "",
   "medical_verdict": "Looks suitable for oily skin.",
   "natural_tip": "Patch test new actives.",
   "product_category": "moisturizers_barrier",

@@ -440,6 +440,7 @@ Expect (no traceback):
 - Lightweight migrations / `create_all` for new objects:
   - table **`user_course`**
   - `scanhistory.product_brand`, `product_name`, `custom_display_name`
+  - `scanhistory.ingredients_source`, `analysis_source` (PROMPT 50 — additive)
   - `user_latest_routine.goals`, `result_summary`
   - (idempotent) rewards EN backfill; points rules halved (ceil); scan
     `product_category` legacy→canonical rewrite

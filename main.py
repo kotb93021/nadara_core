@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 import json
 import logging
 import os
+import time
 from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
@@ -36,6 +37,7 @@ from ai_service import (
 )
 from lib.services.ingredient_lookup_service import (
     resolve_ingredients_by_product_identity,
+    usable_inci_from_photo,
 )
 from lib.services.ingredient_guidance import build_scan_guidance
 from lib.services.owned_products_eligibility import (
@@ -932,6 +934,13 @@ class ScanAnalyzeResponse(BaseModel):
     # PROMPT 41B — additive; old clients ignore.
     product_category: str = "unknown"
     display_name: str = ""
+    # PROMPT 50 — honesty envelope (additive; old clients ignore).
+    # ingredients_from_photo | name_lookup
+    analysis_source: str = "ingredients_from_photo"
+    # exact | lower
+    confidence: str = "exact"
+    # Localized notice when analysis_source == name_lookup; empty otherwise.
+    lookup_notice: str = ""
 
 
 # Wall-clock bound for a single /scan/analyze (OCR + lookup + Gemini).
@@ -984,6 +993,8 @@ def _save_scan_result(
     ingredient_conflicts: list | None = None,
     detected_brand: str = "",
     detected_product_name: str = "",
+    ingredients_source: str = "label",
+    analysis_source: str = "ingredients_from_photo",
 ) -> ScanHistory:
     from ai_service import coerce_product_category
 
@@ -1024,6 +1035,8 @@ def _save_scan_result(
         product_category=product_category,
         product_brand=brand,
         product_name=pname,
+        ingredients_source=(ingredients_source or None),
+        analysis_source=(analysis_source or None),
     )
     session.add(scan)
     session.commit()
@@ -1430,6 +1443,12 @@ def _raise_scan_error(
     sensitivity_level: str | None = None,
 ) -> None:
     """Raise scan api_error with additive generic guidance (PROMPT 46B)."""
+    # PROMPT 50 — log stable code only (no image bytes, OCR text, or PII).
+    logger.info(
+        "scan_analyze_error code=%s status=%s",
+        code,
+        status_code,
+    )
     guidance = _guidance_for_scan(
         skin_type=skin_type,
         concerns=concerns,
@@ -1446,6 +1465,33 @@ def _raise_scan_error(
     )
 
 
+def _lookup_notice_for_language(language: str) -> str:
+    """Honest copy when ingredients came from product-name lookup (PROMPT 50)."""
+    if (language or "").strip().lower().startswith("ar"):
+        return (
+            "المكونات اتجهت من اسم المنتج، مش من قراءة قائمة المكونات في الصورة. "
+            "القائمة ممكن تختلف حسب النسخة أو السوق. صوّري قائمة المكونات (INCI) "
+            "لنتيجة أدق."
+        )
+    return (
+        "Ingredients were looked up from the product name, not read from this "
+        "photo. Lists can differ by version or market. Scan the ingredient list "
+        "for an exact result."
+    )
+
+
+def _analysis_honesty(
+    *,
+    ingredients_source: str,
+    language: str,
+) -> tuple[str, str, str]:
+    """Return (analysis_source, confidence, lookup_notice)."""
+    src = (ingredients_source or "label").strip().lower()
+    if src in {"", "label"}:
+        return "ingredients_from_photo", "exact", ""
+    return "name_lookup", "lower", _lookup_notice_for_language(language)
+
+
 def _build_scan_response(
     scan: ScanHistory,
     from_cache: bool,
@@ -1460,6 +1506,9 @@ def _build_scan_response(
     guidance: ScanGuidance | None = None,
     saved: bool = True,
     language: str = "ar",
+    analysis_source: str = "ingredients_from_photo",
+    confidence: str = "exact",
+    lookup_notice: str = "",
 ) -> ScanAnalyzeResponse:
     from ai_service import coerce_product_category
     from lib.services.scan_display import build_display_name, resolve_scan_category
@@ -1506,6 +1555,9 @@ def _build_scan_response(
         detected_brand=brand,
         product_category=coerce_product_category(category),
         display_name=display,
+        analysis_source=analysis_source or "ingredients_from_photo",
+        confidence=confidence or "exact",
+        lookup_notice=lookup_notice or "",
     )
 
 
@@ -1582,6 +1634,11 @@ async def analyze_scan(
     ingredients_source_label = ""
     detected_product_name = ""
     detected_brand = ""
+    # PROMPT 50 — one wall-clock budget for OCR + lookup + analyze.
+    scan_deadline = time.monotonic() + float(SCAN_ANALYZE_TIMEOUT_SECONDS)
+
+    def _scan_remaining() -> float:
+        return max(1.0, scan_deadline - time.monotonic())
 
     if image is not None:
         image_bytes = await image.read()
@@ -1600,10 +1657,24 @@ async def analyze_scan(
         try:
             # Runs Gemini's blocking SDK call off the event loop so one slow
             # scan doesn't stall every other request being served.
-            ocr = await asyncio.to_thread(
-                extract_package_from_image,
-                image_bytes,
-                mime_type,
+            ocr = await asyncio.wait_for(
+                asyncio.to_thread(
+                    extract_package_from_image,
+                    image_bytes,
+                    mime_type,
+                ),
+                timeout=_scan_remaining(),
+            )
+        except asyncio.TimeoutError:
+            lang = _scan_error_language(language, user)
+            logger.warning("scan OCR timed out (e2e budget)")
+            _raise_scan_error(
+                status.HTTP_504_GATEWAY_TIMEOUT,
+                "scan_timeout",
+                language=lang,
+                skin_type=getattr(skin_profile, "skin_type", None),
+                concerns=_latest_face_concerns(session, user_id),
+                sensitivity_level=getattr(skin_profile, "sensitivity_level", None),
             )
         except Exception as exc:
             logger.exception("scan OCR (%s)", type(exc).__name__)
@@ -1619,7 +1690,10 @@ async def analyze_scan(
 
         detected_product_name = (ocr.product_name or "").strip()
         detected_brand = (ocr.brand or "").strip()
-        resolved_ingredients = (ocr.ingredients_text or "").strip()
+        # PROMPT 50 — reject marketing slogans masquerading as INCI so lookup runs.
+        resolved_ingredients = usable_inci_from_photo(
+            (ocr.ingredients_text or "").strip()
+        )
 
         # Front-of-pack (or unreadable INCI): resolve ingredients from the
         # product identity via OBF / web search / model knowledge.
@@ -1628,16 +1702,45 @@ async def analyze_scan(
             for part in (detected_product_name, detected_brand)
         )
         if not resolved_ingredients and has_identity:
-            # Do not pass the SQLAlchemy Session across threads.
-            lookup = await asyncio.to_thread(
-                resolve_ingredients_by_product_identity,
-                detected_product_name,
-                detected_brand,
+            logger.info(
+                "scan_lookup start has_brand=%s has_name=%s",
+                bool(detected_brand and detected_brand.lower() != "unknown"),
+                bool(
+                    detected_product_name
+                    and detected_product_name.lower() != "unknown"
+                ),
             )
+            # Do not pass the SQLAlchemy Session across threads.
+            try:
+                lookup = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        resolve_ingredients_by_product_identity,
+                        detected_product_name,
+                        detected_brand,
+                    ),
+                    timeout=_scan_remaining(),
+                )
+            except asyncio.TimeoutError:
+                lang = _scan_error_language(language, user)
+                logger.warning("scan lookup timed out (e2e budget)")
+                _raise_scan_error(
+                    status.HTTP_504_GATEWAY_TIMEOUT,
+                    "scan_timeout",
+                    language=lang,
+                    skin_type=getattr(skin_profile, "skin_type", None),
+                    concerns=_latest_face_concerns(session, user_id),
+                    sensitivity_level=getattr(
+                        skin_profile, "sensitivity_level", None
+                    ),
+                )
             if lookup is not None and lookup.ingredients_text.strip():
                 resolved_ingredients = lookup.ingredients_text.strip()
                 ingredients_source = lookup.source or "web_search"
                 ingredients_source_label = lookup.source_label or lookup.source
+                logger.info(
+                    "scan_lookup ok source=%s",
+                    ingredients_source,
+                )
                 if lookup.product_name:
                     detected_product_name = lookup.product_name
                 if lookup.brand:
@@ -1652,7 +1755,8 @@ async def analyze_scan(
                         "\n".join(header_bits)
                         + f"\nINGREDIENTS: {resolved_ingredients}"
                     )
-
+            else:
+                logger.info("scan_lookup miss")
     if not resolved_ingredients:
         # Structured tip result — never a bare Arabic string / HTML 500.
         lang = _scan_error_language(language, user)
@@ -1668,6 +1772,10 @@ async def analyze_scan(
     skin_type = skin_profile.skin_type.strip().lower()
     sensitivity_level = (skin_profile.sensitivity_level or "").strip().lower()
     response_language = resolve_request_language(language, user)
+    analysis_source, confidence, lookup_notice = _analysis_honesty(
+        ingredients_source=ingredients_source,
+        language=response_language,
+    )
     user_country = getattr(user, "country", None) or "EG"
     # Keep Egyptian-dialect and MSA/English results in separate cache buckets so a
     # scan cached for one dialect never leaks into another user's different voice.
@@ -1709,6 +1817,8 @@ async def analyze_scan(
             or (getattr(cached_scan, "product_brand", None) or ""),
             detected_product_name=detected_product_name
             or (getattr(cached_scan, "product_name", None) or ""),
+            ingredients_source=ingredients_source,
+            analysis_source=analysis_source,
         )
         # Always compute + store full tips (no Gemini). Tier the response shape.
         full_conflicts = _conflicts_for_candidate_vs_history(
@@ -1750,6 +1860,9 @@ async def analyze_scan(
             user_name=first_name(user.full_name),
             guidance=guidance,
             language=response_language,
+            analysis_source=analysis_source,
+            confidence=confidence,
+            lookup_notice=lookup_notice,
         )
 
     try:
@@ -1763,10 +1876,13 @@ async def analyze_scan(
                 NAME_PLACEHOLDER,
                 skin_profile.sensitivity_level or "low",
             ),
-            timeout=float(SCAN_ANALYZE_TIMEOUT_SECONDS),
+            timeout=_scan_remaining(),
         )
-    except asyncio.TimeoutError as exc:
-        logger.warning("scan analyze_ingredients timed out after %ss", SCAN_ANALYZE_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        logger.warning(
+            "scan analyze_ingredients timed out (e2e budget %ss)",
+            SCAN_ANALYZE_TIMEOUT_SECONDS,
+        )
         _raise_scan_error(
             status.HTTP_504_GATEWAY_TIMEOUT,
             "scan_timeout",
@@ -1799,6 +1915,8 @@ async def analyze_scan(
             analysis=analysis,
             detected_brand=detected_brand,
             detected_product_name=detected_product_name,
+            ingredients_source=ingredients_source,
+            analysis_source=analysis_source,
         )
     except Exception:
         logger.exception("scan history save failed — returning unsaved analysis")
@@ -1858,6 +1976,9 @@ async def analyze_scan(
         guidance=guidance,
         saved=saved,
         language=response_language,
+        analysis_source=analysis_source,
+        confidence=confidence,
+        lookup_notice=lookup_notice,
     )
 
 

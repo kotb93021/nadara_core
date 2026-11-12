@@ -116,6 +116,9 @@ def _apply_lightweight_migrations() -> None:
         "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS product_brand VARCHAR",
         "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS product_name VARCHAR",
         "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS custom_display_name VARCHAR",
+        # PROMPT 50 — ingredient provenance for history / chat honesty.
+        "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS ingredients_source VARCHAR",
+        "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS analysis_source VARCHAR",
         # PROMPT 42A — latest owned-routine chat grounding extras.
         "ALTER TABLE user_latest_routine ADD COLUMN IF NOT EXISTS goals JSON",
         "ALTER TABLE user_latest_routine ADD COLUMN IF NOT EXISTS result_summary VARCHAR DEFAULT ''",
@@ -154,6 +157,8 @@ def _apply_lightweight_migrations() -> None:
             "ALTER TABLE scanhistory ADD COLUMN product_brand VARCHAR",
             "ALTER TABLE scanhistory ADD COLUMN product_name VARCHAR",
             "ALTER TABLE scanhistory ADD COLUMN custom_display_name VARCHAR",
+            "ALTER TABLE scanhistory ADD COLUMN ingredients_source VARCHAR",
+            "ALTER TABLE scanhistory ADD COLUMN analysis_source VARCHAR",
             "ALTER TABLE user_latest_routine ADD COLUMN goals JSON",
             "ALTER TABLE user_latest_routine ADD COLUMN result_summary VARCHAR DEFAULT ''",
             "ALTER TABLE user ADD COLUMN is_premium BOOLEAN DEFAULT 0",

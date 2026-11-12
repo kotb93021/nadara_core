@@ -173,6 +173,10 @@ class ScanHistory(SQLModel, table=True):
     product_brand: Optional[str] = Field(default=None)
     product_name: Optional[str] = Field(default=None)
     custom_display_name: Optional[str] = Field(default=None)
+    # PROMPT 50 — how ingredients were obtained (label | name_lookup sources).
+    # Additive; nullable for legacy rows. Response also exposes analysis_source.
+    ingredients_source: Optional[str] = Field(default=None)
+    analysis_source: Optional[str] = Field(default=None)
     scan_date: datetime = Field(default_factory=datetime.utcnow)
 
     # الربط العكسي

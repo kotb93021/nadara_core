@@ -95,6 +95,20 @@ def _clean_ingredients(raw: str) -> str:
     return ""
 
 
+def usable_inci_from_photo(raw: str) -> str:
+    """PROMPT 50 — accept only INCI-like OCR text; reject marketing claims.
+
+    Front-of-pack slogans must not block the name-lookup path.
+    """
+    cleaned = _clean_ingredients(raw)
+    if not cleaned:
+        return ""
+    # Single-token / slogan leftovers after clean still fail quality.
+    if _ingredients_quality(cleaned) < 0.15:
+        return ""
+    return cleaned
+
+
 def _ingredients_quality(ingredients: str) -> float:
     text = (ingredients or "").strip()
     if not text:
