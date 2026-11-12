@@ -1,3 +1,4 @@
+import logging
 import os
 from typing import Generator
 
@@ -25,6 +26,8 @@ from models import (
     UserLatestRoutine,
     UserProgress,
 )
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_SQLITE_URL = "sqlite:///nadara.db"
 
@@ -56,10 +59,11 @@ engine = create_engine(DATABASE_URL, **engine_kwargs)
 def create_db_and_tables() -> None:
     """Create all tables defined in models.py."""
     SQLModel.metadata.create_all(engine)
-    _apply_lightweight_migrations()
+    ok1, failed1 = _apply_lightweight_migrations()
     _backfill_product_categories()
     _dedupe_feature_usage()
-    _apply_index_and_constraint_migrations()
+    ok2, failed2 = _apply_index_and_constraint_migrations()
+    logger.info("migrations ok=%s failed=%s", ok1 + ok2, failed1 + failed2)
     _seed_points_data()
 
 
@@ -96,10 +100,47 @@ def _seed_points_data() -> None:
             pass
 
 
-def _apply_lightweight_migrations() -> None:
-    """Add columns introduced after initial deploy (safe no-op if already exists)."""
+def run_migration_statements(
+    statements: list[str],
+    *,
+    engine_=None,
+    summary: bool = False,
+) -> tuple[int, int]:
+    """Run each statement in its own transaction; return (ok, failed).
+
+    A failure is logged (first 80 chars + error class only) and never stops
+    the remaining statements. SQLite "duplicate column" means already applied.
+    """
     from sqlalchemy import text
 
+    eng = engine_ if engine_ is not None else engine
+    ok = failed = 0
+    for sql in statements:
+        try:
+            with eng.begin() as conn:
+                conn.execute(text(sql))
+            ok += 1
+        except Exception as exc:
+            if "duplicate column" in str(exc).lower():
+                ok += 1
+                continue
+            failed += 1
+            logger.error(
+                "migration failed stmt=%r error=%s", sql[:80], type(exc).__name__
+            )
+    if summary:
+        logger.info("migrations ok=%s failed=%s", ok, failed)
+    return ok, failed
+
+
+def _apply_lightweight_migrations(*, engine_=None) -> tuple[int, int]:
+    """Add columns introduced after initial deploy (no-op if already present)."""
+    return run_migration_statements(
+        lightweight_migration_statements(sqlite=IS_SQLITE), engine_=engine_
+    )
+
+
+def lightweight_migration_statements(*, sqlite: bool) -> list[str]:
     statements = [
         "ALTER TABLE facescan ADD COLUMN IF NOT EXISTS estimated_skin_age INTEGER DEFAULT 0",
         "ALTER TABLE skinprofile ADD COLUMN IF NOT EXISTS age_range VARCHAR DEFAULT ''",
@@ -143,7 +184,7 @@ def _apply_lightweight_migrations() -> None:
         "UPDATE \"user\" SET email_verified = TRUE WHERE email_verified IS DISTINCT FROM TRUE "
         "AND verification_token IS NULL",
     ]
-    if IS_SQLITE:
+    if sqlite:
         statements = [
             "ALTER TABLE skinprofile ADD COLUMN age_range VARCHAR DEFAULT ''",
             "ALTER TABLE skinprofile ADD COLUMN face_shape VARCHAR DEFAULT ''",
@@ -178,13 +219,7 @@ def _apply_lightweight_migrations() -> None:
             "ALTER TABLE facescan ADD COLUMN estimated_skin_age INTEGER DEFAULT 0",
             "UPDATE user SET email_verified = 1 WHERE email_verified = 0 AND verification_token IS NULL",
         ]
-
-    with engine.begin() as conn:
-        for sql in statements:
-            try:
-                conn.execute(text(sql))
-            except Exception:
-                pass
+    return statements
 
 
 def _dedupe_feature_usage() -> None:
@@ -216,12 +251,10 @@ def _dedupe_feature_usage() -> None:
             session.commit()
 
 
-def _apply_index_and_constraint_migrations() -> None:
+def _apply_index_and_constraint_migrations() -> tuple[int, int]:
     """Add the composite index / unique constraint for existing databases
-    that were created before these were added to the models (safe no-op if
+    that were created before these were added to the models (no-op if
     already present)."""
-    from sqlalchemy import text
-
     if IS_SQLITE:
         statements = [
             "CREATE INDEX IF NOT EXISTS ix_scan_history_user_id_scan_date "
@@ -261,12 +294,7 @@ def _apply_index_and_constraint_migrations() -> None:
             "ON points_ledger (event_type, day_key)",
         ]
 
-    with engine.begin() as conn:
-        for sql in statements:
-            try:
-                conn.execute(text(sql))
-            except Exception:
-                pass
+    return run_migration_statements(statements)
 
 
 def get_session() -> Generator[Session, None, None]:
