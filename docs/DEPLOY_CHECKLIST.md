@@ -537,3 +537,9 @@ Both default **off**. Do not set them on Railway.
 - Per-minute limits (`/scan/analyze`, `/login`, checkout, points) → `{"code": "rate_limited"}` ("wait a minute").
 - Longer windows (`/support/contact` 5/hour) → `{"code": "rate_limited_long"}` ("try again a bit later").
 - Envelope stays `{detail, code, guidance}`. Older apps (+11) show `detail` text for unknown codes.
+
+## PROMPT 52 — web lookup cost guard (optional env vars)
+
+- `WEB_LOOKUP_ENABLED` (default `true`) and `WEB_LOOKUP_DAILY_CAP_PER_USER` (default `20`) — see the env table above. Neither is required.
+- Watch usage in Railway logs: `web_lookup_daily_count date=YYYY-MM-DD count=N` (one line per grounded attempt, per process) and `web_lookup_capped cap=N` (no user ids).
+- Pricing reference: Google Search grounding = 5,000 free queries/month, then $14 per 1,000 queries; each grounded scan issues ~2–3 queries.
