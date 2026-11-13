@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 
@@ -25,6 +25,20 @@ from tests.helpers import (
 
 FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "contract"
 REGEN_HINT = "run scripts/regen_contract_fixtures"
+# Same instant contract_normalize uses for timestamps; points day/week keys
+# derive from it so fixtures never follow the real calendar.
+FIXTURE_NOW = datetime(2026, 1, 15, 12, 0, 0)
+
+
+def _freeze_fixture_clock(monkeypatch) -> None:
+    from lib.services import points_service
+
+    monkeypatch.setattr(points_service, "_utcnow", lambda: FIXTURE_NOW)
+    monkeypatch.setattr(
+        points_service,
+        "_utcnow_aware",
+        lambda: FIXTURE_NOW.replace(tzinfo=timezone.utc),
+    )
 
 
 def _ready(client: TestClient, session: Session, email: str, tier: str = "vip") -> str:
@@ -82,6 +96,7 @@ def build_all_fixtures(
     client: TestClient, session: Session, monkeypatch
 ) -> dict[str, object]:
     """Build every contract payload via TestClient; return name→payload map."""
+    _freeze_fixture_clock(monkeypatch)
     monkeypatch.setattr("main.analyze_ingredients", _fake_analyze_factory())
     monkeypatch.setattr(
         "main.generate_daily_tip",

@@ -17,7 +17,7 @@
   },
   "today": {
     "daily_cap_remaining": 60,
-    "day_key": "2026-11-12",
+    "day_key": "2026-01-15",
     "earned_today": 0,
     "missions": [
       {
@@ -50,6 +50,6 @@
   "week": {
     "goal": 5,
     "routine_days": 0,
-    "week_key": "2026-11-07"
+    "week_key": "2026-01-10"
   }
 }
