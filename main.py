@@ -56,7 +56,9 @@ from lib.services.owned_products_eligibility import (
 )
 from lib.services.routine_candidates import build_routine_candidates
 from lib.services.routine_from_products_v2 import (
+    goal_labels_for,
     goal_notes_for,
+    text_matches_language,
     partition_owned_products_by_ids,
     personalized_from_sources,
 )
@@ -226,7 +228,7 @@ async def lifespan(app: FastAPI):
             pass
 
 
-app = FastAPI(title="Nadara Core | صيدلي البشرة الذكي", lifespan=lifespan)
+app = FastAPI(title="Nadara Core | Ciloria skincare assistant API", lifespan=lifespan)
 app.state.limiter = limiter
 
 
@@ -3058,6 +3060,10 @@ def generate_routine_from_products(
         face_summary = (getattr(face_row, "summary", "") or "").strip()
 
     if eligible_names:
+        product_slots = {
+            str(e["name"]): list(e.get("when") or [])
+            for e in partitioned["eligible"]
+        }
         try:
             routine = generate_routine_from_owned_products(
                 skin_profile.skin_type,
@@ -3066,6 +3072,7 @@ def generate_routine_from_products(
                 country_code=getattr(user, "country", None) or "EG",
                 user_name=first_name(user.full_name),
                 current_phase=cycle_phase,
+                product_slots=product_slots,
             )
         except Exception as exc:
             raise _http_502(exc, context="routine from_products") from exc
@@ -3102,7 +3109,13 @@ def generate_routine_from_products(
             }
 
     # Soft personalization note (additive; does not invent products).
-    if face_summary and isinstance(routine, dict):
+    # Stored face-scan summaries keep the language of the day she scanned;
+    # only splice one written in the response language.
+    if (
+        face_summary
+        and isinstance(routine, dict)
+        and text_matches_language(face_summary, language=response_language)
+    ):
         advice = str(routine.get("expert_advice") or "")
         if face_summary[:120] not in advice:
             marker = (
@@ -3111,10 +3124,13 @@ def generate_routine_from_products(
                 else f" ملاحظة من مسح الوجه: {face_summary[:160]}"
             )
             routine["expert_advice"] = (advice + marker).strip()
-    if selected_goals and isinstance(routine, dict):
-        goals_line = ", ".join(selected_goals)
+    goal_labels = goal_labels_for(selected_goals, language=response_language)
+    if goal_labels and isinstance(routine, dict):
+        goals_line = (
+            ", ".join(goal_labels) if response_language == "en" else "، ".join(goal_labels)
+        )
         advice = str(routine.get("expert_advice") or "")
-        if goals_line and goals_line not in advice:
+        if goals_line not in advice:
             marker = (
                 f" Goals in focus: {goals_line}."
                 if response_language == "en"

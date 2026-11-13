@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from lib.services.owned_products_eligibility import (
@@ -47,25 +48,77 @@ _GOAL_NOTES: dict[str, tuple[str, str]] = {
 }
 
 
+_GOAL_LABELS: dict[str, tuple[str, str]] = {
+    "acne": ("مظهر الحبوب", "the look of breakouts"),
+    "pigmentation": ("توحيد مظهر اللون", "a more even-looking tone"),
+    "radiance": ("إشراق ألطف", "a softer glow"),
+    "hydration": ("الترطيب", "hydration"),
+    "oil_control": ("توازن اللمعان", "oil balance"),
+    "sensitivity": ("الهدوء والراحة", "calm and comfort"),
+    "fine_lines": ("مظهر الخطوط", "the look of fine lines"),
+}
+
+# Mobile builder goal ids (PROMPT 42B catalog) → server goal codes.
+GOAL_ID_ALIASES: dict[str, str] = {
+    "clearer_look": "acne",
+    "even_tone": "pigmentation",
+    "soft_glow": "radiance",
+    "hydration": "hydration",
+    "calm_comfort": "sensitivity",
+    "barrier_support": "hydration",
+    "barrier": "hydration",
+    "oil_balance": "oil_control",
+    "gentle_texture": "radiance",
+}
+
+
+def canonical_goal_codes(goals: list[str] | None) -> list[str]:
+    """Selected goals (server codes or mobile ids) → known server codes, max 3."""
+    out: list[str] = []
+    for code in normalize_selected_goals(goals, max_select=8):
+        canon = code if code in _GOAL_NOTES else GOAL_ID_ALIASES.get(code)
+        if canon and canon not in out:
+            out.append(canon)
+    return out[:3]
+
+
+def goal_labels_for(goals: list[str] | None, *, language: str = "en") -> list[str]:
+    arabic = (language or "en").lower().startswith("ar")
+    return [
+        _GOAL_LABELS[c][0] if arabic else _GOAL_LABELS[c][1]
+        for c in canonical_goal_codes(goals)
+        if c in _GOAL_LABELS
+    ]
+
+
 def goal_notes_for(
     goals: list[str],
     *,
     language: str = "en",
 ) -> list[dict[str, str]]:
+    """One localized note per known goal; unknown codes are skipped (never echoed)."""
     arabic = (language or "en").lower().startswith("ar")
     notes: list[dict[str, str]] = []
-    for code in normalize_selected_goals(goals):
+    for code in canonical_goal_codes(goals):
         pair = _GOAL_NOTES.get(code)
         if not pair:
-            text = (
-                f"الروتين بيأخذ هدف «{code}» في الحسبان."
-                if arabic
-                else f"The routine keeps the «{code}» goal in mind."
-            )
-        else:
-            text = pair[0] if arabic else pair[1]
-        notes.append({"goal": code, "note": text})
+            continue
+        notes.append({"goal": code, "note": pair[0] if arabic else pair[1]})
     return notes
+
+
+_ARABIC_LETTER = re.compile(r"[\u0600-\u06FF]")
+_LATIN_WORD = re.compile(r"[A-Za-z]{3,}")
+
+
+def text_matches_language(text: str, *, language: str) -> bool:
+    """True when free text is written in the response language's script."""
+    t = (text or "").strip()
+    if not t:
+        return False
+    if (language or "en").lower().startswith("ar"):
+        return bool(_ARABIC_LETTER.search(t))
+    return not _ARABIC_LETTER.search(t) and bool(_LATIN_WORD.search(t))
 
 
 def personalized_from_sources(

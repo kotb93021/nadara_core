@@ -32,15 +32,11 @@
   "cycle_phase": "menstrual",
   "excluded_count": 0,
   "excluded_ids": [],
-  "expert_advice": "نصيحة تجريبية  Goals in focus: hydration, barrier.",
+  "expert_advice": "نصيحة تجريبية  Goals in focus: hydration.",
   "goal_notes": [
     {
       "goal": "hydration",
       "note": "Hydration stays steady morning and night for a comfortable feel."
-    },
-    {
-      "goal": "barrier",
-      "note": "The routine keeps the «barrier» goal in mind."
     }
   ],
   "ingredient_conflicts": [],

@@ -238,7 +238,7 @@ def _dialect_tone_block(
         base = (
             "- Write in a warm, friendly, modern Egyptian Arabic dialect "
             "(عامية مصرية راقية وودودة), like a smart, caring bestie who "
-            "also thinks like a careful pharmacist.\n"
+            "cares about gentle, practical skincare.\n"
             '- Use natural phrases where they fit, like: "بصي", '
             '"خلي بالك", "بشرتك", "الروتين".\n'
             "- Keep it elegant and kind — never vulgar or overly slangy."
@@ -251,6 +251,13 @@ def _dialect_tone_block(
         "understand, without stiff classical phrasing."
     )
     return f"{base}\n{name_line}" if name_line else base
+
+
+NEUTRAL_PERSONA = 'You are "Ciloria", a friendly skincare assistant'
+NO_PROFESSION_RULE = (
+    "- Never claim to be a pharmacist, doctor, dermatologist or any professional, "
+    "never use such wording about yourself (in any language or dialect)."
+)
 
 
 class HarmfulIngredient(BaseModel):
@@ -972,7 +979,7 @@ def analyze_ingredients(
 
 class DailyTipResult(BaseModel):
     tip: str = Field(
-        description="Friendly pharmacy tip about skin, hormones, and weather, maximum two lines, in the requested language"
+        description="Friendly skincare tip about skin, hormones, and weather, maximum two lines, in the requested language"
     )
 
 
@@ -1311,7 +1318,8 @@ def generate_daily_tip(
 
     def _build_prompt(*, retry_note: str = "") -> str:
         retry_block = f"\n{retry_note}\n" if retry_note else ""
-        return f"""You are "Ciloria", a friendly dermatology pharmacist giving a personalized daily skin tip.
+        return f"""{NEUTRAL_PERSONA} giving a personalized daily skin tip.
+{NO_PROFESSION_RULE}
 {retry_block}
 LOCKED facts — use these exactly; do NOT infer, guess, or substitute another cycle phase:
 - Skin type (authoritative): {skin}
@@ -1380,7 +1388,7 @@ class SkinRoutineResult(BaseModel):
         description="Ordered night skincare steps, written in the requested response language"
     )
     expert_advice: str = Field(
-        description="General expert pharmacy advice, written in the requested response language"
+        description="General friendly skincare advice, written in the requested response language"
     )
 
 
@@ -1427,7 +1435,8 @@ def generate_skin_routine(
     )
     phase_block = _routine_cycle_phase_prompt(phase)
 
-    prompt = f"""You are "Ciloria", an expert dermatology pharmacist creating a personalized skincare routine.
+    prompt = f"""{NEUTRAL_PERSONA} creating a personalized skincare routine.
+{NO_PROFESSION_RULE}
 
 User profile:
 - Skin type: {skin_type}
@@ -1445,7 +1454,7 @@ Instructions:
 - morning_steps must be an ordered list of exactly 3 short, friendly steps in {lang_label} for the morning routine (product type only, one line each, use " -> " style phrasing is OK inside each step).
 - night_steps must be an ordered list of exactly 3 short, friendly steps in {lang_label} for the evening routine.
 - Each step should be one concise sentence describing the product type and how to use it (include gentle frequency cues when phase requires dialing actives up/down).
-- expert_advice must be a warm, friendly general tip in {lang_label} from a pharmacy expert (2-3 sentences). If the phase changes how often to use actives, mention that softly.
+- expert_advice must be a warm, friendly general tip in {lang_label} from Ciloria (2-3 sentences). If the phase changes how often to use actives, mention that softly.
 - Do not recommend specific brand names. Focus on product categories and active ingredients when helpful.
 - Return ONLY valid JSON matching the required schema. Field names must stay in English."""
 
@@ -1524,18 +1533,59 @@ def _generate_skin_routine_with_fallback(prompt: str) -> dict:
 
 class SkinRoutineFromProductsResult(BaseModel):
     morning_steps: list[str] = Field(
-        description="Exactly 3 ordered morning steps using the user's owned products, conflicts spaced out"
+        description=(
+            "Ordered morning steps, one per selected product that fits the morning; "
+            "each starts with that product's exact name; only selected products"
+        )
     )
     night_steps: list[str] = Field(
-        description="Exactly 3 ordered evening steps using the user's owned products, conflicts spaced out"
+        description=(
+            "Ordered evening steps, one per selected product that fits the evening; "
+            "each starts with that product's exact name; only selected products"
+        )
     )
     expert_advice: str = Field(
-        description="Warm expert summary: conflicts avoided, how to use the schedule, 2-3 sentences"
+        description="Warm summary: conflicts avoided, how to use the schedule, 2-3 sentences"
     )
     missing_essential_steps: list[str] = Field(
         default_factory=list,
-        description="Essential skincare steps missing from owned products that should be added",
+        description="Essential skincare steps missing from the selected products (never added as steps)",
     )
+
+
+_SLOT_LABELS = {
+    ("am",): "morning only",
+    ("pm",): "evening only",
+    ("am", "pm"): "morning and evening",
+}
+
+
+def restrict_steps_to_selected(
+    steps: list[str] | None, product_names: list[str]
+) -> list[str]:
+    """Keep only steps that name one of her selected products."""
+    names = [n.strip().casefold() for n in product_names if n and n.strip()]
+    out: list[str] = []
+    for step in steps or []:
+        text = str(step or "").strip()
+        if text and any(n in text.casefold() for n in names):
+            out.append(text)
+    return out
+
+
+def _fallback_steps_from_selection(
+    product_names: list[str],
+    product_slots: dict[str, list[str]] | None,
+) -> tuple[list[str], list[str]]:
+    morning: list[str] = []
+    night: list[str] = []
+    for name in product_names:
+        slots = set((product_slots or {}).get(name) or ["am", "pm"])
+        if "am" in slots:
+            morning.append(name)
+        if "pm" in slots:
+            night.append(name)
+    return morning, night
 
 
 def generate_routine_from_owned_products(
@@ -1545,8 +1595,13 @@ def generate_routine_from_owned_products(
     country_code: str = "",
     user_name: str = "",
     current_phase: str = "normal",
+    product_slots: dict[str, list[str]] | None = None,
 ) -> dict:
-    """Build AM/PM routine from products the user already owns."""
+    """Build AM/PM routine ONLY from the products she selected.
+
+    Step count follows the selection (no fixed 3); steps that name a product
+    outside the selection are dropped after generation.
+    """
     lang = _normalize_language(language)
     lang_label = _response_language_label(lang)
     tone_block = _dialect_tone_block(lang, country_code, user_name=user_name)
@@ -1556,15 +1611,22 @@ def generate_routine_from_owned_products(
     phase = _normalize_cycle_phase(current_phase)
     phase_block = _routine_cycle_phase_prompt(phase)
 
-    products_block = "\n".join(f"- {name}" for name in cleaned)
+    def _product_line(name: str) -> str:
+        slots = tuple(sorted(set((product_slots or {}).get(name) or [])))
+        label = _SLOT_LABELS.get(slots)
+        return f"- {name} ({label})" if label else f"- {name}"
 
-    prompt = f"""You are an expert dermatology pharmacist named Ciloria.
+    products_block = "\n".join(_product_line(name) for name in cleaned)
+    count = len(cleaned)
+
+    prompt = f"""{NEUTRAL_PERSONA} arranging her own selected products into a routine.
+{NO_PROFESSION_RULE}
 
 User profile:
 - Skin type: {skin_type}
 - Current menstrual-cycle phase: {phase}
 
-Products the user currently owns (names as entered):
+Her selected products ({count}) — the ONLY products allowed in the routine (names exactly as listed):
 {products_block}
 
 Tone for every text field below ({lang_label}):
@@ -1574,17 +1636,18 @@ Cycle-phase frequency guidance (IMPORTANT — adjust WHEN/HOW OFTEN to use her O
 {phase_block}
 
 Instructions:
-- Assign these owned products into a gentle, conflict-aware morning and evening routine (exactly 3 steps each).
+- Build the routine ONLY from the {count} selected product(s) above. NEVER add, mention or invent any other product, brand or product type inside morning_steps or night_steps.
+- One step per selected product for each time of day it fits (respect "morning only" / "evening only"). The number of steps follows her selection — do NOT pad to a fixed number and do NOT drop a selected product that fits.
+- Start every step with the product's exact name as listed, then brief usage (include frequency cues when phase matters).
 - NEVER call a product or the routine "safe", "harmless", "risk-free" or «آمن» / «آمنة» in any text field.
 - Prevent ingredient conflicts (e.g., do not combine strong retinoids with acids in the same routine without spacing).
-- During menstrual phase, lower frequency of strong retinoids/acids among owned products; favor gentle/hydrating owned items.
-- During follicular phase, you may schedule actives a bit more often if she owns them.
-- During ovulation, keep the usual owned-product schedule with minimal change.
-- During luteal phase, prefer slightly deeper cleanse / oil-balance owned products; avoid heavy/clogging emphasis.
-- Use the user's product names when they fit a step; if a step needs a category they lack, describe the gap in missing_essential_steps.
-- morning_steps and night_steps: exactly 3 concise steps in {lang_label}. Each step names the product or product type and brief usage (include frequency cues when phase matters).
-- missing_essential_steps: list in {lang_label} any essential steps not covered by owned products (e.g., sunscreen AM). Empty list if complete.
-- expert_advice: 2-3 warm sentences in {lang_label} explaining the schedule, usage cautions, and any cycle-phase frequency tweak.
+- During menstrual phase, lower frequency of strong retinoids/acids among her products; favor gentle/hydrating ones.
+- During follicular phase, you may schedule actives a bit more often if she selected them.
+- During ovulation, keep the usual schedule with minimal change.
+- During luteal phase, prefer slightly deeper cleanse / oil-balance products she selected; avoid heavy/clogging emphasis.
+- missing_essential_steps: list in {lang_label} any essential steps her selection does not cover (e.g., sunscreen AM). These are NOT steps. Empty list if complete.
+- expert_advice: 2-3 warm sentences in {lang_label} explaining the schedule, usage cautions, and any cycle-phase frequency tweak. Do not name products she did not select.
+- Write every text field in {lang_label}; keep product names exactly as listed.
 - Return ONLY valid JSON matching the required schema. Field names must stay in English."""
 
     last_error: Exception | None = None
@@ -1597,14 +1660,16 @@ Instructions:
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
                     response_schema=SkinRoutineFromProductsResult,
-                    max_output_tokens=800,
+                    max_output_tokens=1200,
                 ),
             )
             if response.parsed is not None:
-                return response.parsed.model_dump()
-            return SkinRoutineFromProductsResult.model_validate(
-                json.loads(response.text)
-            ).model_dump()
+                raw = response.parsed.model_dump()
+            else:
+                raw = SkinRoutineFromProductsResult.model_validate(
+                    json.loads(response.text)
+                ).model_dump()
+            return _apply_selection_guard(raw, cleaned, product_slots)
         except Exception as exc:
             last_error = exc
             if _should_retry_with_fallback(exc) and index < len(MODEL_FALLBACK_CHAIN) - 1:
@@ -1614,6 +1679,18 @@ Instructions:
     if last_error is not None:
         raise last_error
     raise RuntimeError("No models available for owned-products routine.")
+
+
+def _apply_selection_guard(
+    raw: dict,
+    product_names: list[str],
+    product_slots: dict[str, list[str]] | None,
+) -> dict:
+    morning = restrict_steps_to_selected(raw.get("morning_steps"), product_names)
+    night = restrict_steps_to_selected(raw.get("night_steps"), product_names)
+    if not morning and not night:
+        morning, night = _fallback_steps_from_selection(product_names, product_slots)
+    return {**raw, "morning_steps": morning, "night_steps": night}
 
 
 class FaceSkinAnalysisResult(BaseModel):
@@ -2078,7 +2155,7 @@ def analyze_face_skin(
     lang_label = _response_language_label(lang)
     tone_block = _dialect_tone_block(lang, country_code, user_name=user_name)
 
-    prompt = f"""You are "Ciloria", a careful dermatology-aware skincare assistant.
+    prompt = f"""You are "Ciloria", a careful skincare assistant.
 Analyze this face selfie for visible skin condition only (not medical diagnosis).
 
 User skin type: "{skin_type}"
@@ -2566,18 +2643,6 @@ def generate_chat_reply(
     phase = _normalize_cycle_phase(locked_phase)
     phase_lock = _PHASE_PROMPT_LOCK.get(phase, _PHASE_PROMPT_LOCK["normal"])
     tone_block = _dialect_tone_block(lang, country, user_name)
-    # Chat must not imply a licensed professional identity (shared tone block
-    # still mentions "pharmacist" for other surfaces — strip it here only).
-    tone_block = (
-        tone_block.replace(
-            "also thinks like a careful pharmacist.",
-            "who cares about gentle, practical skincare.",
-        )
-        .replace(
-            "thinks like a careful pharmacist",
-            "cares about gentle, practical skincare",
-        )
-    )
     msg = (user_message or "").strip()
     history_for_validators = list(history or [])
 

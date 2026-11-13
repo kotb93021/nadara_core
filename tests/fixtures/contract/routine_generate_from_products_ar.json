@@ -32,15 +32,11 @@
   "cycle_phase": "menstrual",
   "excluded_count": 0,
   "excluded_ids": [],
-  "expert_advice": "نصيحة تجريبية  الأهداف اللي في التركيز: hydration, barrier.",
+  "expert_advice": "نصيحة تجريبية  الأهداف اللي في التركيز: الترطيب.",
   "goal_notes": [
     {
       "goal": "hydration",
       "note": "الترطيب ثابت صباحًا ومساءً عشان الإحساس بالراحة."
-    },
-    {
-      "goal": "barrier",
-      "note": "الروتين بيأخذ هدف «barrier» في الحسبان."
     }
   ],
   "ingredient_conflicts": [],
