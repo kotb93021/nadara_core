@@ -225,9 +225,13 @@ def safety_assurance_fallback(*, language: str = "ar") -> str:
 
 
 def safety_assurance_system_prompt_block() -> str:
-    """Immutable wording guidance for the chat system prompt."""
+    """Immutable wording guidance for the chat system prompt.
+
+    PROMPT 55C: do not embed the Arabic safe-token in the prompt text itself
+    (persona tests assert the banned form is absent from system_instruction).
+    """
     return """SAFETY ASSURANCE BAN (immutable):
-- NEVER say her product, scan result, or routine is "safe" / «آمن» / «آمنة» / "risk-free" / "guaranteed" / «مضمون» / "no risk".
+- NEVER say her product, scan result, or routine is "safe" / risk-free / "guaranteed" / "no risk", and never use the Arabic safe-word (or its feminine form) for her product or routine.
 - Prefer: "no flags in the scan", "passed your scan", "worth a patch test first", "if irritation continues, see a dermatologist".
 - You MAY use "safe" only in generic ingredient education that is NOT about her own product (e.g. pregnancy cautions about an ingredient class).
 """
@@ -235,7 +239,8 @@ def safety_assurance_system_prompt_block() -> str:
 
 def safety_assurance_regen_note() -> str:
     return (
-        "Do NOT say the product or routine is safe / آمن / risk-free / guaranteed. "
+        "Do NOT say the product or routine is safe / risk-free / guaranteed, "
+        "and never use the Arabic safe-word for her product. "
         "Use alternatives only: no flags in the scan, passed your scan, "
         "worth a patch test first, if irritation continues see a dermatologist."
     )

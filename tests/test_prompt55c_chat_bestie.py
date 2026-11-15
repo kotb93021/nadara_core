@@ -151,13 +151,12 @@ def test_quota_counts_one_for_two_messages(client: TestClient, session: Session)
     create_profile(client, token)
     set_tier(session, email=email, tier="vip")
 
-    with patch(
-        "main.generate_settled_reply",
-        return_value={
-            "reply": "Hi.\n\nTip?",
-            "messages": ["Hi.", "Tip?"],
-        },
-    ):
+    def _fake_settled(*_a, **_k):
+        # generate_settled_reply stays str; dual bubbles via module attribute.
+        ai_service._last_chat_messages = ["Hi.", "Tip?"]
+        return "Hi.\n\nTip?"
+
+    with patch("main.generate_settled_reply", side_effect=_fake_settled):
         r = client.post(
             "/api/v1/chat/messages",
             headers=auth_header(token),

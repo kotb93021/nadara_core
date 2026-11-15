@@ -667,22 +667,44 @@ def persist_exchange(
     source: str,
     user_text: str,
     assistant_text: str,
+    assistant_texts: list[str] | None = None,
 ) -> ChatMessage:
+    """Persist one user turn + one or two assistant bubbles.
+
+    When ``assistant_texts`` has two non-empty strings, both are stored as
+    separate assistant rows (PROMPT 55C dual messages). Quota is still +1
+    once at the HTTP layer.
+    """
     user_row = ChatMessage(
         user_id=user_id,
         role="user",
         text=user_text,
         source=source,
     )
-    assistant_row = ChatMessage(
-        user_id=user_id,
-        role="assistant",
-        text=assistant_text,
-        source=source,
-    )
     session.add(user_row)
-    session.add(assistant_row)
+
+    bubbles: list[str]
+    if (
+        assistant_texts is not None
+        and len(assistant_texts) == 2
+        and str(assistant_texts[0] or "").strip()
+        and str(assistant_texts[1] or "").strip()
+    ):
+        bubbles = [str(assistant_texts[0]).strip(), str(assistant_texts[1]).strip()]
+    else:
+        bubbles = [assistant_text]
+
+    assistant_row: ChatMessage | None = None
+    for text in bubbles:
+        assistant_row = ChatMessage(
+            user_id=user_id,
+            role="assistant",
+            text=text,
+            source=source,
+        )
+        session.add(assistant_row)
     session.commit()
+    assert assistant_row is not None
     session.refresh(assistant_row)
     return assistant_row
 

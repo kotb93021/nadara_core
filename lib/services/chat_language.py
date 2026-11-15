@@ -1,11 +1,11 @@
-"""PROMPT 55C — reply language from the user's last message script.
+"""PROMPT 55C — reply language from the user's last message script."""
 
-Stub until 55C implementation: always returns app-style English so fail-first
-tests that expect Arabic-script detection assert red.
-"""
+from __future__ import annotations
 
 
 def reply_language_from_message(text: str) -> str:
-    """Return 'ar' or 'en' from the message script. Stub: always 'en'."""
-    _ = text
+    """Return 'ar' if any Arabic-script char is present, else 'en'."""
+    for ch in text or "":
+        if "\u0600" <= ch <= "\u06FF":
+            return "ar"
     return "en"

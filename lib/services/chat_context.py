@@ -20,6 +20,10 @@ from lib.services.latest_routine import (
     sanitize_product_names,
     sanitize_text,
 )
+from lib.services.owned_products_eligibility import (
+    scan_has_no_verdict,
+    scan_is_concerning,
+)
 from models import FaceScan, ScanHistory, SkinProfile, User, UserCourse, UserLatestRoutine
 
 CONTEXT_TOKEN_BUDGET = 700
@@ -431,10 +435,17 @@ def build_product_scan_section(
         getattr(scan, "analysis_source", None) or "ingredients_from_photo",
         max_len=40,
     )
+    if scan_has_no_verdict(scan):
+        verdict_state = "no_verdict"
+    elif scan_is_concerning(scan):
+        verdict_state = "red"
+    else:
+        verdict_state = "green"
     body_lines = [
         f"product_name: {name}",
         f"product_category: {category}",
         f"analysis_source: {analysis_source}",
+        f"verdict_state: {verdict_state}",
         f"safety_score: {scan.safety_score}",
         f"skin_compatibility: {bool(scan.skin_type_compatibility)}",
         "flagged_ingredients:",

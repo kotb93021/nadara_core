@@ -15,6 +15,7 @@ from sqlmodel import Session, or_, select
 
 from lib.limiter import limiter, user_or_ip_key
 
+import ai_service
 from ai_service import (
     NAME_PLACEHOLDER,
     HarmfulIngredient,
@@ -4775,6 +4776,8 @@ class ChatSendResponse(BaseModel):
     phase: str = "normal"
     consumed: bool = True
     kind: str = "chat"  # chat | distress_support
+    # PROMPT 55C — dual bubbles when the model returned m1+m2; else [reply].
+    messages: list[str] = []
 
 
 class ChatHistoryItem(BaseModel):
@@ -5029,6 +5032,7 @@ def chat_send(
             phase=_user_cycle_phase(session, user_id),
             consumed=False,
             kind=distress.kind,
+            messages=[distress.reply] if distress.reply else [],
         )
 
     # Tier gate (Free → 403 FEATURE_LOCKED) without consuming.
@@ -5102,23 +5106,40 @@ def chat_send(
             reserved = False
             raise _http_502(exc, context="chat generate_settled_reply") from exc
 
+        # generate_settled_reply still returns str; dual bubbles live on the module.
+        reply_text = reply if isinstance(reply, str) else str(reply)
+        last_msgs = list(getattr(ai_service, "_last_chat_messages", None) or [])
+        if (
+            len(last_msgs) == 2
+            and str(last_msgs[0] or "").strip()
+            and str(last_msgs[1] or "").strip()
+            and reply_text.strip() == f"{last_msgs[0]}\n\n{last_msgs[1]}".strip()
+        ):
+            messages = [str(last_msgs[0]).strip(), str(last_msgs[1]).strip()]
+        elif len(last_msgs) == 1 and str(last_msgs[0] or "").strip() == reply_text.strip():
+            messages = [reply_text]
+        else:
+            messages = [reply_text] if reply_text else []
+
         assistant = persist_exchange(
             session,
             user_id=user_id,
             source=source,
             user_text=message,
-            assistant_text=reply,
+            assistant_text=reply_text,
+            assistant_texts=messages if len(messages) == 2 else None,
         )
         settled = True
         remaining = max(0, int(limit) - int(used_after))
         return ChatSendResponse(
-            reply=reply,
+            reply=reply_text,
             remaining=remaining,
             daily_limit=int(limit),
             message_id=assistant.message_id,
             phase=_user_cycle_phase(session, user_id),
             consumed=True,
             kind="chat",
+            messages=messages,
         )
     finally:
         if reserved and not settled:
