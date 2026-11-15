@@ -752,6 +752,9 @@ def _expand_compact_analysis(compact: CompactIngredientAnalysis) -> dict[str, An
         # Empty on purpose — Flutter builds pharmacist verdict / natural tip.
         "medical_verdict": "",
         "natural_tip": "",
+        # PROMPT 55B — filled by ``attach_personal_note`` once the sensitivity
+        # post-process has run (deterministic; a model candidate is optional).
+        "personal_note": "",
         # Legacy key — always empty; never write product picks.
         "recommended_alternatives": [],
         "product_category": coerce_product_category(
@@ -908,6 +911,7 @@ Return ONLY compact JSON (no prose paragraphs):
   (use unknown when unsure; do not invent other values)
 Do NOT invent ingredients not present in the list for flags.
 Do NOT recommend, suggest, or name any products, brands, or shopping alternatives.
+- NEVER use skin-type labels (oily skin, dry skin, combination skin, normal skin, sensitive skin / البشرة الدهنية، الجافة، المختلطة، العادية، الحساسة) in any report text field (flag why, or any other prose). For a mismatch say "isn't a match for your skin" / «مش متوافق مع بشرتك».
 - NEVER describe the product as "safe", "harmless", "risk-free" or «آمن» / «آمنة» in any text field.
 Field names stay English."""
 
@@ -1042,13 +1046,33 @@ def analyze_ingredients(
         )
 
     analysis = _expand_compact_analysis(compact)
-    return apply_sensitivity_postprocess(
+    analysis = apply_sensitivity_postprocess(
         analysis,
         ingredients_text,
         mode=mode,
         triggers=triggers,
         language=lang,
     )
+    return finalize_report_text(analysis, lang=lang, mode=mode, triggers=triggers)
+
+
+def finalize_report_text(
+    analysis: dict[str, Any],
+    *,
+    lang: str,
+    mode: str,
+    triggers: list[str] | None,
+) -> dict[str, Any]:
+    """PROMPT 55B — personal_note + skin-label neutralization on report prose.
+
+    The note is deterministic (a validated model candidate would be used if
+    present). Only report text fields are touched — never names or brands.
+    """
+    from lib.services.personal_note import attach_personal_note
+    from lib.services.skin_type_labels import neutralize_report_fields
+
+    out = attach_personal_note(analysis, lang=lang, mode=mode, triggers=triggers)
+    return neutralize_report_fields(out, lang)
 
 
 class DailyTipResult(BaseModel):
@@ -1670,11 +1694,16 @@ def generate_routine_from_owned_products(
     user_name: str = "",
     current_phase: str = "normal",
     product_slots: dict[str, list[str]] | None = None,
+    product_scan_context: list[dict] | None = None,
 ) -> dict:
     """Build AM/PM routine ONLY from the products she selected.
 
     Step count follows the selection (no fixed 3); steps that name a product
     outside the selection are dropped after generation.
+
+    PROMPT 55B: ``product_scan_context`` (name, verdict/passed, flags) tells the
+    model which selected products carry a scan concern; every step naming such
+    a product ends up with the caution line (injected when the model omits it).
     """
     lang = _normalize_language(language)
     lang_label = _response_language_label(lang)
@@ -1692,6 +1721,9 @@ def generate_routine_from_owned_products(
 
     products_block = "\n".join(_product_line(name) for name in cleaned)
     count = len(cleaned)
+    scan_block, red_names = _routine_scan_context_block(
+        product_scan_context, cleaned, lang
+    )
 
     prompt = f"""{NEUTRAL_PERSONA} arranging her own selected products into a routine.
 {NO_PROFESSION_RULE}
@@ -1702,7 +1734,7 @@ User profile:
 
 Her selected products ({count}) — the ONLY products allowed in the routine (names exactly as listed):
 {products_block}
-
+{scan_block}
 Tone for every text field below ({lang_label}):
 {tone_block}
 
@@ -1743,7 +1775,8 @@ Instructions:
                 raw = SkinRoutineFromProductsResult.model_validate(
                     json.loads(response.text)
                 ).model_dump()
-            return _apply_selection_guard(raw, cleaned, product_slots)
+            guarded = _apply_selection_guard(raw, cleaned, product_slots)
+            return _ensure_red_product_caution(guarded, red_names, lang)
         except Exception as exc:
             last_error = exc
             if _should_retry_with_fallback(exc) and index < len(MODEL_FALLBACK_CHAIN) - 1:
@@ -1753,6 +1786,96 @@ Instructions:
     if last_error is not None:
         raise last_error
     raise RuntimeError("No models available for owned-products routine.")
+
+
+RED_PRODUCT_CAUTION_AR = (
+    "المنتج ده فيه مادة مقلقة — جرّبيه على جزء صغير الأول وراقبي بشرتك."
+)
+RED_PRODUCT_CAUTION_EN = (
+    "This product has an ingredient of concern — patch-test it first and "
+    "watch your skin."
+)
+
+
+def red_product_caution(language: str) -> str:
+    return RED_PRODUCT_CAUTION_AR if _normalize_language(language) == "ar" else RED_PRODUCT_CAUTION_EN
+
+
+def _scan_context_is_red(entry: dict) -> bool:
+    if "passed" in entry and entry.get("passed") is not None:
+        return not bool(entry.get("passed"))
+    verdict = str(entry.get("verdict") or "").strip().lower()
+    return verdict in {"red", "concerning", "not_passed", "notpassed", "flagged"}
+
+
+def _routine_scan_context_block(
+    product_scan_context: list[dict] | None,
+    product_names: list[str],
+    language: str,
+) -> tuple[str, list[str]]:
+    """Prompt block of her scan facts + the names of selected red products."""
+    selected = {n.strip().casefold() for n in product_names}
+    lines: list[str] = []
+    red: list[str] = []
+    for entry in product_scan_context or []:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "").strip()
+        if not name or name.casefold() not in selected:
+            continue
+        if _scan_context_is_red(entry):
+            flags = [str(f).strip() for f in (entry.get("flags") or []) if str(f).strip()]
+            detail = f" ({', '.join(flags[:4])})" if flags else ""
+            lines.append(f"- {name}: has an ingredient of concern{detail}")
+            if name not in red:
+                red.append(name)
+        else:
+            lines.append(f"- {name}: passed her scan check")
+    if not lines:
+        return "", []
+    block = (
+        "\nScan results for her selected products (facts from her own scans; do not contradict them):\n"
+        + "\n".join(lines)
+        + "\n"
+    )
+    if red:
+        block += (
+            "Caution rule: every step that names a product marked "
+            "\"has an ingredient of concern\" MUST include this exact line, "
+            "word for word: "
+            f"\"{red_product_caution(language)}\"\n"
+            "Do not describe those products as passing or as fine to use freely.\n"
+        )
+    return block, red
+
+
+def _ensure_red_product_caution(
+    raw: dict, red_names: list[str], language: str
+) -> dict:
+    """Append the caution line to every step naming a red product (if missing)."""
+    if not red_names:
+        return raw
+    caution = red_product_caution(language)
+    needles = [n.strip().casefold() for n in red_names if n and n.strip()]
+
+    def _fix(steps: list[str] | None) -> list[str]:
+        out: list[str] = []
+        for step in steps or []:
+            text = str(step or "").strip()
+            if (
+                text
+                and caution not in text
+                and any(n in text.casefold() for n in needles)
+            ):
+                text = f"{text} {caution}".strip()
+            out.append(text)
+        return out
+
+    return {
+        **raw,
+        "morning_steps": _fix(raw.get("morning_steps")),
+        "night_steps": _fix(raw.get("night_steps")),
+    }
 
 
 def _apply_selection_guard(

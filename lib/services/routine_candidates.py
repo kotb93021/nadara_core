@@ -1,7 +1,16 @@
-"""PROMPT 42A — candidates for the owned-products routine builder.
+"""PROMPT 42A / 55B — candidates for the owned-products routine builder.
 
-Only products that passed her scan are offered, grouped by the official 8
-categories. Excluded count is informational. Unknown-category products go in
+PROMPT 55B: EVERY scanned product is listed (red ones included), grouped by the
+official 8 categories. Each item carries additive fields:
+
+* ``safety_score``  — stored score
+* ``passed``        — the single pass rule (``not scan_is_concerning``)
+* ``has_verdict``   — False for no-verdict scans (identity-only / empty)
+* ``selectable``    — False for no-verdict scans and declared-allergy hits
+
+Red products are selectable: she decides, and the routine adds a caution line.
+``excluded_count`` no longer counts red products; it only counts allergy hits
+(listed but not selectable). Unknown-category products go in
 ``unknown_category``.
 """
 
@@ -15,6 +24,7 @@ from sqlmodel import Session, select
 from lib.services.owned_products_eligibility import (
     allergy_or_sensitivity_hit,
     classify_product_category,
+    scan_has_no_verdict,
     scan_is_concerning,
 )
 from lib.services.routine_taxonomy import CANONICAL_CATEGORIES, to_canonical_category
@@ -37,7 +47,7 @@ def build_routine_candidates(
     language: str = "en",
     allergies: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Return passed-scan products grouped by the 8 official categories."""
+    """Return ALL scanned products grouped by the 8 official categories."""
     rows = list(
         session.exec(
             select(ScanHistory)
@@ -58,11 +68,12 @@ def build_routine_candidates(
         seen_ids.add(scan_id)
 
         ingredients = getattr(scan, "ingredients_text", "") or ""
-        if scan_is_concerning(scan) or allergy_or_sensitivity_hit(
+        no_verdict = scan_has_no_verdict(scan)
+        allergy_hit = (not no_verdict) and allergy_or_sensitivity_hit(
             ingredients, allergies=allergies
-        ):
+        )
+        if allergy_hit:
             excluded_count += 1
-            continue
 
         identity = scan_identity_fields(scan, language=language)
         category = to_canonical_category(identity.get("category"))
@@ -89,6 +100,11 @@ def build_routine_candidates(
             "brand": identity.get("brand") or "",
             "last_scanned": _iso(getattr(scan, "scan_date", None)),
             "category": category,
+            # PROMPT 55B — additive.
+            "safety_score": int(getattr(scan, "safety_score", 0) or 0),
+            "passed": (not no_verdict) and not scan_is_concerning(scan),
+            "has_verdict": not no_verdict,
+            "selectable": (not no_verdict) and not allergy_hit,
         }
         if category == "unknown" or category not in by_cat:
             item["category"] = "unknown"
@@ -99,5 +115,6 @@ def build_routine_candidates(
     return {
         "categories": by_cat,
         "unknown_category": unknown,
+        # Deprecated (55B): only allergy hits, which are listed but not selectable.
         "excluded_count": excluded_count,
     }

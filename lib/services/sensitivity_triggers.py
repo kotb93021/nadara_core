@@ -319,6 +319,24 @@ def filter_flags_outside_triggers(
     return kept
 
 
+# PROMPT 55B — plain names of the 5 groups (AR, EN) for personal_note copy.
+TRIGGER_PLAIN_NAMES: dict[str, tuple[str, str]] = {
+    "fragrance": ("العطور", "fragrance"),
+    "vitamin_c": ("فيتامين C", "vitamin C"),
+    "retinoids": ("الريتينول", "retinol"),
+    "acids": ("أحماض التقشير", "exfoliating acids"),
+    "essential_oils": ("الزيوت العطرية", "essential oils"),
+}
+
+
+def trigger_plain_name(code: str, *, arabic: bool) -> str:
+    """Plain, non-clinical name of a trigger group ('' for unknown codes)."""
+    pair = TRIGGER_PLAIN_NAMES.get((code or "").strip().lower())
+    if not pair:
+        return ""
+    return pair[0] if arabic else pair[1]
+
+
 def _trigger_reason(code: str, *, arabic: bool) -> str:
     if arabic:
         return {

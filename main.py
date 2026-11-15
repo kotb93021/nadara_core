@@ -1051,6 +1051,8 @@ class ScanAnalyzeResponse(BaseModel):
     eval_debug: dict[str, Any] | None = None
     # PROMPT 55A — additive; empty when mode != specific or no matches.
     personal_trigger_matches: list[PersonalTriggerMatch] = []
+    # PROMPT 55B — short personal note (additive; "" for no-verdict scans).
+    personal_note: str = ""
 
 
 # Wall-clock bound for a single /scan/analyze (OCR + lookup + Gemini).
@@ -1731,9 +1733,17 @@ def _build_scan_response(
     eval_debug: dict[str, Any] | None = None,
     product_category_override: str | None = None,
     personal_trigger_matches: list[PersonalTriggerMatch] | None = None,
+    personal_note: str | None = None,
+    sensitivity_mode: str | None = None,
+    sensitivity_triggers: list[str] | None = None,
 ) -> ScanAnalyzeResponse:
     from ai_service import coerce_product_category
+    from lib.services.personal_note import personal_note_for_scan
     from lib.services.scan_display import build_display_name, resolve_scan_category
+    from lib.services.skin_type_labels import (
+        neutralize_flag_text,
+        neutralize_skin_type_labels,
+    )
 
     brand = (detected_brand or getattr(scan, "product_brand", None) or "").strip()
     pname = (
@@ -1759,19 +1769,38 @@ def _build_scan_response(
         if found_ingredients is not None
         else list_ingredients(scan.ingredients_text or "")
     )
+    # PROMPT 55B — note: given (from analysis) or computed from stored scan facts.
+    if personal_note is None:
+        personal_note = personal_note_for_scan(
+            scan,
+            lang=language,
+            mode=sensitivity_mode or "none",
+            triggers=sensitivity_triggers,
+            personal_trigger_matches=(
+                [m.model_dump() for m in personal_trigger_matches]
+                if personal_trigger_matches is not None
+                else None
+            ),
+        )
+    # PROMPT 55B — report prose never carries skin-type labels (names untouched).
     # PROMPT 26: never return stored alternatives — old APKs get [].
     return ScanAnalyzeResponse(
         scan_id=scan.scan_id or 0,
         compatibility_score=scan.compatibility_score,
         safety_score=scan.safety_score,
         skin_type_compatibility=scan.skin_type_compatibility,
-        harmful_ingredients=scan.harmful_ingredients,
-        medical_verdict=_personalize_scan_text(scan.medical_verdict, user_name),
+        harmful_ingredients=[
+            neutralize_flag_text(f, language) for f in (scan.harmful_ingredients or [])
+        ],
+        medical_verdict=neutralize_skin_type_labels(
+            _personalize_scan_text(scan.medical_verdict, user_name), language
+        ),
         recommended_alternatives=[],
         alternatives=[],
         guidance=guidance,
-        natural_tip=_personalize_scan_text(
-            getattr(scan, "natural_tip", "") or "", user_name
+        natural_tip=neutralize_skin_type_labels(
+            _personalize_scan_text(getattr(scan, "natural_tip", "") or "", user_name),
+            language,
         ),
         from_cache=from_cache,
         saved=saved,
@@ -1792,6 +1821,7 @@ def _build_scan_response(
         grounding_host=(grounding_host or ""),
         eval_debug=eval_debug,
         personal_trigger_matches=list(personal_trigger_matches or []),
+        personal_note=neutralize_skin_type_labels(personal_note or "", language),
     )
 
 
@@ -2298,6 +2328,8 @@ async def analyze_scan(
             verification=verification,
             grounding_host=grounding_host,
             eval_debug=_pack_eval_debug(),
+            sensitivity_mode=sensitivity_mode,
+            sensitivity_triggers=sensitivity_triggers,
         )
 
     # PROMPT 50B/50C — no-verdict tiers (partial / unverified): conflicts only.
@@ -2538,6 +2570,9 @@ async def analyze_scan(
         grounding_host=grounding_host,
         eval_debug=_pack_eval_debug(),
         personal_trigger_matches=trigger_matches,
+        personal_note=(str(analysis.get("personal_note") or "").strip() or None),
+        sensitivity_mode=sensitivity_mode,
+        sensitivity_triggers=sensitivity_triggers,
     )
 
 
@@ -2565,7 +2600,15 @@ def _history_item_from_scan(
     language: str = "ar",
     concerns: list[str] | None = None,
     sensitivity_level: str | None = None,
+    sensitivity_mode: str | None = None,
+    sensitivity_triggers: list[str] | None = None,
 ) -> "ScanHistoryItemResponse":
+    from lib.services.personal_note import personal_note_for_scan
+    from lib.services.skin_type_labels import (
+        neutralize_flag_text,
+        neutralize_skin_type_labels,
+    )
+
     stored_full: list[IngredientConflictWarning] = []
     for item in getattr(scan, "ingredient_conflicts", None) or []:
         if isinstance(item, dict):
@@ -2595,13 +2638,18 @@ def _history_item_from_scan(
         compatibility_score=scan.compatibility_score,
         safety_score=scan.safety_score,
         skin_type_compatibility=scan.skin_type_compatibility,
-        harmful_ingredients=scan.harmful_ingredients,
-        medical_verdict=_personalize_scan_text(scan.medical_verdict, user_name),
+        harmful_ingredients=[
+            neutralize_flag_text(f, language) for f in (scan.harmful_ingredients or [])
+        ],
+        medical_verdict=neutralize_skin_type_labels(
+            _personalize_scan_text(scan.medical_verdict, user_name), language
+        ),
         recommended_alternatives=[],
         alternatives=[],
         guidance=guidance,
-        natural_tip=_personalize_scan_text(
-            getattr(scan, "natural_tip", "") or "", user_name
+        natural_tip=neutralize_skin_type_labels(
+            _personalize_scan_text(getattr(scan, "natural_tip", "") or "", user_name),
+            language,
         ),
         ingredient_conflicts=vip_conflicts,
         ingredient_conflicts_basic=basic_conflicts,
@@ -2610,7 +2658,24 @@ def _history_item_from_scan(
         product_name=identity["product_name"],
         display_name=identity["display_name"],
         category=identity["category"],
+        # PROMPT 55B — computed from stored scan facts (no DB column).
+        personal_note=personal_note_for_scan(
+            scan,
+            lang=language,
+            mode=sensitivity_mode or "none",
+            triggers=sensitivity_triggers,
+        ),
     )
+
+
+def _profile_sensitivity_kwargs(skin_profile: SkinProfile | None) -> dict[str, Any]:
+    """Sensitivity mode/triggers for read-time personal notes (additive)."""
+    if skin_profile is None:
+        return {"sensitivity_mode": "none", "sensitivity_triggers": []}
+    from lib.services.sensitivity_profile import read_profile_sensitivity
+
+    mode, triggers, _level = read_profile_sensitivity(skin_profile)
+    return {"sensitivity_mode": mode, "sensitivity_triggers": list(triggers)}
 
 
 class ScanHistoryItemResponse(BaseModel):
@@ -2635,6 +2700,8 @@ class ScanHistoryItemResponse(BaseModel):
     product_name: str = ""
     display_name: str = ""
     category: str = "unknown"
+    # PROMPT 55B — additive; "" for no-verdict scans.
+    personal_note: str = ""
 
 
 @app.get("/scan/history", response_model=list[ScanHistoryItemResponse])
@@ -2677,6 +2744,7 @@ def get_scan_history(
             language=lang,
             concerns=face_concerns,
             sensitivity_level=sensitivity,
+            **_profile_sensitivity_kwargs(skin_profile),
         )
         for scan in scans
     ]
@@ -2709,6 +2777,7 @@ def get_scan_history_item(
         language=lang,
         concerns=face_concerns,
         sensitivity_level=sensitivity,
+        **_profile_sensitivity_kwargs(skin_profile),
     )
 
 
@@ -2790,6 +2859,7 @@ def patch_scan_history_item(
         language=lang,
         concerns=face_concerns,
         sensitivity_level=sensitivity,
+        **_profile_sensitivity_kwargs(skin_profile),
     )
 
 
@@ -3158,6 +3228,18 @@ def generate_routine_from_products(
             str(e["name"]): list(e.get("when") or [])
             for e in partitioned["eligible"]
         }
+        # PROMPT 55B — red products are allowed; tell the model which ones carry
+        # a scan concern so every step naming them gets the caution line.
+        product_scan_context = [
+            {
+                "name": str(e["name"]),
+                "passed": bool(e.get("passed", True)),
+                "verdict": "passed" if e.get("passed", True) else "red",
+                "safety_score": int(e.get("safety_score") or 0),
+                "flags": list(e.get("flags") or []),
+            }
+            for e in partitioned["eligible"]
+        ]
         try:
             routine = generate_routine_from_owned_products(
                 skin_profile.skin_type,
@@ -3167,6 +3249,7 @@ def generate_routine_from_products(
                 user_name=first_name(user.full_name),
                 current_phase=cycle_phase,
                 product_slots=product_slots,
+                product_scan_context=product_scan_context,
             )
         except Exception as exc:
             raise _http_502(exc, context="routine from_products") from exc

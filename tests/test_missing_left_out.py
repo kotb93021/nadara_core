@@ -55,10 +55,13 @@ def test_sunscreen_failed_scan_left_out_by_scan():
     def stored(name, scan):
         return getattr(scan, "product_category", None)
 
+    # 55B: a red scan stays routine-eligible; this SPF is left out because it
+    # hits her declared allergy (still a "left out by scan" case).
     out = partition_owned_products(
         ["Foam Cleanser", "Daily SPF Cream", "Soft Moisturizer"],
         match_scan=match,
         stored_category_for=stored,
+        allergies=["alcohol denat"],
     )
     assert 2 in out["excluded_ids"]
     missing = build_missing_entries(

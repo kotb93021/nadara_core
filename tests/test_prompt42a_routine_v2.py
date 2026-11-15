@@ -255,7 +255,8 @@ def test_candidates_groups_passed_scans_and_excludes(client, session):
     body = r.json()
     assert "categories" in body
     assert "unknown_category" in body
-    assert body["excluded_count"] >= 1
+    # 55B: red products are listed (selectable), so nothing is "excluded".
+    assert body["excluded_count"] == 0
     cleansers = body["categories"]["cleansers_removers"]
     assert any(p["display_name"] for p in cleansers)
     assert any(p.get("brand") == "Acme" for p in cleansers)
@@ -263,7 +264,7 @@ def test_candidates_groups_passed_scans_and_excludes(client, session):
     assert any(
         "Mystery" in (p.get("display_name") or "") for p in body["unknown_category"]
     )
-    # Failed product must not appear in any offered bucket.
+    # 55B: the failed (red) product IS offered, flagged not-passed + selectable.
     offered_ids = {
         p["scan_id"]
         for cat in body["categories"].values()
@@ -278,7 +279,16 @@ def test_candidates_groups_passed_scans_and_excludes(client, session):
         s.scan_id for s in failed if (s.product_name or "") == "Failed Serum"
     ]
     assert failed_ids
-    assert failed_ids[0] not in offered_ids
+    assert failed_ids[0] in offered_ids
+    failed_item = next(
+        p
+        for cat in list(body["categories"].values()) + [body["unknown_category"]]
+        for p in cat
+        if p["scan_id"] == failed_ids[0]
+    )
+    assert failed_item["passed"] is False
+    assert failed_item["selectable"] is True
+    assert failed_item["has_verdict"] is True
 
 
 def test_candidates_alias_from_products_path(client, session):

@@ -184,6 +184,51 @@ def scan_is_concerning(scan: Any) -> bool:
     return False
 
 
+NO_VERDICT_ANALYSIS_SOURCES: tuple[str, ...] = ("identity_only",)
+
+
+def _ingredients_blob_is_empty(ingredients_text: str | None) -> bool:
+    """True when the stored text carries only PRODUCT:/BRAND:/INGREDIENTS: labels."""
+    text = (ingredients_text or "").strip()
+    if not text:
+        return True
+    body: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        upper = stripped.upper()
+        if upper.startswith(("PRODUCT:", "BRAND:")):
+            continue
+        if upper.startswith("INGREDIENTS:"):
+            stripped = stripped.split(":", 1)[1].strip()
+        if stripped:
+            body.append(stripped)
+    return not body
+
+
+def scan_has_no_verdict(scan: Any) -> bool:
+    """True when the scan carries no verdict at all (mirrors mobile ``noVerdict``).
+
+    identity_only rows, or the empty pattern score 0 + no flags + no skin match
+    (also score 0 with no ingredient text). Such products stay visible in the
+    routine builder but are never selectable and never enter a routine.
+    """
+    if scan is None:
+        return True
+    source = str(getattr(scan, "analysis_source", None) or "").strip().lower()
+    if source in NO_VERDICT_ANALYSIS_SOURCES:
+        return True
+    score = int(getattr(scan, "safety_score", 0) or 0)
+    if score != 0:
+        return False
+    harmful = getattr(scan, "harmful_ingredients", None) or []
+    if isinstance(harmful, list) and len(harmful) > 0:
+        return False
+    skin_ok = bool(getattr(scan, "skin_type_compatibility", False))
+    if not skin_ok:
+        return True
+    return _ingredients_blob_is_empty(getattr(scan, "ingredients_text", None))
+
+
 def allergy_or_sensitivity_hit(
     ingredients_text: str,
     *,
@@ -200,6 +245,45 @@ def allergy_or_sensitivity_hit(
         if needle in blob:
             return True
     return False
+
+
+def routine_exclusion_reason(
+    scan: Any, *, allergies: list[str] | None = None
+) -> str:
+    """Why a scan cannot enter a routine: "no_verdict" | "allergy" | "" (eligible).
+
+    PROMPT 55B: a red scan (``scan_is_concerning``) IS eligible for a routine —
+    only no-verdict scans and declared-allergy hits are left out.
+    """
+    if scan_has_no_verdict(scan):
+        return "no_verdict"
+    if allergy_or_sensitivity_hit(
+        getattr(scan, "ingredients_text", "") or "", allergies=allergies
+    ):
+        return "allergy"
+    return ""
+
+
+def _flag_names(scan: Any) -> list[str]:
+    names: list[str] = []
+    for item in getattr(scan, "harmful_ingredients", None) or []:
+        if isinstance(item, dict):
+            name = str(item.get("name") or item.get("id") or "").strip()
+        else:
+            name = str(item or "").strip()
+        if name:
+            names.append(name)
+    return names
+
+
+def routine_scan_facts(scan: Any) -> dict[str, Any]:
+    """Additive per-product scan facts for the routine builder / prompt."""
+    return {
+        "safety_score": int(getattr(scan, "safety_score", 0) or 0),
+        # "passed" is the single pass rule; red products are still routine-eligible.
+        "passed": not scan_is_concerning(scan),
+        "flags": _flag_names(scan),
+    }
 
 
 def classify_product_category(
@@ -409,13 +493,17 @@ def partition_owned_products(
             ingredients_text=ingredients,
             stored_category=stored,
         )
-        if scan_is_concerning(scan) or allergy_or_sensitivity_hit(
-            ingredients, allergies=allergies
-        ):
+        reason = routine_exclusion_reason(scan, allergies=allergies)
+        if reason:
             if scan_id:
                 excluded_ids.append(scan_id)
                 excluded_products.append(
-                    {"id": scan_id, "name": name, "category": category}
+                    {
+                        "id": scan_id,
+                        "name": name,
+                        "category": category,
+                        "reason": reason,
+                    }
                 )
             continue
         eligible.append(
@@ -424,6 +512,7 @@ def partition_owned_products(
                 "name": name,
                 "when": when_for_category(category, name),
                 "category": category,
+                **routine_scan_facts(scan),
             }
         )
 

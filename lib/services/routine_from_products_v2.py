@@ -6,9 +6,9 @@ import re
 from typing import Any
 
 from lib.services.owned_products_eligibility import (
-    allergy_or_sensitivity_hit,
     classify_product_category,
-    scan_is_concerning,
+    routine_exclusion_reason,
+    routine_scan_facts,
     when_for_category,
 )
 from lib.services.routine_goals import normalize_selected_goals
@@ -174,12 +174,17 @@ def partition_owned_products_by_ids(
                 ingredients_text=ingredients,
                 stored_category=getattr(scan, "product_category", None),
             )
-        if scan_is_concerning(scan) or allergy_or_sensitivity_hit(
-            ingredients, allergies=allergies
-        ):
+        # PROMPT 55B: red scans stay eligible; only no-verdict + allergy are out.
+        reason = routine_exclusion_reason(scan, allergies=allergies)
+        if reason:
             excluded_ids.append(scan_id)
             excluded_products.append(
-                {"id": scan_id, "name": name, "category": category}
+                {
+                    "id": scan_id,
+                    "name": name,
+                    "category": category,
+                    "reason": reason,
+                }
             )
             continue
         eligible.append(
@@ -188,6 +193,7 @@ def partition_owned_products_by_ids(
                 "name": name,
                 "when": when_for_category(category, name),
                 "category": category,
+                **routine_scan_facts(scan),
             }
         )
 

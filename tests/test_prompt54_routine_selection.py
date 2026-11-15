@@ -3,8 +3,9 @@
 * step count follows the selection (no fixed 3) — prompt + schema + output guard
 * the model never adds a product she did not select (1 / 3 / 8 products)
 * goals never leak raw codes into Arabic text
-* a stored identity_only row (score 0, no flags) is never a candidate and
-  never enters the routine — same rule as mobile ``passesScanCheck``
+* a stored identity_only row (score 0, no flags) is listed but never
+  selectable and never enters the routine (55B: no-verdict rule, mobile
+  ``noVerdict``)
 """
 
 from __future__ import annotations
@@ -215,7 +216,7 @@ def test_identity_only_row_is_concerning_by_shared_rule(session):
     assert scan_is_concerning(row_true_skin)
 
 
-def test_identity_only_row_never_a_candidate_nor_in_routine(client, session):
+def test_identity_only_row_never_selectable_nor_in_routine(client, session):
     email = "p54.identity@example.com"
     token = _paid(client, session, email)
     uid = _user_id(session, email)
@@ -235,8 +236,17 @@ def test_identity_only_row_never_a_candidate_nor_in_routine(client, session):
         for p in rows
     ] + [p["scan_id"] for p in body["unknown_category"]]
     assert good.scan_id in ids
-    assert ident.scan_id not in ids
-    assert body["excluded_count"] == 1
+    # 55B: no-verdict products are still listed, but never selectable.
+    assert ident.scan_id in ids
+    listed = {
+        p["scan_id"]: p
+        for rows in body["categories"].values()
+        for p in rows
+    } | {p["scan_id"]: p for p in body["unknown_category"]}
+    assert listed[ident.scan_id]["selectable"] is False
+    assert listed[ident.scan_id]["has_verdict"] is False
+    assert listed[good.scan_id]["selectable"] is True
+    assert body["excluded_count"] == 0
 
     r = client.post(
         "/routine/from-products",

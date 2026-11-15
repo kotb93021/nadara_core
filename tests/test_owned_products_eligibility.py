@@ -176,11 +176,13 @@ def test_partition_unscanned_and_excluded():
         ingredients_text = "PRODUCT: Good Cleanser\nAqua"
 
     class _Bad:
+        # 55B: a no-verdict scan (identity-only pattern) is excluded; a red
+        # scan with flags would now stay eligible.
         scan_id = 2
-        safety_score = 4
+        safety_score = 0
         skin_type_compatibility = False
-        harmful_ingredients = [{"name": "Fragrance", "reason": "x"}]
-        ingredients_text = "PRODUCT: Bad Serum\nFragrance"
+        harmful_ingredients = []
+        ingredients_text = "PRODUCT: Bad Serum\nINGREDIENTS:"
 
     def match(name: str):
         if "Good" in name:
@@ -236,7 +238,7 @@ def test_missing_certain_when_no_unknown():
 # ---------------------------------------------------------------------------
 
 
-def test_from_products_excludes_concerning_and_adds_fields(client, session):
+def test_from_products_keeps_red_excludes_no_verdict_and_adds_fields(client, session):
     token = _paid(client, session, "own.excl@example.com")
     user = session.exec(
         select(User).where(User.email == "own.excl@example.com")
@@ -254,6 +256,15 @@ def test_from_products_excludes_concerning_and_adds_fields(client, session):
         harmful=[{"name": "Fragrance", "reason": "irritant"}],
         ingredients_extra="Aqua, Fragrance, Parfum",
     )
+    # 55B: no-verdict scan (score 0, no flags, no skin match) stays excluded.
+    blank = _seed_scan(
+        session,
+        user.user_id,
+        label="Blank Jar",
+        safety_score=0,
+        skin_ok=False,
+        ingredients_extra="INGREDIENTS:",
+    )
     _ = good
     response = client.post(
         "/routine/from-products",
@@ -262,6 +273,7 @@ def test_from_products_excludes_concerning_and_adds_fields(client, session):
             "products": [
                 "Good Cleanser Foam",
                 "Risky Night Cream",
+                "Blank Jar",
                 "Never Scanned Oil",
             ],
             "language": "en",
@@ -281,7 +293,8 @@ def test_from_products_excludes_concerning_and_adds_fields(client, session):
     assert "skin_concern" in body
 
     assert body["excluded_count"] == 1
-    assert bad.scan_id in body["excluded_ids"]
+    assert blank.scan_id in body["excluded_ids"]
+    assert bad.scan_id not in body["excluded_ids"]
     assert body["unscanned_count"] == 1
     assert body["chat_prefill_key"] == CHAT_PREFILL_KEY
 
@@ -291,7 +304,8 @@ def test_from_products_excludes_concerning_and_adds_fields(client, session):
         for p in cat["products"]
     ]
     assert "Good Cleanser Foam" in eligible_names
-    assert "Risky Night Cream" not in eligible_names
+    assert "Risky Night Cream" in eligible_names  # red is routine-eligible (55B)
+    assert "Blank Jar" not in eligible_names
     assert "Never Scanned Oil" not in eligible_names
 
     # Saved routine only eligible names.
@@ -301,7 +315,8 @@ def test_from_products_excludes_concerning_and_adds_fields(client, session):
     assert row is not None
     names = list(row.product_names or [])
     assert "Good Cleanser Foam" in names
-    assert "Risky Night Cream" not in names
+    assert "Risky Night Cream" in names
+    assert "Blank Jar" not in names
     assert "Never Scanned Oil" not in names
 
 
@@ -350,9 +365,11 @@ def test_from_products_empty_eligible_no_crash(client, session):
         session,
         user.user_id,
         label="Bad Only",
-        safety_score=3,
+        # 55B: red scans are eligible, so use a no-verdict scan to keep the
+        # "nothing eligible" path covered.
+        safety_score=0,
         skin_ok=False,
-        harmful=[{"name": "Alcohol Denat", "reason": "drying"}],
+        ingredients_extra="INGREDIENTS:",
     )
     response = client.post(
         "/routine/from-products",
@@ -476,6 +493,8 @@ def test_conflicts_only_on_eligible(client, session, monkeypatch):
         json={
             "products": ["Good Cleanser", "Bad Retinol"],
             "language": "en",
+            # 55B: red alone no longer excludes; her declared allergy does.
+            "allergies": ["Retinol"],
         },
     )
     assert response.status_code == 200, response.text

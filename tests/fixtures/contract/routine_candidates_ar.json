@@ -5,8 +5,12 @@
         "brand": "",
         "category": "cleansers_removers",
         "display_name": "غسول بدون اسم",
+        "has_verdict": true,
         "last_scanned": "2026-01-15T12:00:00Z",
-        "scan_id": 1
+        "passed": true,
+        "safety_score": 8,
+        "scan_id": 1,
+        "selectable": true
       }
     ],
     "exfoliators": [],
@@ -17,8 +21,12 @@
         "brand": "",
         "category": "moisturizers_barrier",
         "display_name": "مرطب بدون اسم",
+        "has_verdict": true,
         "last_scanned": "2026-01-15T12:00:00Z",
-        "scan_id": 2
+        "passed": true,
+        "safety_score": 8,
+        "scan_id": 2,
+        "selectable": true
       }
     ],
     "serums_treatments": [],
@@ -31,8 +39,12 @@
       "brand": "",
       "category": "unknown",
       "display_name": "mystery unknowncat cyclopentasiloxane",
+      "has_verdict": true,
       "last_scanned": "2026-01-15T12:00:00Z",
-      "scan_id": 3
+      "passed": true,
+      "safety_score": 7,
+      "scan_id": 3,
+      "selectable": true
     }
   ]
 }
