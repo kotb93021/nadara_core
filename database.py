@@ -148,6 +148,9 @@ def lightweight_migration_statements(*, sqlite: bool) -> list[str]:
         "ALTER TABLE skinprofile ADD COLUMN IF NOT EXISTS undertone VARCHAR DEFAULT ''",
         "ALTER TABLE skinprofile ADD COLUMN IF NOT EXISTS season_basic VARCHAR DEFAULT ''",
         "ALTER TABLE skinprofile ADD COLUMN IF NOT EXISTS season_detailed VARCHAR DEFAULT ''",
+        # PROMPT 55A — sensitivity mode + personal triggers (additive).
+        "ALTER TABLE skinprofile ADD COLUMN IF NOT EXISTS sensitivity_mode VARCHAR",
+        "ALTER TABLE skinprofile ADD COLUMN IF NOT EXISTS sensitivity_triggers JSON",
         "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS recommended_alternatives JSON",
         "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS natural_tip VARCHAR DEFAULT ''",
         "ALTER TABLE scanhistory ADD COLUMN IF NOT EXISTS ingredient_conflicts JSON",
@@ -180,6 +183,12 @@ def lightweight_migration_statements(*, sqlite: bool) -> list[str]:
         # Account deletion de-identifies PaymentOrder rows (user_id -> NULL).
         # Additive safety: DROP NOT NULL only; never drops the column or table.
         "ALTER TABLE paymentorder ALTER COLUMN user_id DROP NOT NULL",
+        # PROMPT 55A — one-time backfill only where mode is still NULL (never overwrites).
+        "UPDATE skinprofile SET sensitivity_mode = 'all', sensitivity_triggers = '[]'::json "
+        "WHERE sensitivity_mode IS NULL AND lower(coalesce(sensitivity_level, '')) "
+        "IN ('high', 'sensitive', 'very_sensitive', 'very-sensitive')",
+        "UPDATE skinprofile SET sensitivity_mode = 'none', sensitivity_triggers = '[]'::json "
+        "WHERE sensitivity_mode IS NULL",
         # Grandfather existing accounts so the verify banner only targets new signups.
         "UPDATE \"user\" SET email_verified = TRUE WHERE email_verified IS DISTINCT FROM TRUE "
         "AND verification_token IS NULL",
@@ -191,6 +200,8 @@ def lightweight_migration_statements(*, sqlite: bool) -> list[str]:
             "ALTER TABLE skinprofile ADD COLUMN undertone VARCHAR DEFAULT ''",
             "ALTER TABLE skinprofile ADD COLUMN season_basic VARCHAR DEFAULT ''",
             "ALTER TABLE skinprofile ADD COLUMN season_detailed VARCHAR DEFAULT ''",
+            "ALTER TABLE skinprofile ADD COLUMN sensitivity_mode VARCHAR",
+            "ALTER TABLE skinprofile ADD COLUMN sensitivity_triggers JSON",
             "ALTER TABLE scanhistory ADD COLUMN recommended_alternatives JSON",
             "ALTER TABLE scanhistory ADD COLUMN natural_tip VARCHAR DEFAULT ''",
             "ALTER TABLE scanhistory ADD COLUMN ingredient_conflicts JSON",
@@ -217,6 +228,11 @@ def lightweight_migration_statements(*, sqlite: bool) -> list[str]:
             "ALTER TABLE user ADD COLUMN reset_password_token VARCHAR",
             "ALTER TABLE user ADD COLUMN reset_password_token_expiry DATETIME",
             "ALTER TABLE facescan ADD COLUMN estimated_skin_age INTEGER DEFAULT 0",
+            "UPDATE skinprofile SET sensitivity_mode = 'all', sensitivity_triggers = '[]' "
+            "WHERE sensitivity_mode IS NULL AND lower(ifnull(sensitivity_level, '')) "
+            "IN ('high', 'sensitive', 'very_sensitive', 'very-sensitive')",
+            "UPDATE skinprofile SET sensitivity_mode = 'none', sensitivity_triggers = '[]' "
+            "WHERE sensitivity_mode IS NULL",
             "UPDATE user SET email_verified = 1 WHERE email_verified = 0 AND verification_token IS NULL",
         ]
     return statements

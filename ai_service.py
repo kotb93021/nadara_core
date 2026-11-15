@@ -921,6 +921,61 @@ def _parse_compact_analysis(response: Any) -> CompactIngredientAnalysis:
     return CompactIngredientAnalysis.model_validate(json.loads(response.text))
 
 
+def _resolve_scan_sensitivity(
+    sensitivity_level: str = "low",
+    sensitivity_mode: str | None = None,
+    sensitivity_triggers: list[str] | None = None,
+) -> tuple[str, list[str], str]:
+    """Return (mode, triggers, legacy_level_for_prompt)."""
+    from lib.services.sensitivity_profile import (
+        SensitivityResolveError,
+        resolve_sensitivity_fields,
+    )
+
+    try:
+        mode, triggers, level = resolve_sensitivity_fields(
+            sensitivity_mode=sensitivity_mode,
+            sensitivity_triggers=sensitivity_triggers,
+            sensitivity_level=sensitivity_level,
+        )
+    except SensitivityResolveError:
+        mode, triggers, level = resolve_sensitivity_fields(
+            sensitivity_level=sensitivity_level,
+        )
+    return mode, triggers, level
+
+
+def _sensitivity_mode_prompt_block(
+    mode: str,
+    triggers: list[str],
+    reason_lang: str,
+) -> str:
+    if mode == "all":
+        return _sensitivity_prompt_block("high", reason_lang)
+    if mode == "specific":
+        codes = ", ".join(triggers) if triggers else "(none)"
+        return f"""
+SENSITIVITY RULES (authoritative — sensitivity_mode=specific):
+- Flag ONLY: (1) ingredients in her personal trigger groups [{codes}], and
+  (2) hard-concern substances (prohibited/restricted cosmetics ingredients such
+  as mercury compounds, undeclared steroids, hydroquinone in leave-on face
+  products). TODO(expert-review): approved hard-concern list.
+- Do NOT list generic irritants outside her triggers (fragrance, essential oils,
+  alcohol, acids, retinoids, vitamin C, sulfates…) and do not lower safety_score
+  for those alone.
+- Flag reasons in {reason_lang}, max 12 words."""
+    return f"""
+SENSITIVITY RULES (authoritative — sensitivity_mode=none):
+- Sensitivity adds no flags. Do NOT list ingredients that are only potential
+  irritants for some people (fragrance, essential oils, alcohol, acids,
+  retinoids, vitamin C, sulfates…).
+- Still flag hard-concern substances (prohibited/restricted cosmetics ingredients
+  such as mercury compounds, undeclared steroids, hydroquinone in leave-on face
+  products). TODO(expert-review): approved hard-concern list.
+- Focus on skin_type fit. Do not invent sensitivity issues.
+- Flag reasons in {reason_lang}, max 12 words."""
+
+
 def analyze_ingredients(
     ingredients_text: str,
     skin_type: str,
@@ -929,6 +984,8 @@ def analyze_ingredients(
     country_code: str = "",
     user_name: str = "",
     sensitivity_level: str = "low",
+    sensitivity_mode: str | None = None,
+    sensitivity_triggers: list[str] | None = None,
 ) -> dict:
     """
     Compact Gemini analysis for product scans.
@@ -937,16 +994,25 @@ def analyze_ingredients(
     longer requested from Gemini (PROMPT 26 token save). Educational guidance is
     attached in the API layer via ``ingredient_guidance``. Friendly verdict copy
     is assembled on the Flutter client from templates.
+
+    PROMPT 55A adds optional sensitivity_mode / sensitivity_triggers (additive).
     """
+    from lib.services.sensitivity_triggers import apply_sensitivity_postprocess
+
     lang = _normalize_language(language)
     reason_lang = "English" if lang == "en" else "Arabic"
     age_context = age_range.strip() or "unknown"
-    sensitivity = _normalize_sensitivity_level(sensitivity_level)
+    mode, triggers, level = _resolve_scan_sensitivity(
+        sensitivity_level=sensitivity_level,
+        sensitivity_mode=sensitivity_mode,
+        sensitivity_triggers=sensitivity_triggers,
+    )
+    sensitivity = _normalize_sensitivity_level(level)
     skin = (skin_type or "").strip().lower() or "unknown"
     # Keep signature stable for callers/cache personalization; compact schema
     # does not ask the model to write named prose, so tone/name are unused.
     _ = (country_code, user_name)
-    sensitivity_block = _sensitivity_prompt_block(sensitivity, reason_lang)
+    sensitivity_block = _sensitivity_mode_prompt_block(mode, triggers, reason_lang)
 
     prompt = _scan_analyze_prompt(
         skin=skin,
@@ -967,14 +1033,22 @@ def analyze_ingredients(
     )
     compact = _parse_compact_analysis(response)
 
-    if sensitivity == "high":
+    # High-sensitivity deterministic extras only for mode "all".
+    if mode == "all":
         compact = _apply_high_sensitivity_guardrails(
             compact,
             ingredients_text,
             reason_lang=reason_lang,
         )
 
-    return _expand_compact_analysis(compact)
+    analysis = _expand_compact_analysis(compact)
+    return apply_sensitivity_postprocess(
+        analysis,
+        ingredients_text,
+        mode=mode,
+        triggers=triggers,
+        language=lang,
+    )
 
 
 class DailyTipResult(BaseModel):

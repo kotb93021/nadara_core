@@ -81,13 +81,15 @@ def _mock_outbound(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def _fake_analyze_ingredients(ingredients_text: str = "", *_a, **_k) -> dict:
         # PROMPT 26: no product alternatives from Gemini.
+        from lib.services.sensitivity_triggers import apply_sensitivity_postprocess
+
         blob = (ingredients_text or "").casefold()
         harmful: list[dict] = []
         if "fragrance" in blob or "parfum" in blob:
             harmful.append({"name": "Fragrance", "reason": "irritant"})
         if "alcohol denat" in blob:
             harmful.append({"name": "Alcohol Denat", "reason": "drying"})
-        return {
+        raw = {
             "safety_score": 5 if harmful else 8,
             "skin_type_compatibility": not bool(harmful),
             "harmful_ingredients": harmful,
@@ -95,6 +97,28 @@ def _mock_outbound(monkeypatch: pytest.MonkeyPatch) -> None:
             "natural_tip": "",
             "recommended_alternatives": [],
         }
+        # analyze_ingredients(text, skin, lang, age, country, name, level, mode, triggers)
+        level = _k.get("sensitivity_level", _a[5] if len(_a) >= 6 else "low")
+        mode = _k.get("sensitivity_mode", _a[6] if len(_a) >= 7 else None)
+        triggers = _k.get("sensitivity_triggers", _a[7] if len(_a) >= 8 else None)
+        from lib.services.sensitivity_profile import resolve_sensitivity_fields
+
+        try:
+            resolved_mode, resolved_triggers, _ = resolve_sensitivity_fields(
+                sensitivity_mode=mode,
+                sensitivity_triggers=triggers,
+                sensitivity_level=level,
+            )
+        except Exception:
+            resolved_mode, resolved_triggers = "none", []
+        lang = _k.get("language") or (_a[1] if len(_a) >= 2 else "ar")
+        return apply_sensitivity_postprocess(
+            raw,
+            ingredients_text,
+            mode=resolved_mode,
+            triggers=resolved_triggers,
+            language=str(lang or "ar"),
+        )
 
     def _fake_routine(*_a, **_k) -> dict:
         return {

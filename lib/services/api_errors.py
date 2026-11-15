@@ -67,6 +67,18 @@ ERROR_CATALOG: dict[str, dict[str, str]] = {
         "ar": "مستوى حساسية غير صالح.",
         "en": "Sensitivity level is invalid.",
     },
+    "invalid_sensitivity_mode": {
+        "ar": "اختيار الحساسية غير صالح.",
+        "en": "Sensitivity choice is invalid.",
+    },
+    "invalid_sensitivity_trigger": {
+        "ar": "مكوّن حساسية غير معروف.",
+        "en": "Unknown sensitivity trigger.",
+    },
+    "sensitivity_triggers_required": {
+        "ar": "اختاري مكوّن واحد على الأقل.",
+        "en": "Pick at least one trigger.",
+    },
     "cycle_data_missing": {
         "ar": "بيانات الدورة غير موجودة",
         "en": "Cycle data not found.",

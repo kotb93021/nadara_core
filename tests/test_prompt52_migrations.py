@@ -107,9 +107,10 @@ def test_statement_lists_unchanged():
     pg = database.lightweight_migration_statements(sqlite=False)
     lite = database.lightweight_migration_statements(sqlite=True)
     digest = lambda xs: hashlib.sha256("\n".join(xs).encode()).hexdigest()[:16]
-    # Digests of the pre-PROMPT-52 lists (taken from git HEAD before refactor).
-    assert (len(pg), digest(pg)) == (33, "9f499e17426faccb")
-    assert (len(lite), digest(lite)) == (32, "dd31e780aa7305c7")
+    # Digests of the current statement lists (PROMPT 55A added sensitivity columns
+    # + one-time NULL-only backfill; see docs/TEST_CHANGES.md).
+    assert (len(pg), digest(pg)) == (37, "98a282bb699e3724")
+    assert (len(lite), digest(lite)) == (36, "c3fc111d733d4cd7")
     assert pg[-1] == (
         'UPDATE "user" SET email_verified = TRUE WHERE email_verified IS DISTINCT FROM TRUE '
         "AND verification_token IS NULL"

@@ -45,7 +45,13 @@ class SkinProfile(SQLModel, table=True):
     skin_profile_id: Optional[int] = Field(default=None, primary_key=True)
     user_id: int = Field(foreign_key="user.user_id", unique=True)  # ربط حتمي بالمستخدمة
     skin_type: str  # دهنية، جافة، مختلطة
-    sensitivity_level: str  # حساسة، عادية
+    sensitivity_level: str  # حساسة، عادية — legacy; derived from sensitivity_mode
+    # PROMPT 55A — none | all | specific (NULL on pre-migration rows until backfill).
+    sensitivity_mode: Optional[str] = Field(default=None)
+    # Trigger codes when mode=specific; JSON list. Empty otherwise.
+    sensitivity_triggers: Optional[List[str]] = Field(
+        default=None, sa_column=Column(JSON)
+    )
     age_range: str = Field(default="")  # under_18, 18_24, 25_34, 35_44, 45_plus
     # oval | round | square | heart | diamond | oblong
     face_shape: str = Field(default="")

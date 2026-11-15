@@ -303,10 +303,22 @@ def build_general_snapshot(
     lines: list[str] = ["GENERAL_SNAPSHOT:"]
     if skin and skin.skin_type:
         lines.append(f"skin_type: {sanitize_untrusted_text(skin.skin_type, max_len=40)}")
-    if skin and skin.sensitivity_level:
-        lines.append(
-            f"sensitivity: {sanitize_untrusted_text(skin.sensitivity_level, max_len=40)}"
-        )
+    if skin is not None:
+        from lib.services.sensitivity_profile import read_profile_sensitivity
+
+        mode, triggers, level = read_profile_sensitivity(skin)
+        lines.append(f"sensitivity_mode: {sanitize_untrusted_text(mode, max_len=20)}")
+        if triggers:
+            lines.append(
+                "sensitivity_triggers: "
+                + ", ".join(
+                    sanitize_untrusted_text(t, max_len=40) for t in triggers[:8]
+                )
+            )
+        if level:
+            lines.append(
+                f"sensitivity: {sanitize_untrusted_text(level, max_len=40)}"
+            )
 
     face = session.exec(
         select(FaceScan)

@@ -577,6 +577,9 @@ def _age_range_from_birth_date(birth: date) -> str:
 class ProfileCreate(BaseModel):
     skin_type: str
     sensitivity_level: str
+    # PROMPT 55A — additive; old apps omit these and keep using sensitivity_level.
+    sensitivity_mode: str | None = None
+    sensitivity_triggers: list[str] | None = None
     age_range: str = ""
     birth_date: date | None = None
     language: str | None = None
@@ -599,6 +602,9 @@ class ProfileCreate(BaseModel):
 class ProfileResponse(BaseModel):
     skin_type: str
     sensitivity_level: str
+    # PROMPT 55A — additive fields (old apps ignore unknowns).
+    sensitivity_mode: str = "none"
+    sensitivity_triggers: list[str] = Field(default_factory=list)
     age_range: str = ""
     face_shape: str = ""
     undertone: str = ""
@@ -632,10 +638,15 @@ def _build_profile_response(
     birth_date: date | None = None,
 ) -> ProfileResponse:
     from lib.services.care_course_flags import care_course_enabled
+    from lib.services.sensitivity_profile import read_profile_sensitivity
+
+    mode, triggers, level = read_profile_sensitivity(skin_profile)
 
     return ProfileResponse(
         skin_type=skin_profile.skin_type,
-        sensitivity_level=skin_profile.sensitivity_level,
+        sensitivity_level=level or skin_profile.sensitivity_level,
+        sensitivity_mode=mode,
+        sensitivity_triggers=list(triggers),
         age_range=skin_profile.age_range or "",
         face_shape=(getattr(skin_profile, "face_shape", None) or "").strip(),
         undertone=(getattr(skin_profile, "undertone", None) or "").strip(),
@@ -650,6 +661,30 @@ def _build_profile_response(
         current_phase=cycle.current_phase,
         care_course_enabled=care_course_enabled(),
     )
+
+
+def _apply_sensitivity_payload(skin_profile: SkinProfile, payload) -> None:
+    """Resolve mode/triggers/level from a profile payload and write onto the row."""
+    from lib.services.sensitivity_profile import (
+        SensitivityResolveError,
+        resolve_sensitivity_fields,
+    )
+
+    try:
+        mode, triggers, level = resolve_sensitivity_fields(
+            sensitivity_mode=getattr(payload, "sensitivity_mode", None),
+            sensitivity_triggers=getattr(payload, "sensitivity_triggers", None),
+            sensitivity_level=getattr(payload, "sensitivity_level", None),
+        )
+    except SensitivityResolveError as exc:
+        raise api_error(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            exc.code,
+            language=getattr(payload, "language", None),
+        ) from exc
+    skin_profile.sensitivity_mode = mode
+    skin_profile.sensitivity_triggers = list(triggers)
+    skin_profile.sensitivity_level = level
 
 
 @app.post("/profile", response_model=ProfileSaveResponse)
@@ -683,8 +718,8 @@ def save_profile(
     is_first_profile = skin_profile is None
     if skin_profile:
         skin_profile.skin_type = payload.skin_type
-        skin_profile.sensitivity_level = payload.sensitivity_level
         skin_profile.age_range = resolved_age_range
+        _apply_sensitivity_payload(skin_profile, payload)
     else:
         skin_profile = SkinProfile(
             user_id=user_id,
@@ -692,6 +727,7 @@ def save_profile(
             sensitivity_level=payload.sensitivity_level,
             age_range=resolved_age_range,
         )
+        _apply_sensitivity_payload(skin_profile, payload)
         session.add(skin_profile)
 
     latest_cycle = _get_latest_cycle(session, user_id)
@@ -961,6 +997,13 @@ class ScanGuidance(BaseModel):
     scan_next: str = ""
 
 
+class PersonalTriggerMatch(BaseModel):
+    """PROMPT 55A — ingredient that matches a user-selected sensitivity trigger."""
+
+    code: str
+    ingredient: str
+
+
 class ScanAnalyzeResponse(BaseModel):
     scan_id: int
     compatibility_score: float
@@ -1006,6 +1049,8 @@ class ScanAnalyzeResponse(BaseModel):
     grounding_host: str = ""
     # Dev/eval only when SCAN_EVAL_DEBUG=1 — never set in production.
     eval_debug: dict[str, Any] | None = None
+    # PROMPT 55A — additive; empty when mode != specific or no matches.
+    personal_trigger_matches: list[PersonalTriggerMatch] = []
 
 
 # Wall-clock bound for a single /scan/analyze (OCR + lookup + Gemini).
@@ -1450,19 +1495,49 @@ def _guidance_for_scan(
     concerns: list[str] | None,
     harmful_ingredients: list | None,
     sensitivity_level: str | None = None,
+    sensitivity_mode: str | None = None,
+    sensitivity_triggers: list[str] | None = None,
     language: str = "ar",
     category: str = "general",
 ) -> ScanGuidance:
     allergies: list[str] = []
-    sens = (sensitivity_level or "").strip().lower()
-    if sens in {"high", "حساسة", "sensitive", "very_sensitive", "very-sensitive"}:
-        # Profile has no dedicated allergies column — surface high sensitivity
-        # as an educational caution, not a diagnosis.
+    from lib.services.sensitivity_profile import read_profile_sensitivity
+
+    mode = (sensitivity_mode or "").strip().lower()
+    triggers = list(sensitivity_triggers or [])
+    if not mode:
+        # Derive from legacy level when callers only pass sensitivity_level.
+        from types import SimpleNamespace
+
+        mode, triggers, _ = read_profile_sensitivity(
+            SimpleNamespace(
+                sensitivity_mode=None,
+                sensitivity_triggers=None,
+                sensitivity_level=sensitivity_level,
+            )
+        )
+    if mode == "all":
         allergies = (
             ["حساسية عالية مسجّلة في ملفكِ"]
             if (language or "ar").lower().startswith("ar")
             else ["high sensitivity listed on your profile"]
         )
+    elif mode == "specific" and triggers:
+        label = {
+            "fragrance": ("العطور", "fragrance"),
+            "vitamin_c": ("فيتامين C", "vitamin C"),
+            "retinoids": ("الريتينول", "retinol"),
+            "acids": ("أحماض التقشير", "exfoliating acids"),
+            "essential_oils": ("الزيوت العطرية", "essential oils"),
+        }
+        ar = (language or "ar").lower().startswith("ar")
+        for code in triggers:
+            pair = label.get(code)
+            if not pair:
+                continue
+            allergies.append(
+                f"محدّد في ملفكِ: {pair[0]}" if ar else f"listed on your profile: {pair[1]}"
+            )
     raw = build_scan_guidance(
         skin_type=skin_type,
         concerns=concerns,
@@ -1655,6 +1730,7 @@ def _build_scan_response(
     grounding_host: str = "",
     eval_debug: dict[str, Any] | None = None,
     product_category_override: str | None = None,
+    personal_trigger_matches: list[PersonalTriggerMatch] | None = None,
 ) -> ScanAnalyzeResponse:
     from ai_service import coerce_product_category
     from lib.services.scan_display import build_display_name, resolve_scan_category
@@ -1715,6 +1791,7 @@ def _build_scan_response(
         verification=(verification or "verified"),
         grounding_host=(grounding_host or ""),
         eval_debug=eval_debug,
+        personal_trigger_matches=list(personal_trigger_matches or []),
     )
 
 
@@ -1988,7 +2065,11 @@ async def analyze_scan(
             else:
                 logger.info("scan_lookup miss")
     skin_type = skin_profile.skin_type.strip().lower()
-    sensitivity_level = (skin_profile.sensitivity_level or "").strip().lower()
+    from lib.services.sensitivity_profile import read_profile_sensitivity
+
+    sensitivity_mode, sensitivity_triggers, sensitivity_level = read_profile_sensitivity(
+        skin_profile
+    )
     response_language = resolve_request_language(language, user)
     face_concerns_early = _latest_face_concerns(session, user_id)
 
@@ -2333,7 +2414,9 @@ async def analyze_scan(
                 skin_profile.age_range or "",
                 user_country,
                 NAME_PLACEHOLDER,
-                skin_profile.sensitivity_level or "low",
+                sensitivity_level or "low",
+                sensitivity_mode,
+                sensitivity_triggers,
             ),
             timeout=_scan_remaining(),
         )
@@ -2419,10 +2502,20 @@ async def analyze_scan(
         skin_type=skin_type,
         concerns=face_concerns,
         harmful_ingredients=scan.harmful_ingredients,
-        sensitivity_level=skin_profile.sensitivity_level,
+        sensitivity_level=sensitivity_level,
+        sensitivity_mode=sensitivity_mode,
+        sensitivity_triggers=sensitivity_triggers,
         language=response_language,
         category=str(analysis.get("product_category") or "general"),
     )
+    trigger_matches = [
+        PersonalTriggerMatch(
+            code=str(m.get("code") or ""),
+            ingredient=str(m.get("ingredient") or ""),
+        )
+        for m in (analysis.get("personal_trigger_matches") or [])
+        if isinstance(m, dict) and str(m.get("ingredient") or "").strip()
+    ]
     return _build_scan_response(
         scan,
         from_cache=False,
@@ -2444,6 +2537,7 @@ async def analyze_scan(
         verification=verification,
         grounding_host=grounding_host,
         eval_debug=_pack_eval_debug(),
+        personal_trigger_matches=trigger_matches,
     )
 
 
@@ -3541,6 +3635,10 @@ class SkinTypeAnalyzeResponse(BaseModel):
 class SkinAttributesUpdate(BaseModel):
     skin_type: str
     sensitivity_level: str
+    # PROMPT 55A — additive; when present, mode wins over sensitivity_level.
+    sensitivity_mode: str | None = None
+    sensitivity_triggers: list[str] | None = None
+    language: str | None = None
 
 
 # PROMPT 46 D3 — counter for deprecated selfie skin-type analyze (never log image bytes).
@@ -3641,17 +3739,19 @@ def update_skin_attributes(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
 ):
-    """Update only skin_type + sensitivity_level (keeps cycle / age intact)."""
+    """Update skin_type + sensitivity (keeps cycle / age intact)."""
     user = session.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=401, detail="User not found.")
 
     skin_type = payload.skin_type.strip().lower()
-    sensitivity = payload.sensitivity_level.strip().lower()
     if skin_type not in SKIN_TYPE_IDS:
         raise api_error(status.HTTP_400_BAD_REQUEST, "invalid_skin_type")
-    if sensitivity not in SENSITIVITY_LEVEL_IDS:
-        raise api_error(status.HTTP_400_BAD_REQUEST, "invalid_sensitivity")
+    # Legacy path still validates sensitivity_level when mode is omitted.
+    if payload.sensitivity_mode is None:
+        sensitivity = payload.sensitivity_level.strip().lower()
+        if sensitivity not in SENSITIVITY_LEVEL_IDS:
+            raise api_error(status.HTTP_400_BAD_REQUEST, "invalid_sensitivity")
 
     skin_profile = session.exec(
         select(SkinProfile).where(SkinProfile.user_id == user_id)
@@ -3660,7 +3760,7 @@ def update_skin_attributes(
         raise api_error(status.HTTP_404_NOT_FOUND, "profile_not_found")
 
     skin_profile.skin_type = skin_type
-    skin_profile.sensitivity_level = sensitivity
+    _apply_sensitivity_payload(skin_profile, payload)
     session.add(skin_profile)
     session.commit()
     session.refresh(skin_profile)
