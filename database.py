@@ -184,11 +184,16 @@ def lightweight_migration_statements(*, sqlite: bool) -> list[str]:
         # Additive safety: DROP NOT NULL only; never drops the column or table.
         "ALTER TABLE paymentorder ALTER COLUMN user_id DROP NOT NULL",
         # PROMPT 55A — one-time backfill only where mode is still NULL (never overwrites).
+        # PROMPT 55C — medium joins high (more protective).
         "UPDATE skinprofile SET sensitivity_mode = 'all', sensitivity_triggers = '[]'::json "
         "WHERE sensitivity_mode IS NULL AND lower(coalesce(sensitivity_level, '')) "
-        "IN ('high', 'sensitive', 'very_sensitive', 'very-sensitive')",
+        "IN ('high', 'medium', 'moderate', 'sensitive', 'very_sensitive', 'very-sensitive')",
         "UPDATE skinprofile SET sensitivity_mode = 'none', sensitivity_triggers = '[]'::json "
         "WHERE sensitivity_mode IS NULL",
+        # PROMPT 55C — rows already backfilled by 55A as medium+none → all (idempotent).
+        "UPDATE skinprofile SET sensitivity_mode = 'all', sensitivity_triggers = '[]'::json "
+        "WHERE lower(coalesce(sensitivity_level, '')) IN ('medium', 'moderate') "
+        "AND sensitivity_mode = 'none'",
         # Grandfather existing accounts so the verify banner only targets new signups.
         "UPDATE \"user\" SET email_verified = TRUE WHERE email_verified IS DISTINCT FROM TRUE "
         "AND verification_token IS NULL",
@@ -230,9 +235,13 @@ def lightweight_migration_statements(*, sqlite: bool) -> list[str]:
             "ALTER TABLE facescan ADD COLUMN estimated_skin_age INTEGER DEFAULT 0",
             "UPDATE skinprofile SET sensitivity_mode = 'all', sensitivity_triggers = '[]' "
             "WHERE sensitivity_mode IS NULL AND lower(ifnull(sensitivity_level, '')) "
-            "IN ('high', 'sensitive', 'very_sensitive', 'very-sensitive')",
+            "IN ('high', 'medium', 'moderate', 'sensitive', 'very_sensitive', 'very-sensitive')",
             "UPDATE skinprofile SET sensitivity_mode = 'none', sensitivity_triggers = '[]' "
             "WHERE sensitivity_mode IS NULL",
+            # PROMPT 55C — rows already backfilled by 55A as medium+none → all (idempotent).
+            "UPDATE skinprofile SET sensitivity_mode = 'all', sensitivity_triggers = '[]' "
+            "WHERE lower(ifnull(sensitivity_level, '')) IN ('medium', 'moderate') "
+            "AND sensitivity_mode = 'none'",
             "UPDATE user SET email_verified = 1 WHERE email_verified = 0 AND verification_token IS NULL",
         ]
     return statements

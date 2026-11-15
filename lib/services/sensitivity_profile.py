@@ -1,9 +1,9 @@
 """PROMPT 55A — sensitivity mode + triggers (profile bridge).
 
 Legacy field remains ``sensitivity_level`` (high/medium/low). Old apps that only
-send that field keep working: high => mode "all", anything else => mode "none".
-When ``sensitivity_mode`` is present it wins and ``sensitivity_level`` is derived
-(all => high, otherwise low).
+send that field keep working: high OR medium => mode "all", low => mode "none"
+(PROMPT 55C — medium is protective like high). When ``sensitivity_mode`` is
+present it wins and ``sensitivity_level`` is derived (all => high, otherwise low).
 """
 
 from __future__ import annotations
@@ -68,8 +68,8 @@ def _norm_triggers(raw: Iterable[str] | None) -> list[str]:
 
 
 def mode_from_legacy_level(sensitivity_level: str | None) -> str:
-    """Old apps: high/sensitive => all; otherwise none."""
-    return "all" if _norm_level(sensitivity_level) == "high" else "none"
+    """Old apps: high/medium/sensitive => all; low/unknown => none."""
+    return "all" if _norm_level(sensitivity_level) in {"high", "medium"} else "none"
 
 
 def level_from_mode(mode: str) -> str:
