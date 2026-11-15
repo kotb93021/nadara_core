@@ -7,31 +7,31 @@
     "display_name": "Acme Hist Gel",
     "guidance": {
       "category": "general",
-      "disclaimer": "ده توجيه تعليمي عام مش تشخيص طبي ولا ترشيح لمنتج معيّن.",
+      "disclaimer": "This is general educational guidance — not a medical diagnosis or a product recommendation.",
       "look_for": [
         {
-          "ingredient_type": "مكوّنات واضحة على العبوة",
-          "why": "عشان تقدري تفحصي الليست قبل الشراء."
+          "ingredient_type": "clear on-pack ingredients",
+          "why": "So you can scan the list before you buy."
         },
         {
-          "ingredient_type": "قوام مريح على بشرتك",
-          "why": "من غير إحساس ثقل أو شد زيادة."
+          "ingredient_type": "a texture that feels comfortable",
+          "why": "Without a heavy or tight feel."
         },
         {
-          "ingredient_type": "خالي من العطور إن أمكن",
-          "why": "العطور ممكن تهيّج بعض البشرات."
+          "ingredient_type": "fragrance-free when possible",
+          "why": "Fragrance can bother some skins."
         },
         {
-          "ingredient_type": "اختبار بقعة صغيرة أولًا",
-          "why": "جرّبي على مساحة صغيرة قبل الاستخدام الكامل."
+          "ingredient_type": "patch-test first",
+          "why": "Try a small area before full use."
         }
       ],
-      "scan_next": "لما تلاقي منتج مناسب، امسحيه في التطبيق قبل ما تضيفه للروتين.",
-      "texture_tip": "جرّبي جل أو لوشن خفيف — لو حسّيتي بدهنية زودي الغسول اللطيف مش الترطيب التقيل.",
+      "scan_next": "When you find a product that fits, scan it in the app before adding it to your routine.",
+      "texture_tip": "Try a gel or light lotion — if it feels oily, refine cleansing rather than piling on heavy cream.",
       "watch_out": [
-        "حساسية مسجّلة عندك: حساسية عالية مسجّلة في ملفكِ"
+        "Listed sensitivity: high sensitivity listed on your profile"
       ],
-      "why": "عشان تقدري تفحصي الليست قبل الشراء."
+      "why": "So you can scan the list before you buy."
     },
     "harmful_ingredients": [],
     "ingredient_conflicts": [],
@@ -39,7 +39,7 @@
     "ingredients_text": "PRODUCT: Hist Gel\nBRAND: Acme\nAqua, Glycerin",
     "medical_verdict": "",
     "natural_tip": "",
-    "personal_note": "بشرتك ليها طبيعتها الخاصة، فبنقيس كل منتج عليكي إنتي مش على حد تاني. المنتج ده عدّى الفحص حسب اللي حددتيه. جرّبيه على جزء صغير الأول وراقبي بشرتك كام يوم.",
+    "personal_note": "Your skin is one of a kind, so we check every product against you, not anyone else. This one passed the check based on what you told us. Try it on a small area first and watch how your skin feels for a few days.",
     "product_label": "Acme Hist Gel",
     "product_name": "Hist Gel",
     "recommended_alternatives": [],

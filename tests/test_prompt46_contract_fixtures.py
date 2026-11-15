@@ -241,6 +241,13 @@ def build_all_fixtures(
     for lang in ("en", "ar"):
         email = f"p46.hist.{lang}@example.com"
         tok = _ready(client, session, email)
+        # History is rendered in the stored user language (no request param).
+        lr = client.put(
+            "/api/v1/me/language",
+            headers=auth_header(tok),
+            json={"language": lang},
+        )
+        assert lr.status_code == 200, lr.text
         user = user_by_email(session, email)
         session.add(
             ScanHistory(
@@ -357,6 +364,13 @@ def build_all_fixtures(
     for lang in ("en", "ar"):
         email = f"p46.patch.{lang}@example.com"
         tok = _ready(client, session, email)
+        # PATCH renders in the stored user language (no request param).
+        lr = client.put(
+            "/api/v1/me/language",
+            headers=auth_header(tok),
+            json={"language": lang},
+        )
+        assert lr.status_code == 200, lr.text
         r = client.post(
             "/scan/analyze",
             headers=auth_header(tok),
