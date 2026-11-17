@@ -77,3 +77,42 @@ def enforce_verdict_consistency(
     if (language or "en").lower().startswith("ar"):
         return _RED_TEMPLATE_AR.format(ingredient=ingredient)
     return _RED_TEMPLATE_EN.format(ingredient=ingredient)
+
+
+# --- PROMPT 55E stubs (fail-first; replaced by real validators) ---------------
+
+
+def latin_words_outside_allowlist(
+    text: str,
+    *,
+    allowed: set[str] | None = None,
+) -> list[str]:
+    """Latin-script tokens in an Arabic reply that are not INCI / app name."""
+    _ = (text, allowed)
+    return []
+
+
+def contains_slug_or_snake_token(text: str) -> bool:
+    """True when reply leaks a snake_case / slug-like token."""
+    _ = text
+    return False
+
+
+def arabic_m2_starts_with_hal(text: str) -> bool:
+    """True when an Arabic m2 opens with «هل» (MSA opener)."""
+    _ = text
+    return False
+
+
+def contains_her_skin_type_label(
+    text: str,
+    *,
+    her_skin_type: str | None = None,
+) -> bool:
+    """True when reply names HER skin type as a reason.
+
+    A GENERAL statement about "sensitive skin" / «البشرة الحساسة» is allowed;
+    naming her type (oily/dry/…) as hers is not.
+    """
+    _ = (text, her_skin_type)
+    return False

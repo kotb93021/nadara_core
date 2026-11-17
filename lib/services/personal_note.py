@@ -202,8 +202,10 @@ def fallback_personal_note(
     passed: bool,
     ingredient: str = "",
     personal_trigger: bool = False,
+    product_id: str = "",
 ) -> str:
     """Deterministic note — always valid for every mode it can be produced in."""
+    _ = product_id  # PROMPT 55E: hash-stable variants (stub until impl)
     arabic = _is_arabic(lang)
     if passed:
         return _PASSED_AR if arabic else _PASSED_EN
@@ -251,6 +253,7 @@ def build_personal_note(
     harmful: Iterable[Any] | None = None,
     personal_trigger_matches: Iterable[Any] | None = None,
     candidate: str | None = None,
+    product_id: str = "",
 ) -> str:
     """Candidate if it validates, otherwise the deterministic fallback."""
     mode_n = _norm_mode(mode)
@@ -275,17 +278,25 @@ def build_personal_note(
         return candidate.strip()
 
     if passed:
-        return fallback_personal_note(lang=lang, passed=True)
+        # PROMPT 55E stub: mode-aware green + variants come later.
+        return fallback_personal_note(
+            lang=lang, passed=True, product_id=product_id
+        )
     if matches:
         return fallback_personal_note(
             lang=lang,
             passed=False,
             ingredient=str(matches[0].get("ingredient") or ""),
             personal_trigger=True,
+            product_id=product_id,
         )
     ingredient = next((n for n in (_flag_name(f) for f in harmful_list) if n.strip()), "")
     return fallback_personal_note(
-        lang=lang, passed=False, ingredient=ingredient, personal_trigger=False
+        lang=lang,
+        passed=False,
+        ingredient=ingredient,
+        personal_trigger=False,
+        product_id=product_id,
     )
 
 
