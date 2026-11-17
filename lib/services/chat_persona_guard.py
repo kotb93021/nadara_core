@@ -195,18 +195,18 @@ def contains_her_skin_type_label(
     if not raw:
         return False
     code = (her_skin_type or "").strip().lower()
+    low = raw.lower()
     if not code:
-        # Without a known type, still catch possessive "your oily skin" patterns.
-        low = raw.lower()
+        # Without a known type, only catch clear possessives — not general
+        # «البشرة الحساسة» / abstract sensitive-skin wording.
         for phrases in _HER_TYPE_EN.values():
             if any(p in low for p in phrases if p.startswith("your ")):
                 return True
         for phrases in _HER_TYPE_AR.values():
-            if any(p in raw for p in phrases if "بتاعتك" in p or p.startswith("بشرتك ")):
+            if any(p in raw for p in phrases if "بتاعتك" in p):
                 return True
         return False
 
-    low = raw.lower()
     for phrase in _HER_TYPE_EN.get(code, ()):
         if phrase in low:
             return True
