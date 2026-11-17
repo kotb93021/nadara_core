@@ -466,8 +466,13 @@ def partition_owned_products(
     match_scan,  # Callable[[str], Any | None]
     allergies: list[str] | None = None,
     stored_category_for=None,  # Callable[[str, Any | None], str | None]
+    include_all_scans: bool = False,
 ) -> dict[str, Any]:
-    """Split owned product names into eligible / excluded / unscanned + categories."""
+    """Split owned product names into eligible / excluded / unscanned + categories.
+
+    ``include_all_scans=False`` (default): pre-55B — exclude concerning /
+    no-verdict / allergy. ``True``: 55B — red stays eligible.
+    """
     eligible: list[dict[str, Any]] = []
     excluded_ids: list[int] = []
     excluded_products: list[dict[str, Any]] = []
@@ -493,7 +498,16 @@ def partition_owned_products(
             ingredients_text=ingredients,
             stored_category=stored,
         )
-        reason = routine_exclusion_reason(scan, allergies=allergies)
+        if include_all_scans:
+            reason = routine_exclusion_reason(scan, allergies=allergies)
+        elif scan_has_no_verdict(scan):
+            reason = "no_verdict"
+        elif allergy_or_sensitivity_hit(ingredients, allergies=allergies):
+            reason = "allergy"
+        elif scan_is_concerning(scan):
+            reason = "concerning"
+        else:
+            reason = ""
         if reason:
             if scan_id:
                 excluded_ids.append(scan_id)

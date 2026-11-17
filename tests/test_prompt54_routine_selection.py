@@ -226,7 +226,7 @@ def test_identity_only_row_never_selectable_nor_in_routine(client, session):
     r = client.get(
         "/api/v1/routine/candidates",
         headers={"Authorization": f"Bearer {token}"},
-        params={"language": "ar"},
+        params={"language": "ar", "include_all_scans": "true"},
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -236,7 +236,8 @@ def test_identity_only_row_never_selectable_nor_in_routine(client, session):
         for p in rows
     ] + [p["scan_id"] for p in body["unknown_category"]]
     assert good.scan_id in ids
-    # 55B: no-verdict products are still listed, but never selectable.
+    # 55B (via include_all_scans): no-verdict products are still listed, but
+    # never selectable.
     assert ident.scan_id in ids
     listed = {
         p["scan_id"]: p
@@ -251,7 +252,11 @@ def test_identity_only_row_never_selectable_nor_in_routine(client, session):
     r = client.post(
         "/routine/from-products",
         headers={"Authorization": f"Bearer {token}"},
-        json={"product_ids": [good.scan_id, ident.scan_id], "language": "ar"},
+        json={
+            "product_ids": [good.scan_id, ident.scan_id],
+            "language": "ar",
+            "include_all_scans": True,
+        },
     )
     assert r.status_code == 200, r.text
     out = r.json()

@@ -2869,6 +2869,7 @@ def _routine_candidates_response(
     user_id: int,
     session: Session,
     language: str | None,
+    include_all_scans: bool = False,
 ):
     user = session.get(User, user_id)
     if user is None:
@@ -2882,31 +2883,42 @@ def _routine_candidates_response(
     )
     lang = resolve_request_language(language, user)
     return build_routine_candidates(
-        session, user_id=user_id, language=lang
+        session,
+        user_id=user_id,
+        language=lang,
+        include_all_scans=include_all_scans,
     )
 
 
 @app.get("/api/v1/routine/candidates")
 def get_routine_candidates(
     language: str | None = None,
+    include_all_scans: bool = False,
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
 ):
-    """PROMPT 42A — passed-scan products grouped by the official 8 categories."""
+    """PROMPT 42A / 55D — candidates; ``include_all_scans`` opts into 55B listing."""
     return _routine_candidates_response(
-        user_id=user_id, session=session, language=language
+        user_id=user_id,
+        session=session,
+        language=language,
+        include_all_scans=include_all_scans,
     )
 
 
 @app.get("/routine/from-products/candidates")
 def get_routine_candidates_alias(
     language: str | None = None,
+    include_all_scans: bool = False,
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
 ):
     """Alias for mobile 42B clients that call /routine/from-products/candidates."""
     return _routine_candidates_response(
-        user_id=user_id, session=session, language=language
+        user_id=user_id,
+        session=session,
+        language=language,
+        include_all_scans=include_all_scans,
     )
 
 
@@ -3115,6 +3127,8 @@ class RoutineFromProductsRequest(BaseModel):
     for_language_change: bool = False
     # Optional declared allergies / personal suspects (additive; old APKs omit).
     allergies: list[str] = []
+    # PROMPT 55D — False (default) = pre-55B; True = 55B red-eligible.
+    include_all_scans: bool = False
 
     def resolved_product_ids(self) -> list[int]:
         ids: list[int] = []
@@ -3208,6 +3222,7 @@ def generate_routine_from_products(
             scans_by_id=scans_by_id,
             allergies=list(payload.allergies or []),
             language=response_language,
+            include_all_scans=bool(payload.include_all_scans),
         )
     else:
         partitioned = partition_owned_products(
@@ -3215,6 +3230,7 @@ def generate_routine_from_products(
             match_scan=_match,
             allergies=list(payload.allergies or []),
             stored_category_for=_stored_category,
+            include_all_scans=bool(payload.include_all_scans),
         )
     eligible_names: list[str] = list(partitioned["eligible_names"])
 
@@ -3229,8 +3245,9 @@ def generate_routine_from_products(
             str(e["name"]): list(e.get("when") or [])
             for e in partitioned["eligible"]
         }
-        # PROMPT 55B — red products are allowed; tell the model which ones carry
-        # a scan concern so every step naming them gets the caution line.
+        # PROMPT 55B/55D — when include_all_scans, red products are allowed;
+        # tell the model which ones carry a scan concern for the caution line.
+        # When the flag is false, reds are not eligible so context is all-passed.
         product_scan_context = [
             {
                 "name": str(e["name"]),
@@ -3241,16 +3258,20 @@ def generate_routine_from_products(
             }
             for e in partitioned["eligible"]
         ]
+        gen_kwargs: dict = {
+            "country_code": getattr(user, "country", None) or "EG",
+            "user_name": first_name(user.full_name),
+            "current_phase": cycle_phase,
+            "product_slots": product_slots,
+        }
+        if payload.include_all_scans:
+            gen_kwargs["product_scan_context"] = product_scan_context
         try:
             routine = generate_routine_from_owned_products(
                 skin_profile.skin_type,
                 eligible_names,
                 response_language,
-                country_code=getattr(user, "country", None) or "EG",
-                user_name=first_name(user.full_name),
-                current_phase=cycle_phase,
-                product_slots=product_slots,
-                product_scan_context=product_scan_context,
+                **gen_kwargs,
             )
         except Exception as exc:
             raise _http_502(exc, context="routine from_products") from exc

@@ -249,13 +249,14 @@ def test_candidates_groups_passed_scans_and_excludes(client, session):
     r = client.get(
         "/api/v1/routine/candidates",
         headers=auth_header(token),
-        params={"language": "en"},
+        params={"language": "en", "include_all_scans": "true"},
     )
     assert r.status_code == 200, r.text
     body = r.json()
     assert "categories" in body
     assert "unknown_category" in body
-    # 55B: red products are listed (selectable), so nothing is "excluded".
+    # 55B (via include_all_scans): red products are listed (selectable), so
+    # nothing is "excluded".
     assert body["excluded_count"] == 0
     cleansers = body["categories"]["cleansers_removers"]
     assert any(p["display_name"] for p in cleansers)

@@ -96,7 +96,10 @@ def test_partition_by_ids_keeps_red_excludes_no_verdict_and_allergy():
         ),
     }
     out = partition_owned_products_by_ids(
-        [1, 2, 3, 4], scans_by_id=scans, allergies=["niacinamide"]
+        [1, 2, 3, 4],
+        scans_by_id=scans,
+        allergies=["niacinamide"],
+        include_all_scans=True,
     )
     eligible_ids = {e["id"] for e in out["eligible"]}
     assert eligible_ids == {1, 2}
@@ -116,7 +119,9 @@ def test_partition_by_names_keeps_red():
         harmful=RED_FLAGS,
         ingredients="PRODUCT: Red Serum\nAqua, Alcohol Denat",
     )
-    out = partition_owned_products(["Red Serum"], match_scan=lambda _n: red)
+    out = partition_owned_products(
+        ["Red Serum"], match_scan=lambda _n: red, include_all_scans=True
+    )
     assert out["eligible_names"] == ["Red Serum"]
     assert out["excluded_count"] == 0
     assert out["eligible"][0]["passed"] is False
@@ -161,7 +166,9 @@ def test_candidates_list_red_and_flag_no_verdict(client, session):
     session.commit()
     session.refresh(ident)
 
-    out = build_routine_candidates(session, user_id=uid, language="en")
+    out = build_routine_candidates(
+        session, user_id=uid, language="en", include_all_scans=True
+    )
     items = {
         p["scan_id"]: p
         for rows in list(out["categories"].values()) + [out["unknown_category"]]
@@ -202,7 +209,11 @@ def test_candidates_allergy_hit_listed_but_not_selectable(client, session):
         ingredients_extra="Aqua, Niacinamide",
     )
     out = build_routine_candidates(
-        session, user_id=uid, language="en", allergies=["niacinamide"]
+        session,
+        user_id=uid,
+        language="en",
+        allergies=["niacinamide"],
+        include_all_scans=True,
     )
     rows = out["categories"]["serums_treatments"]
     assert [p["scan_id"] for p in rows] == [nia.scan_id]
@@ -379,7 +390,11 @@ def test_from_products_api_red_selected_gets_caution(client, session, monkeypatc
     r = client.post(
         "/routine/from-products",
         headers=auth_header(token),
-        json={"product_ids": [green.scan_id, red.scan_id], "language": "en"},
+        json={
+            "product_ids": [green.scan_id, red.scan_id],
+            "language": "en",
+            "include_all_scans": True,
+        },
     )
     assert r.status_code == 200, r.text
     body = r.json()

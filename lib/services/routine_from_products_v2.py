@@ -6,9 +6,12 @@ import re
 from typing import Any
 
 from lib.services.owned_products_eligibility import (
+    allergy_or_sensitivity_hit,
     classify_product_category,
     routine_exclusion_reason,
     routine_scan_facts,
+    scan_has_no_verdict,
+    scan_is_concerning,
     when_for_category,
 )
 from lib.services.routine_goals import normalize_selected_goals
@@ -140,6 +143,30 @@ def personalized_from_sources(
     return out
 
 
+def _partition_exclusion_reason(
+    scan: Any,
+    *,
+    allergies: list[str] | None,
+    include_all_scans: bool,
+) -> str:
+    """Exclusion reason under the 55D ``include_all_scans`` gate.
+
+    False (default): pre-55B — concerning, no-verdict, or allergy.
+    True: 55B — only no-verdict or allergy (red stays eligible).
+    """
+    if include_all_scans:
+        return routine_exclusion_reason(scan, allergies=allergies)
+    if scan_has_no_verdict(scan):
+        return "no_verdict"
+    if allergy_or_sensitivity_hit(
+        getattr(scan, "ingredients_text", "") or "", allergies=allergies
+    ):
+        return "allergy"
+    if scan_is_concerning(scan):
+        return "concerning"
+    return ""
+
+
 def partition_owned_products_by_ids(
     scan_ids: list[int],
     *,
@@ -148,11 +175,11 @@ def partition_owned_products_by_ids(
     language: str = "en",
     include_all_scans: bool = False,
 ) -> dict[str, Any]:
-    """Eligibility partition keyed by selected scan ids (PROMPT 42A).
+    """Eligibility partition keyed by selected scan ids (PROMPT 42A / 55D).
 
-    PROMPT 55D stub: ``include_all_scans`` accepted but ignored until implemented.
+    ``include_all_scans=False``: pre-55B — exclude concerning / no-verdict /
+    allergy. ``True``: 55B — red stays eligible via ``routine_exclusion_reason``.
     """
-    _ = include_all_scans
     eligible: list[dict[str, Any]] = []
     excluded_ids: list[int] = []
     excluded_products: list[dict[str, Any]] = []
@@ -179,8 +206,9 @@ def partition_owned_products_by_ids(
                 ingredients_text=ingredients,
                 stored_category=getattr(scan, "product_category", None),
             )
-        # PROMPT 55B: red scans stay eligible; only no-verdict + allergy are out.
-        reason = routine_exclusion_reason(scan, allergies=allergies)
+        reason = _partition_exclusion_reason(
+            scan, allergies=allergies, include_all_scans=include_all_scans
+        )
         if reason:
             excluded_ids.append(scan_id)
             excluded_products.append(

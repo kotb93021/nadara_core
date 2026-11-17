@@ -277,6 +277,7 @@ def test_from_products_keeps_red_excludes_no_verdict_and_adds_fields(client, ses
                 "Never Scanned Oil",
             ],
             "language": "en",
+            "include_all_scans": True,
         },
     )
     assert response.status_code == 200, response.text

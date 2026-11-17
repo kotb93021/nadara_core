@@ -1,17 +1,19 @@
-"""PROMPT 42A / 55B — candidates for the owned-products routine builder.
+"""PROMPT 42A / 55B / 55D — candidates for the owned-products routine builder.
 
-PROMPT 55B: EVERY scanned product is listed (red ones included), grouped by the
-official 8 categories. Each item carries additive fields:
+PROMPT 55D: ``include_all_scans`` (default False) restores pre-55B listing —
+only passed scans are offered. When True, 55B behaviour: EVERY scanned product
+is listed (red ones included), grouped by the official 8 categories. Each item
+carries additive fields:
 
 * ``safety_score``  — stored score
 * ``passed``        — the single pass rule (``not scan_is_concerning``)
 * ``has_verdict``   — False for no-verdict scans (identity-only / empty)
 * ``selectable``    — False for no-verdict scans and declared-allergy hits
 
-Red products are selectable: she decides, and the routine adds a caution line.
-``excluded_count`` no longer counts red products; it only counts allergy hits
-(listed but not selectable). Unknown-category products go in
-``unknown_category``.
+Red products are selectable when ``include_all_scans`` is True: she decides,
+and the routine adds a caution line. With the flag True, ``excluded_count``
+only counts allergy hits (listed but not selectable). Unknown-category
+products go in ``unknown_category``.
 """
 
 from __future__ import annotations
@@ -50,10 +52,11 @@ def build_routine_candidates(
 ) -> dict[str, Any]:
     """Return scanned products grouped by the 8 official categories.
 
-    PROMPT 55D stub: ``include_all_scans`` accepted but ignored until implemented
-    (always lists all — fail-first for default/false gate tests).
+    ``include_all_scans=False`` (default): pre-55B — omit concerning and
+    allergy-hit scans from the list (bump ``excluded_count``).
+    ``include_all_scans=True``: 55B — list all with additive fields; allergy
+    hits stay listed but not selectable.
     """
-    _ = include_all_scans
     rows = list(
         session.exec(
             select(ScanHistory)
@@ -78,7 +81,17 @@ def build_routine_candidates(
         allergy_hit = (not no_verdict) and allergy_or_sensitivity_hit(
             ingredients, allergies=allergies
         )
-        if allergy_hit:
+
+        if not include_all_scans:
+            # Pre-55B: skip concerning (red / low score / skin mismatch /
+            # no-verdict via score 0) and allergy hits entirely.
+            if scan_is_concerning(scan) or allergy_or_sensitivity_hit(
+                ingredients, allergies=allergies
+            ):
+                excluded_count += 1
+                continue
+        elif allergy_hit:
+            # 55B: allergy hits are listed but not selectable.
             excluded_count += 1
 
         identity = scan_identity_fields(scan, language=language)
@@ -106,7 +119,7 @@ def build_routine_candidates(
             "brand": identity.get("brand") or "",
             "last_scanned": _iso(getattr(scan, "scan_date", None)),
             "category": category,
-            # PROMPT 55B — additive.
+            # PROMPT 55B — additive (kept on listed items either way).
             "safety_score": int(getattr(scan, "safety_score", 0) or 0),
             "passed": (not no_verdict) and not scan_is_concerning(scan),
             "has_verdict": not no_verdict,
@@ -121,6 +134,7 @@ def build_routine_candidates(
     return {
         "categories": by_cat,
         "unknown_category": unknown,
-        # Deprecated (55B): only allergy hits, which are listed but not selectable.
+        # With include_all_scans: only allergy hits (listed but not selectable).
+        # Without: pre-55B omitted count (concerning + allergy).
         "excluded_count": excluded_count,
     }
