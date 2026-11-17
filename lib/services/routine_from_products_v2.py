@@ -146,8 +146,13 @@ def partition_owned_products_by_ids(
     scans_by_id: dict[int, Any],
     allergies: list[str] | None = None,
     language: str = "en",
+    include_all_scans: bool = False,
 ) -> dict[str, Any]:
-    """Eligibility partition keyed by selected scan ids (PROMPT 42A)."""
+    """Eligibility partition keyed by selected scan ids (PROMPT 42A).
+
+    PROMPT 55D stub: ``include_all_scans`` accepted but ignored until implemented.
+    """
+    _ = include_all_scans
     eligible: list[dict[str, Any]] = []
     excluded_ids: list[int] = []
     excluded_products: list[dict[str, Any]] = []

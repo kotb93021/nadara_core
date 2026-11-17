@@ -46,8 +46,14 @@ def build_routine_candidates(
     user_id: int,
     language: str = "en",
     allergies: list[str] | None = None,
+    include_all_scans: bool = False,
 ) -> dict[str, Any]:
-    """Return ALL scanned products grouped by the 8 official categories."""
+    """Return scanned products grouped by the 8 official categories.
+
+    PROMPT 55D stub: ``include_all_scans`` accepted but ignored until implemented
+    (always lists all — fail-first for default/false gate tests).
+    """
+    _ = include_all_scans
     rows = list(
         session.exec(
             select(ScanHistory)
