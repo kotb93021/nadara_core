@@ -1,0 +1,13 @@
+{
+  "consumed": true,
+  "daily_limit": 20,
+  "kind": "chat",
+  "message_id": 1,
+  "messages": [
+    "فيه عطر مقلق بالنسبالك.",
+    "عايزة فكرة ألطف؟"
+  ],
+  "phase": "follicular",
+  "remaining": 19,
+  "reply": "فيه عطر مقلق بالنسبالك.\n\nعايزة فكرة ألطف؟"
+}

@@ -1,0 +1,13 @@
+{
+  "consumed": true,
+  "daily_limit": 20,
+  "kind": "chat",
+  "message_id": 1,
+  "messages": [
+    "Parfum is flagged for you.",
+    "Want a gentler idea?"
+  ],
+  "phase": "follicular",
+  "remaining": 19,
+  "reply": "Parfum is flagged for you.\n\nWant a gentler idea?"
+}

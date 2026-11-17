@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from unittest.mock import patch
+
+import pytest
 
 import ai_service
+import lib.services.chat_service as chat_service_mod
 from lib.services.chat_dual_messages import parse_dual_messages
+from lib.services.chat_service import reset_chat_guards_for_tests
 from tests.helpers import (
     auth_header,
     create_profile,
@@ -19,6 +22,15 @@ from tests.helpers import (
     register_user,
     set_tier,
 )
+
+
+@pytest.fixture(autouse=True)
+def _reset_guards(monkeypatch: pytest.MonkeyPatch):
+    # Allow rapid sequential sends in full suite; production default remains 2s.
+    monkeypatch.setattr(chat_service_mod, "CHAT_MIN_INTERVAL_SECONDS", 0)
+    reset_chat_guards_for_tests()
+    yield
+    reset_chat_guards_for_tests()
 
 
 def test_parse_non_json_text():

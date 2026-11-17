@@ -278,10 +278,11 @@ def build_all_fixtures(
         out[f"scan_history_list_{lang}.json"] = r.json()
 
     # --- routine candidates (legacy + unknown) ---
+    # PROMPT 55D: default (no flag) = pre-55B passed-only; include_all=true = 55B.
     for lang in ("en", "ar"):
         email = f"p46.cand.{lang}@example.com"
         tok = _ready(client, session, email)
-        # seed via scans
+        # seed via scans (passed + one red + one no-verdict for the include_all fixture)
         for label, ings in (
             ("Legacy Cleanser", "PRODUCT: Legacy Wash\nAqua, Cocamidopropyl Betaine"),
             ("Mystery Oil", "PRODUCT: Mystery unknowncat\nCyclopentasiloxane"),
@@ -293,6 +294,49 @@ def build_all_fixtures(
                 data={"ingredients_text": ings, "language": lang},
             )
             assert r.status_code in {200, 201}, r.text
+        uid = user_by_email(session, email).user_id
+        session.add(
+            ScanHistory(
+                user_id=uid,
+                ingredients_text="PRODUCT: Red Serum\nAqua, Alcohol Denat",
+                skin_type="oily",
+                ingredients_hash=f"red-{lang}",
+                compatibility_score=0.3,
+                safety_score=3,
+                skin_type_compatibility=False,
+                harmful_ingredients=[
+                    {"name": "Alcohol Denat", "reason": "drying"}
+                ],
+                medical_verdict="",
+                recommended_alternatives=[],
+                natural_tip="",
+                product_category="serums_treatments",
+                product_brand="Brand",
+                product_name="Red Serum",
+                scan_date=FIXTURE_NOW.replace(tzinfo=None),
+            )
+        )
+        session.add(
+            ScanHistory(
+                user_id=uid,
+                ingredients_text="PRODUCT: Identity Only\nINGREDIENTS:",
+                skin_type="oily",
+                ingredients_hash=f"nov-{lang}",
+                compatibility_score=0.0,
+                safety_score=0,
+                skin_type_compatibility=False,
+                harmful_ingredients=[],
+                medical_verdict="",
+                recommended_alternatives=[],
+                natural_tip="",
+                product_category="toners_mists",
+                product_brand="Brand",
+                product_name="Identity Only",
+                analysis_source="identity_only",
+                scan_date=FIXTURE_NOW.replace(tzinfo=None),
+            )
+        )
+        session.commit()
         r = client.get(
             "/api/v1/routine/candidates",
             headers=auth_header(tok),
@@ -300,6 +344,13 @@ def build_all_fixtures(
         )
         assert r.status_code == 200, r.text
         out[f"routine_candidates_{lang}.json"] = r.json()
+        r_all = client.get(
+            "/api/v1/routine/candidates",
+            headers=auth_header(tok),
+            params={"language": lang, "include_all_scans": "true"},
+        )
+        assert r_all.status_code == 200, r_all.text
+        out[f"routine_candidates_include_all_{lang}.json"] = r_all.json()
 
     # --- routine goals with / without face scan ---
     for lang in ("en", "ar"):
@@ -503,6 +554,43 @@ def build_all_fixtures(
     )
     errors["message_too_long"] = {"status": r.status_code, "body": r.json()}
     out["chat_error_codes.json"] = errors
+
+    # --- chat send success (PROMPT 55D — additive messages) ---
+    for lang in ("en", "ar"):
+        email = f"p46.chat.send.{lang}@example.com"
+        tok = _ready(client, session, email)
+        m1 = (
+            "Parfum is flagged for you."
+            if lang == "en"
+            else "فيه عطر مقلق بالنسبالك."
+        )
+        m2 = (
+            "Want a gentler idea?"
+            if lang == "en"
+            else "عايزة فكرة ألطف؟"
+        )
+
+        def _make_fake(a: str, b: str):
+            def _fake_settled(*_a, **_k):
+                import ai_service as _ai
+
+                _ai._last_chat_messages = [a, b]
+                return f"{a}\n\n{b}"
+
+            return _fake_settled
+
+        monkeypatch.setattr("main.generate_settled_reply", _make_fake(m1, m2))
+        r = client.post(
+            "/api/v1/chat/messages",
+            headers=auth_header(tok),
+            json={
+                "message": "Is this ok?" if lang == "en" else "هل ده مناسب؟",
+                "language": lang,
+                "source": "home",
+            },
+        )
+        assert r.status_code == 200, r.text
+        out[f"chat_send_{lang}.json"] = r.json()
 
     return out
 

@@ -1,0 +1,74 @@
+{
+  "categories": {
+    "cleansers_removers": [
+      {
+        "brand": "",
+        "category": "cleansers_removers",
+        "display_name": "Unnamed cleanser",
+        "has_verdict": true,
+        "last_scanned": "2026-01-15T12:00:00Z",
+        "passed": true,
+        "safety_score": 8,
+        "scan_id": 1,
+        "selectable": true
+      }
+    ],
+    "exfoliators": [],
+    "eye_care": [],
+    "masks_extras": [],
+    "moisturizers_barrier": [
+      {
+        "brand": "",
+        "category": "moisturizers_barrier",
+        "display_name": "Unnamed moisturizer",
+        "has_verdict": true,
+        "last_scanned": "2026-01-15T12:00:00Z",
+        "passed": true,
+        "safety_score": 8,
+        "scan_id": 2,
+        "selectable": true
+      }
+    ],
+    "serums_treatments": [
+      {
+        "brand": "Brand",
+        "category": "serums_treatments",
+        "display_name": "Brand Red Serum",
+        "has_verdict": true,
+        "last_scanned": "2026-01-15T12:00:00Z",
+        "passed": false,
+        "safety_score": 3,
+        "scan_id": 3,
+        "selectable": true
+      }
+    ],
+    "sun_care": [],
+    "toners_mists": [
+      {
+        "brand": "Brand",
+        "category": "toners_mists",
+        "display_name": "Brand Identity Only",
+        "has_verdict": false,
+        "last_scanned": "2026-01-15T12:00:00Z",
+        "passed": false,
+        "safety_score": 0,
+        "scan_id": 4,
+        "selectable": false
+      }
+    ]
+  },
+  "excluded_count": 0,
+  "unknown_category": [
+    {
+      "brand": "",
+      "category": "unknown",
+      "display_name": "mystery unknowncat cyclopentasiloxane",
+      "has_verdict": true,
+      "last_scanned": "2026-01-15T12:00:00Z",
+      "passed": true,
+      "safety_score": 7,
+      "scan_id": 5,
+      "selectable": true
+    }
+  ]
+}
