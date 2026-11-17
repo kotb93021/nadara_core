@@ -300,7 +300,12 @@ def test_specific_unselected_group_candidate_rejected():
         personal_trigger_matches=[],
         candidate="Watch out, retinol can be strong.",
     )
-    assert note == PASSED_EN
+    # 55E — mode-specific green names her unmatched trigger groups (plain words).
+    assert "fragrance" in note.lower()
+    assert "retinol" not in note.lower()
+    assert validate_personal_note(
+        note, lang="en", mode="specific", triggers=["fragrance"]
+    )
 
 
 def test_mode_all_allows_gentle_care_but_not_her_triggers_wording():
@@ -407,8 +412,8 @@ def _ready(client, session, email):
     return token
 
 
-@pytest.mark.parametrize("lang,passed", [("en", PASSED_EN), ("ar", PASSED_AR)])
-def test_scan_analyze_and_history_include_personal_note(client, session, lang, passed):
+@pytest.mark.parametrize("lang", ["en", "ar"])
+def test_scan_analyze_and_history_include_personal_note(client, session, lang):
     token = _ready(client, session, f"p55b.note.{lang}@example.com")
     r = client.post(
         "/scan/analyze",
@@ -417,7 +422,16 @@ def test_scan_analyze_and_history_include_personal_note(client, session, lang, p
     )
     assert r.status_code in {200, 201}, r.text
     body = r.json()
-    assert body["personal_note"] == passed
+    note = body["personal_note"]
+    assert note
+    # create_profile uses sensitivity_level=high → mode all; 55E mode-aware green.
+    if lang == "en":
+        assert "passed the check" in note.lower()
+        assert "extra care" in note.lower() or "irritated" in note.lower()
+    else:
+        assert "عدّى الفحص" in note or "عدى الفحص" in note
+        assert "بعناية" in note or "بحرص" in note
+    assert validate_personal_note(note, lang=lang, mode="all", triggers=[])
     # Old guidance fields are untouched.
     assert "guidance" in body and "medical_verdict" in body and "natural_tip" in body
 
