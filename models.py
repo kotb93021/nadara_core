@@ -191,6 +191,21 @@ class ScanHistory(SQLModel, table=True):
 
 
 # ==========================================
+# SCAN-1 — products we could not read after exhausted back-label attempts
+# ==========================================
+class MissingProduct(SQLModel, table=True):
+    """Internal queue of products with unreadable back labels (no client verdict)."""
+
+    missing_product_id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: Optional[int] = Field(default=None, foreign_key="user.user_id", index=True)
+    product_name: str = Field(default="")
+    brand: str = Field(default="")
+    reason: str = Field(default="back_label_unreadable")
+    failed_attempts: int = Field(default=2)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+# ==========================================
 # 6. عدّادات استخدام المزايا (FEATURE_USAGE)
 # ==========================================
 class FeatureUsage(SQLModel, table=True):
