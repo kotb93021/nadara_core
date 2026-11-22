@@ -79,6 +79,8 @@ class IngredientLookupResult:
     source_url: str = ""
     # PROMPT 50D — real site host from a grounding chunk (web_search only).
     grounding_host: str = ""
+    # SCAN-1 FINISH F — raw grounded text for multi-formula checks (web only).
+    grounded_text: str = ""
 
 
 def _normalize(text: str) -> str:
@@ -566,6 +568,7 @@ Return ONLY valid JSON:
         source_label=grounding_host or "Web search",
         source_url=source_url,
         grounding_host=grounding_host,
+        grounded_text=grounded_text,
     )
 
 

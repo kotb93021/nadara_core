@@ -392,7 +392,10 @@ def resolve_ingredients(
             if web and web.ingredients_text:
                 items = normalize_inci_items(web.ingredients_text)
                 ok, _reason = validate_ingredient_list(
-                    items, source="web_search", identity=identity
+                    items,
+                    source="web_search",
+                    identity=identity,
+                    grounded_text=getattr(web, "grounded_text", None) or None,
                 )
                 if ok:
                     # Never write web results to catalog (Decision 2).

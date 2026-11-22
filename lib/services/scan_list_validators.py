@@ -184,11 +184,89 @@ def _claim_violations(items: list[str], identity: ProductIdentity | None) -> lis
     return violations
 
 
+_INGREDIENTS_HEADER = re.compile(
+    r"(?i)\b(?:ingredients|inci|composition|formula)\s*[:：]"
+)
+
+
+def _variant_tokens_from_identity(identity: ProductIdentity | None) -> list[str]:
+    if identity is None:
+        return []
+    tokens: list[str] = []
+    variant = (getattr(identity, "variant", None) or "").strip()
+    if variant:
+        tokens.extend(re.split(r"[\s,/|+]+", variant))
+    for claim in getattr(identity, "claims", None) or []:
+        text = (getattr(claim, "text", None) or "").strip()
+        if text:
+            tokens.extend(re.split(r"[\s,/|+]+", text))
+    # Keep meaningful tokens only.
+    out: list[str] = []
+    for t in tokens:
+        low = t.strip().lower().strip("%")
+        if len(low) < 2:
+            continue
+        if low not in out:
+            out.append(low)
+    return out
+
+
+def reject_multi_formula_web_list(
+    grounded_text: str,
+    *,
+    variant_tokens: list[str] | None = None,
+) -> tuple[bool, str]:
+    """Reject when grounded text shows >1 ingredient list and pack variants do not decide.
+
+    Returns (reject, reason). reject=False means keep / no conflict.
+    """
+    text = grounded_text or ""
+    headers = list(_INGREDIENTS_HEADER.finditer(text))
+    if len(headers) < 2:
+        return False, ""
+
+    # Split into list regions following each Ingredients: header.
+    regions: list[str] = []
+    for i, match in enumerate(headers):
+        start = match.end()
+        end = headers[i + 1].start() if i + 1 < len(headers) else len(text)
+        chunk = text[start:end].strip()
+        # Preceding ~80 chars for variant context (formula name, %).
+        ctx_start = max(0, match.start() - 80)
+        ctx = text[ctx_start:match.start()]
+        regions.append(f"{ctx}\n{chunk}")
+
+    # Require at least two regions that look like real lists (>=3 tokens).
+    real: list[str] = []
+    for region in regions:
+        items = normalize_inci_items(region)
+        if len(items) >= 3:
+            real.append(region)
+    if len(real) < 2:
+        return False, ""
+
+    tokens = [t.lower() for t in (variant_tokens or []) if t and str(t).strip()]
+    if not tokens:
+        return True, "multi_formula"
+
+    # Variant decides if exactly one real region contains all decisive tokens
+    # (or at least one distinctive token that appears in only one region).
+    matches = []
+    for region in real:
+        low = region.lower()
+        if any(tok in low for tok in tokens):
+            matches.append(region)
+    if len(matches) == 1:
+        return False, ""
+    return True, "multi_formula"
+
+
 def validate_ingredient_list(
     items: list[str] | str,
     *,
     source: str,
     identity: ProductIdentity | None = None,
+    grounded_text: str | None = None,
 ) -> tuple[bool, str]:
     """Return (ok, reason). source: photo_list | obf | web_search | catalog."""
     raw_list = (
@@ -221,6 +299,14 @@ def validate_ingredient_list(
 
     if _dictionary_coverage(normalized) < 0.75:
         return False, "dictionary_coverage"
+
+    if src == "web_search" and grounded_text:
+        reject, reason = reject_multi_formula_web_list(
+            grounded_text,
+            variant_tokens=_variant_tokens_from_identity(identity),
+        )
+        if reject:
+            return False, reason
 
     violations = _claim_violations(normalized, identity)
     if violations:
