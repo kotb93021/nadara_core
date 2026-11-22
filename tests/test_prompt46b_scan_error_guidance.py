@@ -54,7 +54,7 @@ def test_needs_better_photo_has_guidance(client, session, monkeypatch):
     )
     assert r.status_code == 400
     _assert_guidance(r.json())
-    assert r.json()["code"] == "needs_back_label"
+    assert r.json()["code"] == "needs_better_photo"  # FINISH-2 restore origin/main wire
 
 
 def test_empty_image_has_guidance(client, session):

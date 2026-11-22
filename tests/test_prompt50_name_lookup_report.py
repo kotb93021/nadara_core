@@ -186,5 +186,5 @@ def test_nothing_identifiable_needs_better_photo_fast(client, monkeypatch):
     )
     assert r.status_code == 400, r.text
     body = r.json()
-    assert body.get("code") == "needs_back_label"
+    assert body.get("code") == "needs_better_photo"  # FINISH-2 restore origin/main wire
     assert body.get("guidance") is not None

@@ -147,7 +147,7 @@ def test_unreadable_photo_returns_needs_better_photo(client, monkeypatch):
     assert r.status_code == 400, r.text
     body = r.json()
     code = body.get("code") or (body.get("detail") or {}).get("code")
-    assert code == "needs_back_label"
+    assert code == "needs_better_photo"  # FINISH-2 restore origin/main wire
 
 
 def test_scan_analyze_bounded_by_request_timeout(client, monkeypatch):

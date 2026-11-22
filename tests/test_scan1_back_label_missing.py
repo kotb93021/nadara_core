@@ -68,7 +68,7 @@ def test_analyze_rejects_ingredients_text_without_photo(client, session):
     assert int(body.get("safety_score") or 0) == 0
 
 
-def test_unclear_label_returns_needs_back_label(client, session, monkeypatch):
+def test_unclear_label_returns_needs_better_photo(client, session, monkeypatch):
     from types import SimpleNamespace
 
     import main as main_mod
@@ -96,7 +96,8 @@ def test_unclear_label_returns_needs_back_label(client, session, monkeypatch):
     )
     assert r.status_code == 400, r.text
     body = r.json()
-    assert body.get("code") == "needs_back_label"
+    # FINISH-2: empty/unreadable OCR restores origin/main needs_better_photo.
+    assert body.get("code") == "needs_better_photo"
 
 
 def test_record_missing_product_after_exhausted_retakes(client, session):
