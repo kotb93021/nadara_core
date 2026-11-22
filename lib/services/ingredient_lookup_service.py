@@ -195,6 +195,8 @@ def lookup_open_beauty_facts(
     *,
     debug_out: dict[str, Any] | None = None,
 ) -> IngredientLookupResult | None:
+    from lib.services import obf_protection as obf_guard
+
     terms = _product_label(product_name, brand)
     if not terms:
         return None
@@ -213,15 +215,16 @@ def lookup_open_beauty_facts(
     if debug_out is not None:
         debug_out["query"] = terms
 
-    try:
-        with httpx.Client(timeout=12.0) as client:
-            resp = client.get(OBF_SEARCH_URL, params=params, headers=headers)
-            resp.raise_for_status()
-            payload = resp.json()
-    except Exception as exc:
-        logger.warning("Open Beauty Facts lookup failed: %s", exc)
+    cache_key = obf_guard.normalize_obf_key(product_name, brand)
+    payload = obf_guard.fetch_obf_search(
+        url=OBF_SEARCH_URL,
+        params=params,
+        headers=headers,
+        cache_key=cache_key,
+    )
+    if payload is None:
         if debug_out is not None:
-            debug_out["rejected"] = f"http_error:{type(exc).__name__}"
+            debug_out["rejected"] = "obf_guard_miss"
         return None
 
     products = payload.get("products") or []

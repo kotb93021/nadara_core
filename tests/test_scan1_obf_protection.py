@@ -95,13 +95,13 @@ def test_single_flight_one_http_per_key(monkeypatch):
     clock = {"t": 0.0}
     monkeypatch.setattr(obf, "_monotonic", lambda: clock["t"])
     monkeypatch.setattr(obf, "_wall_time", lambda: clock["t"])
-    barrier = threading.Barrier(2)
+    started = threading.Event()
     calls = {"n": 0}
 
     def slow(*_a, **_k):
         calls["n"] += 1
-        barrier.wait(timeout=2)
-        time.sleep(0.05)
+        started.set()
+        time.sleep(0.15)
         return {"products": []}
 
     monkeypatch.setattr(obf, "_http_get_json", slow)
@@ -113,6 +113,7 @@ def test_single_flight_one_http_per_key(monkeypatch):
     t1 = threading.Thread(target=worker)
     t2 = threading.Thread(target=worker)
     t1.start()
+    assert started.wait(timeout=2)
     t2.start()
     t1.join(timeout=5)
     t2.join(timeout=5)
@@ -128,17 +129,11 @@ def test_ladder_budget_holds_with_obf_timeout(monkeypatch):
     monkeypatch.setenv("SCAN_RESOLUTION_BUDGET_SECONDS", "6")
     monkeypatch.setenv("SCAN_WEB_SEARCH_ENABLED", "false")
 
-    def slow(*_a, **_k):
-        time.sleep(3.2)
-        return {"products": []}
+    def capped(*_a, **_k):
+        # Simulate OBF hard-timeout without sleeping the full 3s in CI.
+        raise obf.ObfTimeoutError("hard timeout")
 
-    monkeypatch.setattr(obf, "_http_get_json", slow)
-    # Force httpx path through protection layer with real sleep but capped.
-    monkeypatch.setattr(
-        obf,
-        "fetch_obf_search",
-        lambda **_k: (_ for _ in ()).throw(obf.ObfTimeoutError("budget")),
-    )
+    monkeypatch.setattr(obf, "_http_get_json", capped)
 
     t0 = time.perf_counter()
     resolve_ingredients(
@@ -148,3 +143,4 @@ def test_ladder_budget_holds_with_obf_timeout(monkeypatch):
     )
     elapsed = time.perf_counter() - t0
     assert elapsed < 6.5
+    assert obf.OBF_TIMEOUT_SECONDS == 3.0
