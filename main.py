@@ -2056,6 +2056,17 @@ async def analyze_scan(
         if resolved_ingredients:
             _scan_event_layer = "photo_list"
             _scan_event_basis = "full"
+            # Keep product label in the stored blob (same shape as lookup hits)
+            # so conflict matching / already_separated see the OCR product name.
+            header_bits = []
+            if detected_product_name and detected_product_name.lower() != "unknown":
+                header_bits.append(f"PRODUCT: {detected_product_name}")
+            if detected_brand and detected_brand.lower() != "unknown":
+                header_bits.append(f"BRAND: {detected_brand}")
+            if header_bits:
+                resolved_ingredients = (
+                    "\n".join(header_bits) + f"\nINGREDIENTS: {resolved_ingredients}"
+                )
         if _eval_debug_enabled():
             raw_ing = (ocr.ingredients_text or "").strip()
             candidate_tokens = [
@@ -2463,7 +2474,8 @@ async def analyze_scan(
         full_conflicts = _conflicts_for_candidate_vs_history(
             session,
             user_id=user_id,
-            candidate_name=_scan_product_label(resolved_ingredients),
+            candidate_name=detected_product_name
+            or _scan_product_label(resolved_ingredients),
             candidate_ingredients=resolved_ingredients,
             language=response_language,
             exclude_scan_id=scan.scan_id,
@@ -2568,7 +2580,8 @@ async def analyze_scan(
             full_conflicts = _conflicts_for_candidate_vs_history(
                 session,
                 user_id=user_id,
-                candidate_name=_scan_product_label(resolved_ingredients),
+                candidate_name=detected_product_name
+                or _scan_product_label(resolved_ingredients),
                 candidate_ingredients=resolved_ingredients,
                 language=response_language,
                 exclude_scan_id=scan.scan_id,
@@ -2704,7 +2717,8 @@ async def analyze_scan(
         full_conflicts = _conflicts_for_candidate_vs_history(
             session,
             user_id=user_id,
-            candidate_name=_scan_product_label(resolved_ingredients),
+            candidate_name=detected_product_name
+            or _scan_product_label(resolved_ingredients),
             candidate_ingredients=resolved_ingredients,
             language=response_language,
             exclude_scan_id=scan.scan_id,

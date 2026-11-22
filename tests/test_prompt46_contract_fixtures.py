@@ -179,6 +179,9 @@ def build_all_fixtures(
     async def _timeout(*_a, **_k):
         raise asyncio.TimeoutError()
 
+    # SCAN-1: AR path may hit cross-user cache before analyze; force miss so
+    # the timeout/error fixtures actually exercise the error exits.
+    monkeypatch.setattr("main._find_cached_scan", lambda *_a, **_k: None)
     monkeypatch.setattr("main._analyze_ingredients_with_retry", _timeout)
     for lang in ("en", "ar"):
         tok = _ready(client, session, f"p46.scan.timeout.{lang}@example.com")

@@ -4,7 +4,7 @@
       {
         "brand": "",
         "category": "cleansers_removers",
-        "display_name": "غسول بدون اسم",
+        "display_name": "Legacy Wash",
         "has_verdict": true,
         "last_scanned": "2026-01-15T12:00:00Z",
         "passed": true,
@@ -20,7 +20,7 @@
       {
         "brand": "",
         "category": "moisturizers_barrier",
-        "display_name": "مرطب بدون اسم",
+        "display_name": "Soft Cream",
         "has_verdict": true,
         "last_scanned": "2026-01-15T12:00:00Z",
         "passed": true,
@@ -62,7 +62,7 @@
     {
       "brand": "",
       "category": "unknown",
-      "display_name": "mystery unknowncat cyclopentasiloxane",
+      "display_name": "Mystery unknowncat",
       "has_verdict": true,
       "last_scanned": "2026-01-15T12:00:00Z",
       "passed": true,

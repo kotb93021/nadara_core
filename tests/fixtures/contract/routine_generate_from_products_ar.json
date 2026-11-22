@@ -5,7 +5,7 @@
       "products": [
         {
           "id": 1,
-          "name": "غسول بدون اسم",
+          "name": "Legacy Wash",
           "when": [
             "am",
             "pm"
@@ -18,7 +18,7 @@
       "products": [
         {
           "id": 2,
-          "name": "مرطب بدون اسم",
+          "name": "Soft Cream",
           "when": [
             "am",
             "pm"
@@ -47,7 +47,7 @@
       "products": [
         {
           "id": 3,
-          "name": "غسول بدون اسم",
+          "name": "Legacy Wash",
           "when": [
             "am",
             "pm"
@@ -60,7 +60,7 @@
       "products": [
         {
           "id": 4,
-          "name": "مرطب بدون اسم",
+          "name": "Soft Cream",
           "when": [
             "am",
             "pm"

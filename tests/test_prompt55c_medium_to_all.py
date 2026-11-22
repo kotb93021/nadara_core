@@ -31,9 +31,9 @@ def test_resolve_legacy_medium_derives_all_and_high():
 def test_migration_lists_include_medium_none_to_all_fix():
     pg = database.lightweight_migration_statements(sqlite=False)
     lite = database.lightweight_migration_statements(sqlite=True)
-    # PROMPT 55C adds one idempotent UPDATE per dialect.
-    assert len(pg) == 38
-    assert len(lite) == 37
+    # Counts follow SCAN-1 additive migrations (see test_prompt52_migrations).
+    assert len(pg) == 42
+    assert len(lite) == 41
 
     def _has_medium_fix(stmts: list[str]) -> bool:
         for s in stmts:

@@ -1,6 +1,6 @@
 {
-  "code": "needs_better_photo",
-  "detail": "We could not read an ingredient list. Hold steady, show the INCI list clearly, and use good light.",
+  "code": "needs_back_label",
+  "detail": "We could not read the ingredient list on the back of the pack. Hold steady, show the INCI list clearly, and use good light.",
   "guidance": {
     "category": "general",
     "disclaimer": "This is general educational guidance — not a medical diagnosis or a product recommendation.",

@@ -90,8 +90,9 @@ def test_routine_schema_descriptions_have_no_safe_wording():
 def test_server_tier_notices_have_no_safe_claims(lang):
     import main
 
+    # SCAN-1: web/name-lookup notice is intentionally empty (no client provenance).
+    assert main._lookup_notice_for_language(lang) == ""
     texts = [
-        main._lookup_notice_for_language(lang),
         main._identity_only_notice(lang),
         main._partial_list_notice(lang),
         main._unverified_list_notice(lang),
