@@ -1,7 +1,10 @@
 """Cost guard for the paid grounded web lookup (Google Search grounding).
 
-Env (both optional):
-- ``WEB_LOOKUP_ENABLED`` (default ``true``): ``false`` skips the web step.
+Env (all optional):
+- ``SCAN_WEB_SEARCH_ENABLED`` (SCAN-1; absent = ON): ``false`` makes the
+  web_search ladder slot an instant no-op.
+- ``WEB_LOOKUP_ENABLED`` (legacy alias, default ``true``): ``false`` also
+  skips the web step. Either flag false → disabled.
 - ``WEB_LOOKUP_DAILY_CAP_PER_USER`` (default ``20``): attempts that reach the
   grounded step, per user, per UTC day.
 
@@ -30,10 +33,18 @@ def _utc_today() -> date:
 
 
 def web_lookup_enabled() -> bool:
-    raw = (os.environ.get("WEB_LOOKUP_ENABLED") or "").strip().lower()
-    if not raw:
-        return True
-    return raw not in {"0", "false", "no", "off"}
+    """True when the web_search ladder slot may run.
+
+    SCAN_WEB_SEARCH_ENABLED absent → ON. Explicit false disables.
+    WEB_LOOKUP_ENABLED false also disables (legacy kill switch).
+    """
+    scan = (os.environ.get("SCAN_WEB_SEARCH_ENABLED") or "").strip().lower()
+    if scan in {"0", "false", "no", "off"}:
+        return False
+    legacy = (os.environ.get("WEB_LOOKUP_ENABLED") or "").strip().lower()
+    if legacy in {"0", "false", "no", "off"}:
+        return False
+    return True
 
 
 def daily_cap_per_user() -> int:

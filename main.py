@@ -1075,12 +1075,26 @@ def _find_cached_scan(
     ingredients_hash: str,
     skin_type: str,
 ) -> ScanHistory | None:
+    """Cross-user analysis cache for photo/OBF lists only.
+
+    SCAN-1 Decision 2: never read rows whose ingredients came from web_search
+    or model_knowledge — a web/grounded result for one girl must not be served
+    to another.
+    """
     return session.exec(
         select(ScanHistory)
         .where(ScanHistory.ingredients_hash == ingredients_hash)
         .where(ScanHistory.skin_type == skin_type)
         .where(ScanHistory.medical_verdict != "")
         .where(ScanHistory.natural_tip != "")
+        .where(
+            (ScanHistory.ingredients_source.is_(None))
+            | (
+                ScanHistory.ingredients_source.notin_(
+                    ["web_search", "model_knowledge"]
+                )
+            )
+        )
         .order_by(ScanHistory.scan_date.desc())
     ).first()
 
@@ -1125,11 +1139,20 @@ def _save_scan_result(
     pname = (
         detected_product_name or analysis.get("detected_product_name") or ""
     ).strip() or None
+    src = (ingredients_source or "").strip().lower()
+    # SCAN-1 Decision 2: web-derived lists live only inside the request —
+    # never persist the list (or a shareable hash) on ScanHistory.
+    if src == "web_search":
+        persist_text = ""
+        persist_hash = f"web-ephemeral:{user_id}:{ingredients_hash[:16]}"
+    else:
+        persist_text = normalize_ingredients(ingredients_text)
+        persist_hash = ingredients_hash
     scan = ScanHistory(
         user_id=user_id,
-        ingredients_text=normalize_ingredients(ingredients_text),
+        ingredients_text=persist_text,
         skin_type=skin_type.strip().lower(),
-        ingredients_hash=ingredients_hash,
+        ingredients_hash=persist_hash,
         compatibility_score=compatibility_score,
         safety_score=analysis["safety_score"],
         skin_type_compatibility=analysis["skin_type_compatibility"],
@@ -2252,7 +2275,13 @@ async def analyze_scan(
     face_concerns = _latest_face_concerns(session, user_id)
 
     cached_scan = None
-    if response_language == "ar" and tier.allow_verdict:
+    # SCAN-1 Decision 2: never read/write cross-user cache for web/grounded lists.
+    if (
+        response_language == "ar"
+        and tier.allow_verdict
+        and (ingredients_source or "").strip().lower()
+        not in {"web_search", "model_knowledge"}
+    ):
         cached_scan = _find_cached_scan(session, ingredients_hash, skin_type)
     # Cache no longer requires stored alternatives (PROMPT 26 removed them).
     if cached_scan is not None:

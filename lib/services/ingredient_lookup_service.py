@@ -58,6 +58,16 @@ LOOKUP_MODELS = [m for m in LOOKUP_MODELS if not (m in _seen or _seen.add(m))]
 OBF_SEARCH_URL = "https://world.openbeautyfacts.org/cgi/search.pl"
 OBF_USER_AGENT = "CiloriaApp/1.0 (nadara; https://github.com/kotb93021/nadara_core)"
 
+# Future / current web slot — never use these aggregators (owner decision).
+SEARCH_BLOCKED_DOMAINS: frozenset[str] = frozenset(
+    {
+        "inkeedecoder.com",
+        "incidecoder.com",
+        "skinsort.com",
+        "skincarisma.com",
+    }
+)
+
 
 @dataclass
 class IngredientLookupResult:
@@ -455,6 +465,16 @@ def lookup_via_web_search(
         chunks = None
 
     sources = _grounding_chunk_sources(chunks)
+    # SCAN-1: drop aggregator / blocked hosts before accepting a list.
+    sources = [
+        (uri, host)
+        for uri, host in sources
+        if host
+        and not any(
+            host == blocked or host.endswith("." + blocked)
+            for blocked in SEARCH_BLOCKED_DOMAINS
+        )
+    ]
     chunk_hosts = [h for _, h in sources if h]
 
     if debug_out is not None:
