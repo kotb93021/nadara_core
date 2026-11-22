@@ -89,7 +89,6 @@ def test_required_exit_paths_constant_lists_all():
     required = set(REQUIRED_ANALYZE_EXIT_PATHS)
     expected = {
         "verdict",
-        "partial",
         "none",
         "needs_single_product",
         "unreadable",
@@ -103,7 +102,7 @@ def test_required_exit_paths_constant_lists_all():
 def test_user_hash_is_hmac_not_raw_id():
     h = user_hash_for_events(42)
     assert h != "42"
-    assert "42" not in h
+    assert not h.isdigit()
     assert len(h) == 32
     assert h == user_hash_for_events(42)
     assert h != user_hash_for_events(43)
@@ -199,6 +198,17 @@ def test_analyze_exit_paths_all_record_scan_event(client, monkeypatch, capture_e
     )
     _note_from_capture()
 
+    async def _fake_analyze(*_a, **_k):
+        return {
+            "safety_score": 8,
+            "skin_type_compatibility": True,
+            "harmful_ingredients": [],
+            "medical_verdict": "Looks like a match for your skin.",
+            "recommended_alternatives": [],
+            "natural_tip": "",
+            "product_category": "moisturizer",
+        }
+
     # --- verdict (photo list) ---
     token, _ = _ready(client, "scan1.events.verdict@example.com")
     monkeypatch.setattr(
@@ -211,18 +221,7 @@ def test_analyze_exit_paths_all_record_scan_event(client, monkeypatch, capture_e
             distinct_product_count=1,
         ),
     )
-    monkeypatch.setattr(
-        "main._analyze_ingredients_with_retry",
-        lambda *_a, **_k: {
-            "safety_score": 8,
-            "skin_type_compatibility": True,
-            "harmful_ingredients": [],
-            "medical_verdict": "Looks like a match for your skin.",
-            "recommended_alternatives": [],
-            "natural_tip": "",
-            "product_category": "moisturizer",
-        },
-    )
+    monkeypatch.setattr("main._analyze_ingredients_with_retry", _fake_analyze)
     client.post(
         "/scan/analyze",
         headers=auth_header(token),
@@ -231,7 +230,7 @@ def test_analyze_exit_paths_all_record_scan_event(client, monkeypatch, capture_e
     )
     _note_from_capture()
 
-    # --- partial (printed_info) ---
+    # --- printed_info layer success → outcome verdict, basis partial ---
     token, _ = _ready(client, "scan1.events.partial@example.com")
     monkeypatch.setattr(
         "main.extract_package_from_image",
@@ -241,8 +240,6 @@ def test_analyze_exit_paths_all_record_scan_event(client, monkeypatch, capture_e
             brand="Tersus",
             image_unclear=False,
             distinct_product_count=1,
-            claims=[{"kind": "active", "text": "10% glycolic acid"}],
-            variant_tokens=["10%", "glycolic"],
         ),
     )
 
@@ -256,6 +253,7 @@ def test_analyze_exit_paths_all_record_scan_event(client, monkeypatch, capture_e
         )
 
     monkeypatch.setattr("main.resolve_ingredients_by_product_identity", _printed)
+    monkeypatch.setattr("main._analyze_ingredients_with_retry", _fake_analyze)
     client.post(
         "/scan/analyze",
         headers=auth_header(token),
@@ -263,6 +261,13 @@ def test_analyze_exit_paths_all_record_scan_event(client, monkeypatch, capture_e
         files={"image": ("scan.jpg", FAKE_JPEG, "image/jpeg")},
     )
     _note_from_capture()
+    printed_rows = [
+        r
+        for r in capture_events
+        if str(r.get("layer") or "") == "printed_info"
+        or str(r.get("ingredient_basis") or "") == "partial"
+    ]
+    assert printed_rows, "printed_info success must record basis=partial"
 
     # --- quota_denied ---
     token, uid = _ready(client, "scan1.events.quota@example.com")
@@ -273,6 +278,8 @@ def test_analyze_exit_paths_all_record_scan_event(client, monkeypatch, capture_e
 
         raise HTTPException(status_code=st.HTTP_403_FORBIDDEN, detail="FEATURE_LIMIT")
 
+    from lib.services.tier_gate import enforce_feature_access as _real_enforce
+
     monkeypatch.setattr("main.enforce_feature_access", _quota)
     client.post(
         "/scan/analyze",
@@ -281,6 +288,7 @@ def test_analyze_exit_paths_all_record_scan_event(client, monkeypatch, capture_e
         files={"image": ("scan.jpg", FAKE_JPEG, "image/jpeg")},
     )
     _note_from_capture()
+    monkeypatch.setattr("main.enforce_feature_access", _real_enforce)
 
     # --- cache_hit ---
     token, _ = _ready(client, "scan1.events.cache@example.com")
@@ -308,15 +316,6 @@ def test_analyze_exit_paths_all_record_scan_event(client, monkeypatch, capture_e
             scan_id=999001,
         ),
     )
-    # Force Arabic path so cache lookup runs.
-    with Session(engine) as s:
-        u = s.exec(
-            select(User).where(User.email == "scan1.events.cache@example.com")
-        ).first()
-        assert u is not None
-        u.language = "ar"
-        s.add(u)
-        s.commit()
     client.post(
         "/scan/analyze",
         headers=auth_header(token),

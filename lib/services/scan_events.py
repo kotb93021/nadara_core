@@ -17,6 +17,19 @@ logger = logging.getLogger(__name__)
 
 RETENTION_DAYS = 180
 
+# Every /scan/analyze exit must record one of these outcomes (FINISH D).
+REQUIRED_ANALYZE_EXIT_PATHS: frozenset[str] = frozenset(
+    {
+        "verdict",
+        "none",
+        "needs_single_product",
+        "unreadable",
+        "error",
+        "quota_denied",
+        "cache_hit",
+    }
+)
+
 
 def _hmac_key() -> bytes:
     explicit = (os.environ.get("SCAN_EVENTS_HMAC_KEY") or "").strip()

@@ -43,6 +43,7 @@ from lib.services.gemini_errors import (
     classify_gemini_error,
     sync_call_with_gemini_retries,
 )
+from lib.services.scan_events import record_scan_event
 from lib.services.scan_ingredient_policy import (
     OBF_ATTRIBUTION,
     decide_ingredient_tier,
@@ -267,6 +268,26 @@ async def _rate_limit_envelope_handler(request: Request, exc: RateLimitExceeded)
         language=lang,
         category="general",
     )
+    # SCAN-1 FINISH D: rate-limit on analyze is a quota_denied exit.
+    try:
+        path = (request.url.path or "").rstrip("/")
+        if path.endswith("/scan/analyze"):
+            from database import engine as _eng
+            from sqlmodel import Session as _S
+
+            with _S(_eng) as _sess:
+                record_scan_event(
+                    _sess,
+                    user_id=None,
+                    country="",
+                    outcome="quota_denied",
+                    layer="none",
+                    ingredient_basis="none",
+                    calls=[],
+                    latency_ms=0,
+                )
+    except Exception:
+        logger.exception("scan_event rate-limit emit failed (non-fatal)")
     return JSONResponse(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         content={
@@ -1879,15 +1900,53 @@ async def analyze_scan(
     language: str | None = Form(default=None),
 ):
     """SCAN-1 — photograph-only. Typed/pasted ingredients_text is not accepted."""
+    _scan_t0 = time.perf_counter()
+    _scan_event_calls: list[dict[str, Any]] = []
+    _scan_event_layer = "none"
+    _scan_event_basis = "none"
+
+    def _emit_scan_event(
+        outcome: str,
+        *,
+        layer: str | None = None,
+        ingredient_basis: str | None = None,
+        product_id: int | None = None,
+        country: str = "",
+    ) -> None:
+        try:
+            record_scan_event(
+                session,
+                user_id=user_id,
+                country=country
+                or (getattr(user, "country", None) if user is not None else "")
+                or "",
+                outcome=outcome,
+                layer=layer if layer is not None else _scan_event_layer,
+                ingredient_basis=ingredient_basis
+                if ingredient_basis is not None
+                else _scan_event_basis,
+                calls=_scan_event_calls,
+                latency_ms=int((time.perf_counter() - _scan_t0) * 1000),
+                product_id=product_id,
+            )
+        except Exception:
+            logger.exception("scan_event emit failed (non-fatal)")
+
     user = session.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=401, detail="User not found.")
-    enforce_feature_access(session, user, "product_scan", consume=False)
+    try:
+        enforce_feature_access(session, user, "product_scan", consume=False)
+    except HTTPException as exc:
+        if exc.status_code in (403, 429):
+            _emit_scan_event("quota_denied", layer="none", ingredient_basis="none")
+        raise
 
     skin_profile = _require_skin_profile(session, user_id)
 
     if image is None:
         lang = _scan_error_language(language, user)
+        _emit_scan_event("error", layer="none", ingredient_basis="none")
         _raise_scan_error(
             status.HTTP_400_BAD_REQUEST,
             "needs_back_label",
@@ -1926,6 +1985,7 @@ async def analyze_scan(
         image_bytes = await image.read()
         if not image_bytes:
             lang = _scan_error_language(language, user)
+            _emit_scan_event("error", layer="none", ingredient_basis="none")
             _raise_scan_error(
                 status.HTTP_400_BAD_REQUEST,
                 "empty_image",
@@ -1956,6 +2016,7 @@ async def analyze_scan(
         except asyncio.TimeoutError:
             lang = _scan_error_language(language, user)
             logger.warning("scan OCR timed out (e2e budget)")
+            _emit_scan_event("error", layer="none", ingredient_basis="none")
             _raise_scan_error(
                 status.HTTP_504_GATEWAY_TIMEOUT,
                 "scan_timeout",
@@ -1975,6 +2036,7 @@ async def analyze_scan(
             )
             lang = _scan_error_language(language, user)
             # Always server_busy for Gemini upstream failures — never "bad photo".
+            _emit_scan_event("error", layer="none", ingredient_basis="none")
             _raise_scan_error(
                 status.HTTP_502_BAD_GATEWAY,
                 "server_busy",
@@ -1991,6 +2053,9 @@ async def analyze_scan(
         resolved_ingredients = usable_inci_from_photo(
             (ocr.ingredients_text or "").strip()
         )
+        if resolved_ingredients:
+            _scan_event_layer = "photo_list"
+            _scan_event_basis = "full"
         if _eval_debug_enabled():
             raw_ing = (ocr.ingredients_text or "").strip()
             candidate_tokens = [
@@ -2024,6 +2089,51 @@ async def analyze_scan(
             part and part.lower() != "unknown"
             for part in (detected_product_name, detected_brand)
         )
+        from lib.services.product_identity import (
+            ProductIdentity,
+            is_unreadable,
+            needs_single_product,
+            resolve_category_chain,
+        )
+
+        ident_preview = ProductIdentity(
+            brand_name=detected_brand
+            if detected_brand and detected_brand.lower() != "unknown"
+            else "",
+            product_name=detected_product_name
+            if detected_product_name and detected_product_name.lower() != "unknown"
+            else "",
+            extracted_inci_text=resolved_ingredients or "",
+            image_quality="blurry" if getattr(ocr, "image_unclear", False) else "ok",
+            distinct_product_count=int(
+                getattr(ocr, "distinct_product_count", 1) or 1
+            ),
+        )
+        if needs_single_product(ident_preview):
+            lang = _scan_error_language(language, user)
+            _emit_scan_event(
+                "needs_single_product", layer="none", ingredient_basis="none"
+            )
+            _raise_scan_error(
+                status.HTTP_400_BAD_REQUEST,
+                "needs_back_label",
+                language=lang,
+                skin_type=getattr(skin_profile, "skin_type", None),
+                concerns=_latest_face_concerns(session, user_id),
+                sensitivity_level=getattr(skin_profile, "sensitivity_level", None),
+            )
+        if is_unreadable(ident_preview) and not resolved_ingredients:
+            lang = _scan_error_language(language, user)
+            _emit_scan_event("unreadable", layer="none", ingredient_basis="none")
+            _raise_scan_error(
+                status.HTTP_400_BAD_REQUEST,
+                "needs_back_label",
+                language=lang,
+                skin_type=getattr(skin_profile, "skin_type", None),
+                concerns=_latest_face_concerns(session, user_id),
+                sensitivity_level=getattr(skin_profile, "sensitivity_level", None),
+            )
+
         if not resolved_ingredients and has_identity:
             logger.info(
                 "scan_lookup start has_brand=%s has_name=%s",
@@ -2032,12 +2142,6 @@ async def analyze_scan(
                     detected_product_name
                     and detected_product_name.lower() != "unknown"
                 ),
-            )
-            from lib.services.product_identity import (
-                ProductIdentity,
-                is_unreadable,
-                needs_single_product,
-                resolve_category_chain,
             )
 
             ident = ProductIdentity(
@@ -2057,16 +2161,6 @@ async def analyze_scan(
             ident.product_category = cat
             ident.category_source = cat_src
 
-            if needs_single_product(ident) or is_unreadable(ident):
-                lang = _scan_error_language(language, user)
-                _raise_scan_error(
-                    status.HTTP_400_BAD_REQUEST,
-                    "needs_back_label",
-                    language=lang,
-                    skin_type=getattr(skin_profile, "skin_type", None),
-                    concerns=_latest_face_concerns(session, user_id),
-                    sensitivity_level=getattr(skin_profile, "sensitivity_level", None),
-                )
 
             def _do_lookup():
                 from sqlmodel import Session as _SyncSession
@@ -2093,6 +2187,7 @@ async def analyze_scan(
             except asyncio.TimeoutError:
                 lang = _scan_error_language(language, user)
                 logger.warning("scan lookup timed out (e2e budget)")
+                _emit_scan_event("error", layer="none", ingredient_basis="none")
                 _raise_scan_error(
                     status.HTTP_504_GATEWAY_TIMEOUT,
                     "scan_timeout",
@@ -2116,6 +2211,25 @@ async def analyze_scan(
                     lookup, "grounding_host", ""
                 ):
                     grounding_host = ""
+                raw_src = (ingredients_source or "").strip().lower()
+                if raw_src in {"printed_info"}:
+                    _scan_event_layer = "printed_info"
+                    _scan_event_basis = "partial"
+                elif raw_src in {"open_beauty_facts", "obf"}:
+                    _scan_event_layer = "obf"
+                    _scan_event_basis = "full"
+                elif raw_src in {"web_search", "web_existing"}:
+                    _scan_event_layer = "web_existing"
+                    _scan_event_basis = "full"
+                elif raw_src in {"local_catalog", "catalog"}:
+                    _scan_event_layer = "catalog"
+                    _scan_event_basis = "full"
+                elif raw_src in {"photo_list", "label"}:
+                    _scan_event_layer = "photo_list"
+                    _scan_event_basis = "full"
+                else:
+                    _scan_event_layer = raw_src or "none"
+                    _scan_event_basis = "full"
                 # Map ladder layer aliases for policy.
                 if ingredients_source in {"printed_info", "photo_list", "label"}:
                     ingredients_source = "label"
@@ -2241,6 +2355,7 @@ async def analyze_scan(
                 language=response_language,
                 category=category,
             )
+            _emit_scan_event("none", layer="none", ingredient_basis="none")
             return _build_scan_response(
                 scan,
                 from_cache=False,
@@ -2264,6 +2379,7 @@ async def analyze_scan(
             )
 
         lang = _scan_error_language(language, user)
+        _emit_scan_event("unreadable", layer="none", ingredient_basis="none")
         _raise_scan_error(
             status.HTTP_400_BAD_REQUEST,
             "needs_back_label",
@@ -2371,6 +2487,12 @@ async def analyze_scan(
             sensitivity_level=skin_profile.sensitivity_level,
             language=response_language,
         )
+        _emit_scan_event(
+            "cache_hit",
+            layer=_scan_event_layer,
+            ingredient_basis=_scan_event_basis,
+            product_id=getattr(scan, "scan_id", None),
+        )
         return _build_scan_response(
             scan,
             from_cache=True,
@@ -2475,6 +2597,14 @@ async def analyze_scan(
             language=response_language,
             category=category,
         )
+        _emit_scan_event(
+            "verdict",
+            layer=_scan_event_layer,
+            ingredient_basis=_scan_event_basis
+            if _scan_event_basis != "none"
+            else ("partial" if ingredients_partial else "full"),
+            product_id=getattr(scan, "scan_id", None),
+        )
         return _build_scan_response(
             scan,
             from_cache=False,
@@ -2521,6 +2651,7 @@ async def analyze_scan(
             "scan analyze_ingredients timed out (e2e budget %ss)",
             SCAN_ANALYZE_TIMEOUT_SECONDS,
         )
+        _emit_scan_event("error", layer=_scan_event_layer, ingredient_basis="none")
         _raise_scan_error(
             status.HTTP_504_GATEWAY_TIMEOUT,
             "scan_timeout",
@@ -2531,6 +2662,7 @@ async def analyze_scan(
         )
     except Exception as exc:
         logger.exception("scan analyze_ingredients (%s)", type(exc).__name__)
+        _emit_scan_event("error", layer=_scan_event_layer, ingredient_basis="none")
         _raise_scan_error(
             status.HTTP_502_BAD_GATEWAY,
             "server_error_retry",
@@ -2611,6 +2743,14 @@ async def analyze_scan(
         for m in (analysis.get("personal_trigger_matches") or [])
         if isinstance(m, dict) and str(m.get("ingredient") or "").strip()
     ]
+    _emit_scan_event(
+        "verdict",
+        layer=_scan_event_layer,
+        ingredient_basis=_scan_event_basis
+        if _scan_event_basis != "none"
+        else "full",
+        product_id=getattr(scan, "scan_id", None),
+    )
     return _build_scan_response(
         scan,
         from_cache=False,
