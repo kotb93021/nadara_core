@@ -1,6 +1,7 @@
 """PROMPT 52 — cost guard for the paid grounded web step.
 
-WEB_LOOKUP_ENABLED=false → skip web, keep OBF → model_knowledge → identity_only.
+WEB_LOOKUP_ENABLED=false → skip web; SCAN-1 keeps model_knowledge OFF by
+default, so the ladder continues to identity_only / printed-info / none.
 WEB_LOOKUP_DAILY_CAP_PER_USER (default 20) → per user, per UTC day, counting
 attempts that reached the grounded step. Over the cap → skip silently.
 """
@@ -64,10 +65,13 @@ def test_kill_switch_skips_web_and_falls_back(monkeypatch, calls):
     monkeypatch.setenv("WEB_LOOKUP_ENABLED", "false")
     out, steps = _resolve(1)
     assert out is None
-    assert calls == {"web": 0, "model": 1}
+    # SCAN-1 Decision 1: model_knowledge default OFF — not called for users.
+    assert calls == {"web": 0, "model": 0}
     web_rows = [s for s in steps if s["step"] == "web_search"]
     assert web_rows and web_rows[0]["result"] == "skipped"
     assert web_rows[0]["reason"] == "disabled"
+    mk_rows = [s for s in steps if s["step"] == "model_knowledge"]
+    assert mk_rows and mk_rows[0]["result"] == "skipped"
 
 
 def test_cap_reached_no_grounded_call(monkeypatch, calls):
@@ -75,7 +79,7 @@ def test_cap_reached_no_grounded_call(monkeypatch, calls):
     for _ in range(3):
         _resolve(7)
     assert calls["web"] == 2
-    assert calls["model"] == 3
+    assert calls["model"] == 0
     _, steps = _resolve(7)
     web_rows = [s for s in steps if s["step"] == "web_search"]
     assert web_rows[0]["result"] == "skipped"

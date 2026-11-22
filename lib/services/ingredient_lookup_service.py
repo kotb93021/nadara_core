@@ -1,14 +1,13 @@
 """Resolve cosmetic product ingredients from product name/brand.
 
-Lookup order:
+Lookup order (SCAN-1 MAIN):
 1) Local Product catalog (if available)
 2) Open Beauty Facts
-3) Gemini + Google Search grounding (with retries on 429)
-4) Gemini knowledge fallback for well-known commercial products
+3) web_search slot (Gemini + Google Search grounding; kill-switchable)
+4) (eval-only) Gemini model_knowledge — OFF for users by default
 
-The goal is to return a usable INCI list for front-of-pack photos whenever
-the product can be identified — not to bounce the user with a hard error
-when Google/public sources have the list.
+Printed-info / photo-list rungs live in the scan resolution ladder (caller),
+not in this helper. Production never invents INCI from model memory.
 """
 
 from __future__ import annotations
@@ -547,16 +546,30 @@ Return ONLY valid JSON:
     )
 
 
+def model_knowledge_enabled() -> bool:
+    """SCAN-1 MAIN — Decision 1: OFF unless SCAN_MODEL_KNOWLEDGE_ENABLED is truthy.
+
+    Absent / empty / false → OFF. Never required for deploy. Production ladder
+    must not call ``lookup_via_model_knowledge`` when this returns False.
+    Eval harness may pass ``allow_model_knowledge=True`` to bypass for offline
+    measurement only.
+    """
+    raw = (os.environ.get("SCAN_MODEL_KNOWLEDGE_ENABLED") or "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
 def lookup_via_model_knowledge(
     product_name: str,
     brand: str = "",
     *,
     debug_out: dict[str, Any] | None = None,
 ) -> IngredientLookupResult | None:
-    """Last-resort: ask Gemini for the known published INCI of a commercial SKU.
+    """Ask Gemini for a known published INCI of a commercial SKU (eval-only).
 
-    Used when Open Beauty Facts + Google Search (or search quota) fail. Still
-    refuses generic invented formulas for unknown products.
+    SCAN-1 MAIN Decision 1: keep the function, but the production ladder must
+    not call it unless SCAN_MODEL_KNOWLEDGE_ENABLED is on (default OFF) or the
+    offline eval harness passes allow_model_knowledge=True. Never invent a
+    typical category formula for unknown products.
     """
     label = _product_label(product_name, brand)
     if not label:
@@ -655,8 +668,12 @@ def resolve_ingredients_by_product_identity(
     session: Session | None = None,
     debug_steps: list[dict[str, Any]] | None = None,
     user_id: int | None = None,
+    allow_model_knowledge: bool = False,
 ) -> IngredientLookupResult | None:
-    """Hybrid resolver: catalog → OBF → web search → model knowledge.
+    """Hybrid resolver: catalog → OBF → web_search slot → (eval-only) model_knowledge.
+
+    Production never calls model_knowledge unless SCAN_MODEL_KNOWLEDGE_ENABLED
+    is on. Offline eval may pass allow_model_knowledge=True.
 
     debug_steps: when provided (dev/eval only), append step hit/miss dicts.
     Never includes image bytes or user PII beyond the product label already used.
@@ -711,6 +728,11 @@ def resolve_ingredients_by_product_identity(
             _note("web_search", "hit", **web_dbg)
             return web
         _note("web_search", "miss", **web_dbg)
+
+    # SCAN-1 Decision 1: model_knowledge stays in code but is OFF for users.
+    if not (allow_model_knowledge or model_knowledge_enabled()):
+        _note("model_knowledge", "skipped", reason="disabled")
+        return None
 
     knowledge_dbg: dict[str, Any] = {}
     knowledge = lookup_via_model_knowledge(
