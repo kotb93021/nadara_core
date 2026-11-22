@@ -82,13 +82,12 @@ def test_front_pack_name_lookup_returns_report_not_400(client, monkeypatch):
     )
     assert r.status_code in {200, 201}, r.text
     body = r.json()
-    assert body.get("code") != "needs_better_photo"
-    assert body.get("analysis_source") == "name_lookup"
-    assert body.get("confidence") == "lower"
-    notice = (body.get("lookup_notice") or "").lower()
-    assert notice, body
-    assert "looked up" in notice or "product name" in notice
-    assert "safe" not in notice
+    assert body.get("code") not in {"needs_better_photo", "needs_back_label"}
+    # SCAN-1 — web_validated / name lookup scored as a normal report (no provenance).
+    assert body.get("analysis_source") == "ingredients_from_photo"
+    assert "ingredients_source" not in body
+    assert "lookup_notice" not in body
+    assert int(body.get("safety_score") or 0) >= 7
     assert body.get("detected_brand")
     assert body.get("detected_product_name")
     assert body.get("guidance") is not None
@@ -127,8 +126,9 @@ def test_marketing_copy_inci_still_triggers_name_lookup(client, monkeypatch):
     )
     assert r.status_code in {200, 201}, r.text
     body = r.json()
-    assert body.get("analysis_source") == "name_lookup"
-    assert body.get("confidence") == "lower"
+    # SCAN-1 — scored lookup is a normal report to clients.
+    assert body.get("analysis_source") == "ingredients_from_photo"
+    assert "lookup_notice" not in body
 
 
 def test_photo_inci_sets_ingredients_from_photo(client, monkeypatch):
@@ -186,5 +186,5 @@ def test_nothing_identifiable_needs_better_photo_fast(client, monkeypatch):
     )
     assert r.status_code == 400, r.text
     body = r.json()
-    assert body.get("code") == "needs_better_photo"
+    assert body.get("code") == "needs_back_label"
     assert body.get("guidance") is not None

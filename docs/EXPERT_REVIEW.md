@@ -136,13 +136,14 @@ No filler pad weeks â€” short sequences use real consistency weeks (sunscreen ev
 - Retinoid only on serums_treatments, with pregnancy/nursing safety line in the bullet text.
 - BHA/BPO not offered for sensitive; pigmentation vit-C/niacinamide only on serums (not sun_care).
 - Concept slugs: ^[a-z0-9_]{1,40}$; one row per (concept, category, skin, concern).
-- Docs: GUIDANCE_BULLETS.md uses 	ier + eview_priority (expert_gated first).
+- Docs: GUIDANCE_BULLETS.md uses 	ier + 
+eview_priority (expert_gated first).
 
-## PROMPT 50B — never-empty scan (identity_only + partial list)
+## PROMPT 50B ï¿½ never-empty scan (identity_only + partial list)
 
 | Key | Where | What needs review |
 |-----|-------|-------------------|
 | scan.identity_only_notice | `main.py` `_identity_only_notice` | ar/en copy when product ID known but no INCI |
 | scan.partial_list_notice | `main.py` `_partial_list_notice` | ar/en copy when list is incomplete |
-| scan.min_ingredients_for_verdict | `lib/services/scan_ingredient_policy.py` `MIN_INGREDIENTS_FOR_VERDICT` | Threshold (=12). OBF retail samples 14–36 (median ~23); live name_lookup shorts were 3–10. Confirm with pharmacist before launch. |
-| scan.obf_odbl_attribution | `scan_ingredient_policy.OBF_ATTRIBUTION` + report notice | **Legal check required:** Open Beauty Facts is ODbL — attribution line is shown when OBF data is used; confirm licence / share-alike obligations before launch. |
+| scan.min_ingredients_for_verdict | `lib/services/scan_ingredient_policy.py` `MIN_INGREDIENTS_FOR_VERDICT` | Threshold (=12). OBF retail samples 14ï¿½36 (median ~23); live name_lookup shorts were 3ï¿½10. Confirm with pharmacist before launch. |
+| scan.obf_odbl_attribution | `scan_ingredient_policy.OBF_ATTRIBUTION` + report notice | **Legal check required:** Open Beauty Facts is ODbL ï¿½ attribution line is shown when OBF data is used; confirm licence / share-alike obligations before launch. |

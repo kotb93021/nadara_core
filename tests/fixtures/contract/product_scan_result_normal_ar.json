@@ -23,7 +23,6 @@
     "Xanthan Gum"
   ],
   "from_cache": false,
-  "grounding_host": "",
   "guidance": {
     "category": "moisturizers_barrier",
     "disclaimer": "ده توجيه تعليمي عام مش تشخيص طبي ولا ترشيح لمنتج معيّن.",
@@ -60,9 +59,6 @@
   "ingredient_conflicts": [],
   "ingredient_conflicts_basic": [],
   "ingredients_partial": false,
-  "ingredients_source": "label",
-  "ingredients_source_label": "",
-  "lookup_notice": "",
   "medical_verdict": "Looks like a match for your skin.",
   "natural_tip": "Patch test new actives.",
   "personal_note": "اتفحص بعناية زيادة للبشرة اللي بتتهيج بسهولة. المنتج ده عدّى الفحص حسب فحصنا. جرّبيه على جزء صغير الأول.",

@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from tests.helpers import auth_header, create_profile, login_user, register_user
+from tests.helpers import (
+    create_profile,
+    login_user,
+    post_scan_analyze,
+    register_user,
+)
 
 
 def _ready(client, email: str) -> str:
@@ -19,12 +24,15 @@ def _assert_guidance(body: dict) -> None:
     assert has, g
 
 
-def test_guidance_present_normal_scan(client):
+def test_guidance_present_normal_scan(client, monkeypatch):
     token = _ready(client, "p39.g.normal@example.com")
-    r = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={"ingredients_text": "PRODUCT: Gel\nAqua, Glycerin", "language": "en"},
+    r = post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language="en",
+        ingredients_text="PRODUCT: Gel\nAqua, Glycerin",
+        product_name="Gel",
     )
     assert r.status_code == 201, r.text
     _assert_guidance(r.json())
@@ -46,10 +54,13 @@ def test_guidance_present_flagged_scan(client, monkeypatch):
         },
     )
     token = _ready(client, "p39.g.flag@example.com")
-    r = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={"ingredients_text": "PRODUCT: X\nFragrance", "language": "en"},
+    r = post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language="en",
+        ingredients_text="PRODUCT: X\nFragrance",
+        product_name="X",
     )
     assert r.status_code == 201, r.text
     _assert_guidance(r.json())
@@ -73,23 +84,32 @@ def test_guidance_present_low_confidence_unknown_category(client, monkeypatch):
         },
     )
     token = _ready(client, "p39.g.unk@example.com")
-    r = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={"ingredients_text": "PRODUCT: Mystery\nAqua", "language": "ar"},
+    r = post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language="ar",
+        ingredients_text="PRODUCT: Mystery\nAqua",
+        product_name="Mystery",
     )
     assert r.status_code == 201, r.text
     _assert_guidance(r.json())
 
 
-def test_guidance_on_history_detail(client):
+def test_guidance_on_history_detail(client, monkeypatch):
     token = _ready(client, "p39.g.hist@example.com")
-    r = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={"ingredients_text": "PRODUCT: Hist\nAqua, Niacinamide", "language": "en"},
+    r = post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language="en",
+        ingredients_text="PRODUCT: Hist\nAqua, Niacinamide",
+        product_name="Hist",
     )
+    assert r.status_code == 201, r.text
     scan_id = r.json()["scan_id"]
+    from tests.helpers import auth_header
+
     detail = client.get(f"/scan/history/{scan_id}", headers=auth_header(token))
     assert detail.status_code == 200, detail.text
     _assert_guidance(detail.json())

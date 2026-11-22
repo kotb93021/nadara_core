@@ -6,8 +6,15 @@ from tests.helpers import (
     auth_header,
     create_profile,
     login_user,
+    post_scan_analyze,
     register_user,
     set_tier,
+)
+
+_FULL = (
+    "Aqua, Fragrance, Glycerin, Dimethicone, Sodium Hyaluronate, "
+    "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, "
+    "Cetyl Alcohol, Stearic Acid, Xanthan Gum"
 )
 
 
@@ -32,15 +39,15 @@ REQUIRED_SCAN_KEYS = {
 }
 
 
-def test_scan_analyze_wire_shape_for_v10_casts(client, session):
+def test_scan_analyze_wire_shape_for_v10_casts(client, session, monkeypatch):
     token = _ready(client, session, "p39.wire@example.com")
-    r = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={
-            "ingredients_text": "PRODUCT: Wire Gel\nAqua, Fragrance, Glycerin",
-            "language": "en",
-        },
+    r = post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language="en",
+        ingredients_text=_FULL,
+        product_name="Wire Gel",
     )
     assert r.status_code == 201, r.text
     body = r.json()
@@ -64,15 +71,22 @@ def test_scan_analyze_wire_shape_for_v10_casts(client, session):
     assert g.get("look_for") or g.get("watch_out") or g.get("texture_tip")
 
 
-def test_routine_accepts_legacy_product_names_alias(client, session):
+def test_routine_accepts_legacy_product_names_alias(client, session, monkeypatch):
     """Older clients may still POST product_names; must not 422."""
     token = _ready(
         client, session, "p39.legacy.routine@example.com", tier="vip"
     )
-    client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={"ingredients_text": "PRODUCT: Moist\nAqua", "language": "en"},
+    post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language="en",
+        ingredients_text=(
+            "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, "
+            "Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, "
+            "Stearic Acid, Xanthan Gum"
+        ),
+        product_name="Moist",
     )
     r = client.post(
         "/routine/from-products",

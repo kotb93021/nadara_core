@@ -74,17 +74,20 @@ def test_scan_analyze_prompt_has_no_alternatives_instruction():
 # ---------------------------------------------------------------------------
 
 
-def test_scan_analyze_returns_empty_alternatives_and_guidance(client):
+def test_scan_analyze_returns_empty_alternatives_and_guidance(client, monkeypatch):
+    from tests.helpers import post_scan_analyze
+
     token = _ready(client, "guide.scan@example.com")
-    response = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={
-            "ingredients_text": (
-                "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum, Alcohol Denat., Fragrance, Parfum"
-            ),
-            "language": "ar",
-        },
+    response = post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language="ar",
+        ingredients_text=(
+            "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, "
+            "Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, "
+            "Stearic Acid, Xanthan Gum, Alcohol Denat., Fragrance, Parfum"
+        ),
     )
     assert response.status_code == 201, response.text
     body = response.json()

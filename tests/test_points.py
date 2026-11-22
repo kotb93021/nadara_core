@@ -39,9 +39,16 @@ from tests.helpers import (
     auth_header,
     create_profile,
     login_user,
+    post_scan_analyze,
     register_user,
     set_tier,
     user_by_email,
+)
+
+_SCAN_INCI = (
+    "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, "
+    "Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, "
+    "Stearic Acid, Xanthan Gum"
 )
 
 
@@ -493,10 +500,8 @@ def test_scan_daily_once_and_no_points_on_failure(client, session, monkeypatch):
     create_profile(client, token)
     set_tier(session, email=email, tier="standard")
 
-    r1 = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={"ingredients_text": "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum", "language": "ar"},
+    r1 = post_scan_analyze(
+        client, token, monkeypatch, language="ar", ingredients_text=_SCAN_INCI
     )
     assert r1.status_code == 201, r1.text
 
@@ -517,10 +522,8 @@ def test_scan_daily_once_and_no_points_on_failure(client, session, monkeypatch):
     ).all()
     assert len(first) == 1
 
-    r2 = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={"ingredients_text": "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum", "language": "ar"},
+    r2 = post_scan_analyze(
+        client, token, monkeypatch, language="ar", ingredients_text=_SCAN_INCI
     )
     assert r2.status_code == 201
     scan_rows2 = session.exec(
@@ -538,10 +541,8 @@ def test_scan_daily_once_and_no_points_on_failure(client, session, monkeypatch):
     before = len(
         session.exec(select(PointsLedger).where(PointsLedger.user_id == uid)).all()
     )
-    r3 = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={"ingredients_text": "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum", "language": "ar"},
+    r3 = post_scan_analyze(
+        client, token, monkeypatch, language="ar", ingredients_text=_SCAN_INCI
     )
     assert r3.status_code == 502
     after = len(
@@ -1282,10 +1283,8 @@ def test_points_disabled_at_every_award_site(client, session, monkeypatch):
 
     # 4) /scan/analyze — scan result returns, no scan_daily/first_scan points.
     set_tier(session, email=email, tier="standard")
-    scan = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={"ingredients_text": "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum", "language": "ar"},
+    scan = post_scan_analyze(
+        client, token, monkeypatch, language="ar", ingredients_text=_SCAN_INCI
     )
     assert scan.status_code == 201, scan.text
 

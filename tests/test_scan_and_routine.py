@@ -6,7 +6,14 @@ from tests.helpers import (
     auth_header,
     create_profile,
     login_user,
+    post_scan_analyze,
     register_user,
+)
+
+_FULL = (
+    "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, "
+    "Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, "
+    "Stearic Acid, Xanthan Gum"
 )
 
 
@@ -17,15 +24,10 @@ def _ready_user(client, email: str) -> str:
     return token
 
 
-def test_product_scan_analyze_with_ingredients_text(client):
+def test_product_scan_analyze_with_ingredients_text(client, monkeypatch):
     token = _ready_user(client, "scan.ok@example.com")
-    response = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={
-            "ingredients_text": "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum",
-            "language": "ar",
-        },
+    response = post_scan_analyze(
+        client, token, monkeypatch, language="ar", ingredients_text=_FULL
     )
     assert response.status_code == 201, response.text
     body = response.json()
@@ -36,7 +38,7 @@ def test_product_scan_analyze_with_ingredients_text(client):
     assert body["recommended_alternatives"] == []
 
 
-def test_product_scan_empty_alternatives_all_tiers(client, session):
+def test_product_scan_empty_alternatives_all_tiers(client, session, monkeypatch):
     """PROMPT 26: no product picks at any tier; guidance is educational."""
     from tests.helpers import set_tier
 
@@ -49,13 +51,8 @@ def test_product_scan_empty_alternatives_all_tiers(client, session):
         set_tier(session, email=email, tier=tier)
         token = login_user(client, email=email)
         create_profile(client, token)
-        response = client.post(
-            "/scan/analyze",
-            headers=auth_header(token),
-            data={
-                "ingredients_text": "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum",
-                "language": "ar",
-            },
+        response = post_scan_analyze(
+            client, token, monkeypatch, language="ar", ingredients_text=_FULL
         )
         assert response.status_code == 201, response.text
         body = response.json()
@@ -67,17 +64,16 @@ def test_product_scan_empty_alternatives_all_tiers(client, session):
         assert guidance["disclaimer"]
 
 
-def test_scan_history_respects_limit(client):
+def test_scan_history_respects_limit(client, monkeypatch):
     token = _ready_user(client, "scan.hist@example.com")
     headers = auth_header(token)
     for i in range(3):
-        r = client.post(
-            "/scan/analyze",
-            headers=headers,
-            data={
-                "ingredients_text": f"Aqua, Ingredient{i}, Glycerin",
-                "language": "ar",
-            },
+        r = post_scan_analyze(
+            client,
+            token,
+            monkeypatch,
+            language="ar",
+            ingredients_text=f"Aqua, Ingredient{i}, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum",
         )
         assert r.status_code == 201, r.text
 

@@ -18,6 +18,7 @@ from tests.helpers import (
     auth_header,
     create_profile,
     login_user,
+    post_scan_analyze,
     register_user,
     set_tier,
     user_by_email,
@@ -397,7 +398,6 @@ def test_personal_note_for_scan_specific_matches_from_label():
 # --- API ---------------------------------------------------------------------------------
 
 _FULL_INCI = (
-    "PRODUCT: Soft Cream\n"
     "Aqua, Glycerin, Ceramide NP, Dimethicone, Sodium Hyaluronate, "
     "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, "
     "Cetyl Alcohol, Stearic Acid, Xanthan Gum"
@@ -413,12 +413,17 @@ def _ready(client, session, email):
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
-def test_scan_analyze_and_history_include_personal_note(client, session, lang):
+def test_scan_analyze_and_history_include_personal_note(
+    client, session, monkeypatch, lang
+):
     token = _ready(client, session, f"p55b.note.{lang}@example.com")
-    r = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={"ingredients_text": _FULL_INCI, "language": lang},
+    r = post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language=lang,
+        ingredients_text=_FULL_INCI,
+        product_name="Soft Cream",
     )
     assert r.status_code in {200, 201}, r.text
     body = r.json()
@@ -445,15 +450,15 @@ def test_scan_analyze_and_history_include_personal_note(client, session, lang):
     assert one.json()["personal_note"] == items[0]["personal_note"]
 
 
-def test_scan_analyze_red_names_the_flag(client, session):
+def test_scan_analyze_red_names_the_flag(client, session, monkeypatch):
     token = _ready(client, session, "p55b.note.red@example.com")
-    r = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={
-            "ingredients_text": _FULL_INCI + ", Alcohol Denat",
-            "language": "en",
-        },
+    r = post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language="en",
+        ingredients_text=_FULL_INCI + ", Alcohol Denat",
+        product_name="Soft Cream",
     )
     assert r.status_code in {200, 201}, r.text
     body = r.json()

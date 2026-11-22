@@ -8,6 +8,7 @@ from tests.helpers import (
     auth_header,
     create_profile,
     login_user,
+    post_scan_analyze,
     register_user,
     set_tier,
 )
@@ -37,14 +38,17 @@ def _locked(response) -> bool:
     return "FEATURE_LOCKED" in str(detail)
 
 
-def _scan(client, token: str):
-    return client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={
-            "ingredients_text": "Aqua, Glycerin, Niacinamide",
-            "language": "ar",
-        },
+def _scan(client, token: str, monkeypatch):
+    return post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language="ar",
+        ingredients_text=(
+            "Aqua, Glycerin, Niacinamide, Dimethicone, Sodium Hyaluronate, "
+            "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Cetyl Alcohol, "
+            "Stearic Acid, Xanthan Gum"
+        ),
     )
 
 
@@ -122,9 +126,9 @@ def _treatment(client, token: str):
 # --- Free ---
 
 
-def test_free_product_scan_allowed(client, session):
+def test_free_product_scan_allowed(client, session, monkeypatch):
     token = _user(client, session, "tier.free.scan@example.com", "free")
-    response = _scan(client, token)
+    response = _scan(client, token, monkeypatch)
     assert response.status_code == 201, response.text
 
 
@@ -156,9 +160,9 @@ def test_free_treatment_locked(client, session):
 # --- Standard ---
 
 
-def test_standard_product_scan_allowed(client, session):
+def test_standard_product_scan_allowed(client, session, monkeypatch):
     token = _user(client, session, "tier.std.scan@example.com", "standard")
-    assert _scan(client, token).status_code == 201
+    assert _scan(client, token, monkeypatch).status_code == 201
 
 
 def test_standard_face_scan_allowed(client, session):
@@ -193,9 +197,9 @@ def test_standard_treatment_locked(client, session):
 # --- VIP ---
 
 
-def test_vip_product_scan_allowed(client, session):
+def test_vip_product_scan_allowed(client, session, monkeypatch):
     token = _user(client, session, "tier.vip.scan@example.com", "vip")
-    assert _scan(client, token).status_code == 201
+    assert _scan(client, token, monkeypatch).status_code == 201
 
 
 def test_vip_face_scan_allowed(client, session):

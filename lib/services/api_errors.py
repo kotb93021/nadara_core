@@ -96,6 +96,11 @@ ERROR_CATALOG: dict[str, dict[str, str]] = {
         "ar": "مقدرناش نقرأ قائمة المكونات. ثبّتي الموبايل، صوّري قائمة INCI بوضوح، وفي إضاءة كويسة.",
         "en": "We could not read an ingredient list. Hold steady, show the INCI list clearly, and use good light.",
     },
+    # SCAN-1 — preferred code for unreadable back label (alias copy of needs_better_photo).
+    "needs_back_label": {
+        "ar": "مقدرناش نقرأ قائمة المكونات من ضهر العبوة. ثبّتي الموبايل، صوّري قائمة INCI بوضوح، وفي إضاءة كويسة.",
+        "en": "We could not read the ingredient list on the back of the pack. Hold steady, show the INCI list clearly, and use good light.",
+    },
     "scan_timeout": {
         "ar": "التحليل أخد وقت أطول من المتوقع. جرّبي تاني أو صوّري أوضح.",
         "en": "Analysis took too long. Please try again or take a clearer photo.",

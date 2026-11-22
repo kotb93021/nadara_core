@@ -19,4 +19,4 @@ When a front-of-pack photo has no readable INCI list, the server may fetch a pub
 
 ## Product-scan grounding host (PROMPT 50C)
 
-When ingredient lists come from Gemini Google Search grounding (`ingredients_source=web_search`), the API may store and return **`grounding_host`** — the hostname only (e.g. `sephora.com`), never the full URL, never the page body. No search-query text is persisted beyond the product brand/name already kept on the scan row.
+When ingredient lists come from Gemini Google Search grounding (`ingredients_source=web_search`), the API may store and return **`grounding_host`** ï¿½ the hostname only (e.g. `sephora.com`), never the full URL, never the page body. No search-query text is persisted beyond the product brand/name already kept on the scan row.

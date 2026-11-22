@@ -278,9 +278,9 @@ def test_model_knowledge_unverified_no_score_no_quota(client, monkeypatch, sessi
     assert body.get("verification") == "unverified"
     assert body.get("safety_score") == 0
     assert body.get("ingredients_partial") is False
-    assert "unverified" in (body.get("lookup_notice") or "").lower() or (
-        "photograph" in (body.get("lookup_notice") or "").lower()
-    )
+    notice = (body.get("medical_verdict") or "").lower()
+    assert "unverified" in notice or "photograph" in notice
+    assert "lookup_notice" not in body
     session.expire_all()
     after = _product_scan_monthly_count(session, user.user_id)
     assert after == before

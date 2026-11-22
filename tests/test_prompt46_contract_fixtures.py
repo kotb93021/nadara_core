@@ -18,6 +18,7 @@ from tests.helpers import (
     auth_header,
     create_profile,
     login_user,
+    post_scan_analyze,
     register_user,
     set_tier,
     user_by_email,
@@ -114,7 +115,6 @@ def build_all_fixtures(
 
     # Full INCI (≥ MIN_INGREDIENTS_FOR_VERDICT) so normal fixtures stay scored.
     _full_inci = (
-        "PRODUCT: Soft Cream\n"
         "Aqua, Glycerin, Ceramide NP, Dimethicone, Sodium Hyaluronate, "
         "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, "
         "Cetyl Alcohol, Stearic Acid, Xanthan Gum"
@@ -123,13 +123,13 @@ def build_all_fixtures(
     # --- product scan normal (ar + en) ---
     for lang in ("en", "ar"):
         tok = _ready(client, session, f"p46.scan.normal.{lang}@example.com")
-        r = client.post(
-            "/scan/analyze",
-            headers=auth_header(tok),
-            data={
-                "ingredients_text": _full_inci,
-                "language": lang,
-            },
+        r = post_scan_analyze(
+            client,
+            tok,
+            monkeypatch,
+            language=lang,
+            ingredients_text=_full_inci,
+            product_name="Soft Cream",
         )
         assert r.status_code in {200, 201}, r.text
         out[f"product_scan_result_normal_{lang}.json"] = r.json()
@@ -137,13 +137,13 @@ def build_all_fixtures(
     # --- product scan normal EN with expert gate ON (extra fixture) ---
     monkeypatch.setenv("GUIDANCE_EXPERT_GATED_ENABLED", "true")
     tok = _ready(client, session, "p46.scan.normal.gated.en@example.com")
-    r = client.post(
-        "/scan/analyze",
-        headers=auth_header(tok),
-        data={
-            "ingredients_text": _full_inci,
-            "language": "en",
-        },
+    r = post_scan_analyze(
+        client,
+        tok,
+        monkeypatch,
+        language="en",
+        ingredients_text=_full_inci,
+        product_name="Soft Cream",
     )
     assert r.status_code in {200, 201}, r.text
     out["product_scan_result_normal_gated_en.json"] = r.json()
@@ -168,7 +168,7 @@ def build_all_fixtures(
         )
         assert r.status_code >= 400, r.text
         body = r.json()
-        assert body.get("code") == "needs_better_photo", body
+        assert body.get("code") == "needs_back_label", body
         assert isinstance(body.get("guidance"), dict), body
         assert body["guidance"].get("look_for"), body
         out[f"product_scan_result_needs_better_photo_{lang}.json"] = body
@@ -182,18 +182,13 @@ def build_all_fixtures(
     monkeypatch.setattr("main._analyze_ingredients_with_retry", _timeout)
     for lang in ("en", "ar"):
         tok = _ready(client, session, f"p46.scan.timeout.{lang}@example.com")
-        r = client.post(
-            "/scan/analyze",
-            headers=auth_header(tok),
-            data={
-                "ingredients_text": (
-                    "PRODUCT: Timeout Cream\n"
-                    "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, "
-                    "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, "
-                    "Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum"
-                ),
-                "language": lang,
-            },
+        r = post_scan_analyze(
+            client,
+            tok,
+            monkeypatch,
+            language=lang,
+            ingredients_text=_full_inci,
+            product_name="Timeout Cream",
         )
         assert r.status_code == 504, r.text
         body = r.json()
@@ -208,18 +203,13 @@ def build_all_fixtures(
     monkeypatch.setattr("main._analyze_ingredients_with_retry", _boom)
     for lang in ("en", "ar"):
         tok = _ready(client, session, f"p46.scan.ai.{lang}@example.com")
-        r = client.post(
-            "/scan/analyze",
-            headers=auth_header(tok),
-            data={
-                "ingredients_text": (
-                    "PRODUCT: Boom Serum\n"
-                    "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, "
-                    "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, "
-                    "Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum"
-                ),
-                "language": lang,
-            },
+        r = post_scan_analyze(
+            client,
+            tok,
+            monkeypatch,
+            language=lang,
+            ingredients_text=_full_inci,
+            product_name="Boom Serum",
         )
         assert r.status_code == 502, r.text
         body = r.json()
@@ -283,15 +273,34 @@ def build_all_fixtures(
         email = f"p46.cand.{lang}@example.com"
         tok = _ready(client, session, email)
         # seed via scans (passed + one red + one no-verdict for the include_all fixture)
-        for label, ings in (
-            ("Legacy Cleanser", "PRODUCT: Legacy Wash\nAqua, Cocamidopropyl Betaine"),
-            ("Mystery Oil", "PRODUCT: Mystery unknowncat\nCyclopentasiloxane"),
-            ("Barrier Cream", "PRODUCT: Soft Cream\nAqua, Glycerin, Ceramide NP"),
+        # Keep "legacy" / "unknowncat" tokens in INCI so _fake_analyze_factory categories stick.
+        for pname, ings in (
+            (
+                "Legacy Wash",
+                "Aqua, Cocamidopropyl Betaine, Glycerin, Dimethicone, "
+                "Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, "
+                "Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, legacy",
+            ),
+            (
+                "Mystery unknowncat",
+                "Aqua, Cyclopentasiloxane, Glycerin, Dimethicone, "
+                "Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, "
+                "Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, unknowncat",
+            ),
+            (
+                "Soft Cream",
+                "Aqua, Glycerin, Ceramide NP, Dimethicone, Sodium Hyaluronate, "
+                "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, "
+                "Cetyl Alcohol, Stearic Acid, Xanthan Gum",
+            ),
         ):
-            r = client.post(
-                "/scan/analyze",
-                headers=auth_header(tok),
-                data={"ingredients_text": ings, "language": lang},
+            r = post_scan_analyze(
+                client,
+                tok,
+                monkeypatch,
+                language=lang,
+                ingredients_text=ings,
+                product_name=pname,
             )
             assert r.status_code in {200, 201}, r.text
         uid = user_by_email(session, email).user_id
@@ -386,14 +395,27 @@ def build_all_fixtures(
         email = f"p46.gen.{lang}@example.com"
         tok = _ready(client, session, email)
         scan_ids = []
-        for ings in (
-            "PRODUCT: Legacy Wash\nAqua, Cocamidopropyl Betaine",
-            "PRODUCT: Soft Cream\nAqua, Glycerin, Ceramide NP",
+        for pname, ings in (
+            (
+                "Legacy Wash",
+                "Aqua, Cocamidopropyl Betaine, Glycerin, Dimethicone, "
+                "Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, "
+                "Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, legacy",
+            ),
+            (
+                "Soft Cream",
+                "Aqua, Glycerin, Ceramide NP, Dimethicone, Sodium Hyaluronate, "
+                "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, "
+                "Cetyl Alcohol, Stearic Acid, Xanthan Gum",
+            ),
         ):
-            r = client.post(
-                "/scan/analyze",
-                headers=auth_header(tok),
-                data={"ingredients_text": ings, "language": lang},
+            r = post_scan_analyze(
+                client,
+                tok,
+                monkeypatch,
+                language=lang,
+                ingredients_text=ings,
+                product_name=pname,
             )
             assert r.status_code in {200, 201}, r.text
             scan_ids.append(r.json()["scan_id"])
@@ -422,13 +444,13 @@ def build_all_fixtures(
             json={"language": lang},
         )
         assert lr.status_code == 200, lr.text
-        r = client.post(
-            "/scan/analyze",
-            headers=auth_header(tok),
-            data={
-                "ingredients_text": "PRODUCT: Patch Me\nAqua, Glycerin",
-                "language": lang,
-            },
+        r = post_scan_analyze(
+            client,
+            tok,
+            monkeypatch,
+            language=lang,
+            ingredients_text=_full_inci,
+            product_name="Patch Me",
         )
         assert r.status_code in {200, 201}, r.text
         sid = r.json()["scan_id"]

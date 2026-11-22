@@ -111,9 +111,11 @@ def test_identity_only_when_lookup_misses(client, monkeypatch):
     assert body.get("detected_brand")
     assert body.get("detected_product_name")
     assert body.get("guidance") is not None
-    notice = (body.get("lookup_notice") or "").lower()
+    # SCAN-1 — identity notice lives in medical_verdict; no provenance fields.
+    notice = (body.get("medical_verdict") or "").lower()
     assert "ingredient" in notice
     assert "safe" not in notice
+    assert "lookup_notice" not in body
     assert body.get("code") is None
 
 
@@ -158,11 +160,12 @@ def test_partial_below_threshold_no_score(client, monkeypatch):
     body = r.json()
     assert body.get("ingredients_partial") is True
     assert body.get("safety_score") == 0
-    assert body.get("analysis_source") == "name_lookup"
     assert len(body.get("found_ingredients") or []) == MIN_INGREDIENTS_FOR_VERDICT - 1
-    notice = (body.get("lookup_notice") or "").lower()
+    notice = (body.get("medical_verdict") or "").lower()
     assert "incomplete" in notice
     assert "safe" not in notice
+    assert "lookup_notice" not in body
+    assert "ingredients_source" not in body
 
 
 def test_at_threshold_runs_full_verdict(client, monkeypatch):
@@ -247,6 +250,7 @@ def test_name_lookup_obf_attribution_in_notice(client, monkeypatch):
     )
     assert r.status_code in {200, 201}, r.text
     body = r.json()
-    assert body.get("analysis_source") == "name_lookup"
-    assert "Open Beauty Facts" in (body.get("lookup_notice") or "")
-    assert "ODbL" in (body.get("lookup_notice") or "")
+    # SCAN-1 — OBF attribution is not client-facing; scored/partial without provenance keys.
+    assert "lookup_notice" not in body
+    assert "ingredients_source" not in body
+    assert "Open Beauty Facts" not in (body.get("medical_verdict") or "")

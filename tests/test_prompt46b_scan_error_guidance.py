@@ -54,7 +54,7 @@ def test_needs_better_photo_has_guidance(client, session, monkeypatch):
     )
     assert r.status_code == 400
     _assert_guidance(r.json())
-    assert r.json()["code"] == "needs_better_photo"
+    assert r.json()["code"] == "needs_back_label"
 
 
 def test_empty_image_has_guidance(client, session):
@@ -72,18 +72,24 @@ def test_empty_image_has_guidance(client, session):
 
 
 def test_scan_timeout_has_guidance(client, session, monkeypatch):
+    from tests.helpers import post_scan_analyze
+
     async def _timeout(*_a, **_k):
         raise asyncio.TimeoutError()
 
     monkeypatch.setattr("main._analyze_ingredients_with_retry", _timeout)
     tok = _ready(client, session, "p46b.timeout@example.com")
-    r = client.post(
-        "/scan/analyze",
-        headers=auth_header(tok),
-        data={
-            "ingredients_text": "PRODUCT: X\nAqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum",
-            "language": "en",
-        },
+    r = post_scan_analyze(
+        client,
+        tok,
+        monkeypatch,
+        language="en",
+        ingredients_text=(
+            "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, "
+            "Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, "
+            "Stearic Acid, Xanthan Gum"
+        ),
+        product_name="X",
     )
     assert r.status_code == 504
     body = r.json()
@@ -92,18 +98,24 @@ def test_scan_timeout_has_guidance(client, session, monkeypatch):
 
 
 def test_ai_failure_has_guidance(client, session, monkeypatch):
+    from tests.helpers import post_scan_analyze
+
     async def _boom(*_a, **_k):
         raise RuntimeError("down")
 
     monkeypatch.setattr("main._analyze_ingredients_with_retry", _boom)
     tok = _ready(client, session, "p46b.ai@example.com")
-    r = client.post(
-        "/scan/analyze",
-        headers=auth_header(tok),
-        data={
-            "ingredients_text": "PRODUCT: Y\nAqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum",
-            "language": "ar",
-        },
+    r = post_scan_analyze(
+        client,
+        tok,
+        monkeypatch,
+        language="ar",
+        ingredients_text=(
+            "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, "
+            "Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, "
+            "Stearic Acid, Xanthan Gum"
+        ),
+        product_name="Y",
     )
     assert r.status_code == 502
     body = r.json()

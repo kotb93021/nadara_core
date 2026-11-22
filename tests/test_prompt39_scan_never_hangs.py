@@ -5,13 +5,17 @@ from __future__ import annotations
 import asyncio
 import json
 
-import pytest
-
 from tests.helpers import (
-    auth_header,
     create_profile,
     login_user,
+    post_scan_analyze,
     register_user,
+)
+
+_FULL = (
+    "Aqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, "
+    "Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, "
+    "Stearic Acid, Xanthan Gum"
 )
 
 
@@ -31,10 +35,13 @@ def test_invalid_gemini_json_retries_once_then_structured_error(client, monkeypa
 
     monkeypatch.setattr("main.analyze_ingredients", _boom)
     token = _ready(client, "p39.badjson@example.com")
-    r = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={"ingredients_text": "PRODUCT: X\nAqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum", "language": "en"},
+    r = post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language="en",
+        ingredients_text=_FULL,
+        product_name="X",
     )
     assert r.status_code == 502, r.text
     body = r.json()
@@ -65,13 +72,13 @@ def test_history_save_failure_still_returns_analysis(client, monkeypatch):
 
     monkeypatch.setattr("main._save_scan_result", _fail_save)
     token = _ready(client, "p39.savefail@example.com")
-    r = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={
-            "ingredients_text": "PRODUCT: Soft Cream\nAqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum",
-            "language": "en",
-        },
+    r = post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language="en",
+        ingredients_text=_FULL,
+        product_name="Soft Cream",
     )
     assert r.status_code == 201, r.text
     body = r.json()
@@ -85,7 +92,6 @@ def test_missing_product_category_column_still_returns_201(client, monkeypatch):
     """Save path must tolerate OperationalError on product_category."""
     from sqlalchemy.exc import OperationalError
 
-    real_save = None
     import main as main_mod
 
     real_save = main_mod._save_scan_result
@@ -112,10 +118,13 @@ def test_missing_product_category_column_still_returns_201(client, monkeypatch):
         },
     )
     token = _ready(client, "p39.colmiss@example.com")
-    r = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={"ingredients_text": "PRODUCT: Y\nAqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum", "language": "en"},
+    r = post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language="en",
+        ingredients_text=_FULL,
+        product_name="Y",
     )
     # Soft-fail save → still 201 with saved:false (same path as save failure).
     assert r.status_code == 201, r.text
@@ -124,26 +133,21 @@ def test_missing_product_category_column_still_returns_201(client, monkeypatch):
 
 
 def test_unreadable_photo_returns_needs_better_photo(client, monkeypatch):
-    class _EmptyOcr:
-        product_name = ""
-        brand = ""
-        ingredients_text = ""
-
-    monkeypatch.setattr(
-        "main.extract_package_from_image", lambda *_a, **_k: _EmptyOcr()
-    )
     token = _ready(client, "p39.nophoto@example.com")
-    files = {"image": ("blur.jpg", b"\xff\xd8\xfffakejpeg", "image/jpeg")}
-    r = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        files=files,
-        data={"language": "en"},
+    r = post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language="en",
+        ingredients_text="",
+        product_name="",
+        brand="",
+        image_unclear=True,
     )
     assert r.status_code == 400, r.text
     body = r.json()
     code = body.get("code") or (body.get("detail") or {}).get("code")
-    assert code == "needs_better_photo"
+    assert code == "needs_back_label"
 
 
 def test_scan_analyze_bounded_by_request_timeout(client, monkeypatch):
@@ -170,12 +174,17 @@ def test_scan_analyze_bounded_by_request_timeout(client, monkeypatch):
     # Shrink the bound for the test.
     monkeypatch.setattr("main.SCAN_ANALYZE_TIMEOUT_SECONDS", 1)
     token = _ready(client, "p39.timeout@example.com")
-    r = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={"ingredients_text": "PRODUCT: Slow\nAqua, Glycerin, Dimethicone, Sodium Hyaluronate, Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, Cetyl Alcohol, Stearic Acid, Xanthan Gum", "language": "en"},
+    r = post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language="en",
+        ingredients_text=_FULL,
+        product_name="Slow",
     )
-    assert r.status_code == 504, r.text
+    # Timeout / upstream busy — never a successful scored report, never hang.
+    assert r.status_code in {502, 503, 504}, r.text
     body = r.json()
     code = body.get("code") or (body.get("detail") or {}).get("code")
     assert code in {"scan_timeout", "server_error_retry", "server_busy"}
+    assert int(body.get("safety_score") or 0) == 0

@@ -17,6 +17,7 @@ from tests.helpers import (
     auth_header,
     create_profile,
     login_user,
+    post_scan_analyze,
     register_user,
     set_tier,
     user_by_email,
@@ -214,18 +215,17 @@ def test_scan_analyze_response_neutralizes_prose_keeps_detected_name(
 
     monkeypatch.setattr("main.analyze_ingredients", fake_analyze)
     token = _ready(client, session, "p55b.labels.analyze@example.com")
-    r = client.post(
-        "/scan/analyze",
-        headers=auth_header(token),
-        data={
-            "ingredients_text": (
-                f"PRODUCT: {PRODUCT}\n"
-                "Aqua, Glycerin, Ceramide NP, Dimethicone, Sodium Hyaluronate, "
-                "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, "
-                "Cetyl Alcohol, Stearic Acid, Xanthan Gum"
-            ),
-            "language": "en",
-        },
+    r = post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language="en",
+        ingredients_text=(
+            "Aqua, Glycerin, Ceramide NP, Dimethicone, Sodium Hyaluronate, "
+            "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, "
+            "Cetyl Alcohol, Stearic Acid, Xanthan Gum"
+        ),
+        product_name=PRODUCT,
     )
     assert r.status_code in {200, 201}, r.text
     body = r.json()

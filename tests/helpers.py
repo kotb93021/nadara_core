@@ -3,11 +3,71 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from typing import Any
 
 from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
 from models import User
+
+# Minimal JPEG-ish bytes for multipart /scan/analyze (OCR is always mocked).
+FAKE_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF" + b"\x00" * 64
+
+
+def mock_ocr_package(
+    monkeypatch,
+    ingredients_text: str = "",
+    product_name: str = "",
+    brand: str = "",
+    image_unclear: bool = False,
+) -> None:
+    """Monkeypatch main.extract_package_from_image with a fixed OCR result."""
+    monkeypatch.setattr(
+        "main.extract_package_from_image",
+        lambda *_a, **_k: SimpleNamespace(
+            ingredients_text=ingredients_text,
+            product_name=product_name,
+            brand=brand,
+            image_unclear=image_unclear,
+        ),
+    )
+
+
+def post_scan_analyze(
+    client: TestClient,
+    token: str,
+    monkeypatch,
+    *,
+    language: str = "en",
+    ingredients_text: str = "",
+    product_name: str = "",
+    brand: str = "",
+    image_unclear: bool = False,
+    **extra: Any,
+):
+    """Mock OCR, then POST /scan/analyze with an image + language form field."""
+    mock_ocr_package(
+        monkeypatch,
+        ingredients_text=ingredients_text,
+        product_name=product_name,
+        brand=brand,
+        image_unclear=image_unclear,
+    )
+    files = extra.pop(
+        "files",
+        {"image": ("scan.jpg", FAKE_JPEG, "image/jpeg")},
+    )
+    data = {"language": language}
+    if "data" in extra:
+        data.update(extra.pop("data") or {})
+    return client.post(
+        "/scan/analyze",
+        headers=auth_header(token),
+        data=data,
+        files=files,
+        **extra,
+    )
 
 
 def register_user(
@@ -93,3 +153,61 @@ def user_by_email(session: Session, email: str) -> User:
     user = session.exec(select(User).where(User.email == email)).first()
     assert user is not None
     return user
+
+
+# ---------------------------------------------------------------------------
+# SCAN-1 — photograph-only analyze helper (no Form ingredients_text)
+# ---------------------------------------------------------------------------
+
+FAKE_JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
+
+
+def mock_ocr_package(
+    monkeypatch,
+    *,
+    ingredients_text: str = "",
+    product_name: str = "",
+    brand: str = "",
+    image_unclear: bool = False,
+) -> None:
+    """Stub main.extract_package_from_image for photo-only /scan/analyze tests."""
+    from types import SimpleNamespace
+
+    def _fake(*_a, **_k):
+        return SimpleNamespace(
+            ingredients_text=ingredients_text,
+            product_name=product_name,
+            brand=brand,
+            image_unclear=image_unclear,
+        )
+
+    monkeypatch.setattr("main.extract_package_from_image", _fake)
+
+
+def post_scan_analyze(
+    client: TestClient,
+    token: str,
+    monkeypatch,
+    *,
+    language: str = "en",
+    ingredients_text: str = "",
+    product_name: str = "",
+    brand: str = "",
+    image_unclear: bool = False,
+    mock_ocr: bool = True,
+):
+    """POST /scan/analyze with a fake image; optionally stub OCR to return INCI."""
+    if mock_ocr:
+        mock_ocr_package(
+            monkeypatch,
+            ingredients_text=ingredients_text,
+            product_name=product_name,
+            brand=brand,
+            image_unclear=image_unclear,
+        )
+    return client.post(
+        "/scan/analyze",
+        headers=auth_header(token),
+        data={"language": language},
+        files={"image": ("x.jpg", FAKE_JPEG, "image/jpeg")},
+    )

@@ -101,6 +101,7 @@ from models import (
     ChatMessage,
     FaceScan,
     MenstrualCycle,
+    MissingProduct,
     PaymentOrder,
     Product,
     PromoRedemption,
@@ -1026,28 +1027,21 @@ class ScanAnalyzeResponse(BaseModel):
     ingredient_conflicts: list[IngredientConflictWarning] = []
     # Free/Standard only; VIP keeps this empty. Old clients ignore the field.
     ingredient_conflicts_basic: list[IngredientConflictBasicWarning] = []
-    # How ingredients were obtained: label | open_beauty_facts | web_search | local_catalog
-    ingredients_source: str = "label"
-    ingredients_source_label: str = ""
     detected_product_name: str = ""
     detected_brand: str = ""
     # PROMPT 41B — additive; old clients ignore.
     product_category: str = "unknown"
     display_name: str = ""
-    # PROMPT 50 — honesty envelope (additive; old clients ignore).
-    # ingredients_from_photo | name_lookup | identity_only
+    # PROMPT 50 / SCAN-1 — report tier only (not ingredient provenance).
+    # ingredients_from_photo | identity_only (web_validated scored reports use ingredients_from_photo).
     analysis_source: str = "ingredients_from_photo"
     # exact | lower | none
     confidence: str = "exact"
-    # Localized notice when analysis_source == name_lookup; empty otherwise.
-    lookup_notice: str = ""
     # PROMPT 50B — additive; old clients ignore.
     ingredients_partial: bool = False
     found_ingredients: list[str] = []
     # PROMPT 50C — verified | unverified (additive).
     verification: str = "verified"
-    # Host only when web_search grounding was used (additive).
-    grounding_host: str = ""
     # Dev/eval only when SCAN_EVAL_DEBUG=1 — never set in production.
     eval_debug: dict[str, Any] | None = None
     # PROMPT 55A — additive; empty when mode != specific or no matches.
@@ -1611,18 +1605,9 @@ def _raise_scan_error(
 
 
 def _lookup_notice_for_language(language: str) -> str:
-    """Honest copy when ingredients came from product-name lookup (PROMPT 50)."""
-    if (language or "").strip().lower().startswith("ar"):
-        return (
-            "المكونات اتجهت من اسم المنتج، مش من قراءة قائمة المكونات في الصورة. "
-            "القائمة ممكن تختلف حسب النسخة أو السوق. صوّري قائمة المكونات (INCI) "
-            "لنتيجة أدق."
-        )
-    return (
-        "Ingredients were looked up from the product name, not read from this "
-        "photo. Lists can differ by version or market. Scan the ingredient list "
-        "for an exact result."
-    )
+    """SCAN-1: web/name-lookup provenance is internal-only — no client notice."""
+    _ = language
+    return ""
 
 
 def _identity_only_notice(language: str) -> str:
@@ -1662,18 +1647,15 @@ def _unverified_list_notice(language: str) -> str:
 
 
 def _notice_for_key(key: str, language: str, ingredients_source: str = "") -> str:
+    _ = ingredients_source  # provenance stays internal (SCAN-1)
     if key == "identity":
         return _identity_only_notice(language)
     if key == "partial":
-        return _append_obf_attribution(
-            _partial_list_notice(language), ingredients_source
-        )
+        return _partial_list_notice(language)
     if key == "unverified":
         return _unverified_list_notice(language)
     if key == "lookup":
-        return _append_obf_attribution(
-            _lookup_notice_for_language(language), ingredients_source
-        )
+        return ""  # web_validated / name lookup → normal report, no client notice
     return ""
 
 
@@ -1691,15 +1673,16 @@ def _analysis_honesty(
     ingredients_source: str,
     language: str,
 ) -> tuple[str, str, str]:
-    """Return (analysis_source, confidence, lookup_notice)."""
+    """Return (analysis_source, confidence, lookup_notice).
+
+    SCAN-1: web/OBF validated lists are served as a normal photo-tier report
+    to clients (no provenance notice). Internal DB still stores the real source.
+    """
+    _ = language
     src = (ingredients_source or "label").strip().lower()
-    if src in {"", "label"}:
+    if src in {"", "label", "open_beauty_facts", "web_search", "local_catalog"}:
         return "ingredients_from_photo", "exact", ""
-    notice = _append_obf_attribution(
-        _lookup_notice_for_language(language),
-        src,
-    )
-    return "name_lookup", "lower", notice
+    return "ingredients_from_photo", "exact", ""
 
 
 def _eval_debug_enabled() -> bool:
@@ -1807,19 +1790,15 @@ def _build_scan_response(
         saved=saved,
         ingredient_conflicts=ingredient_conflicts or [],
         ingredient_conflicts_basic=ingredient_conflicts_basic or [],
-        ingredients_source=ingredients_source or "label",
-        ingredients_source_label=ingredients_source_label or "",
         detected_product_name=pname,
         detected_brand=brand,
         product_category=coerce_product_category(category),
         display_name=display,
         analysis_source=analysis_source or "ingredients_from_photo",
         confidence=confidence or "exact",
-        lookup_notice=lookup_notice or "",
         ingredients_partial=bool(ingredients_partial),
         found_ingredients=found,
         verification=(verification or "verified"),
-        grounding_host=(grounding_host or ""),
         eval_debug=eval_debug,
         personal_trigger_matches=list(personal_trigger_matches or []),
         personal_note=neutralize_skin_type_labels(personal_note or "", language),
@@ -1886,9 +1865,9 @@ async def analyze_scan(
     user_id: int = Depends(get_current_user_id),
     session: Session = Depends(get_session),
     image: UploadFile | None = File(None),
-    ingredients_text: str | None = Form(default=None),
     language: str | None = Form(default=None),
 ):
+    """SCAN-1 — photograph-only. Typed/pasted ingredients_text is not accepted."""
     user = session.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=401, detail="User not found.")
@@ -1896,7 +1875,18 @@ async def analyze_scan(
 
     skin_profile = _require_skin_profile(session, user_id)
 
-    resolved_ingredients = (ingredients_text or "").strip()
+    if image is None:
+        lang = _scan_error_language(language, user)
+        _raise_scan_error(
+            status.HTTP_400_BAD_REQUEST,
+            "needs_back_label",
+            language=lang,
+            skin_type=getattr(skin_profile, "skin_type", None),
+            concerns=_latest_face_concerns(session, user_id),
+            sensitivity_level=getattr(skin_profile, "sensitivity_level", None),
+        )
+
+    resolved_ingredients = ""
     ingredients_source = "label"
     ingredients_source_label = ""
     detected_product_name = ""
@@ -2217,7 +2207,7 @@ async def analyze_scan(
         lang = _scan_error_language(language, user)
         _raise_scan_error(
             status.HTTP_400_BAD_REQUEST,
-            "needs_better_photo",
+            "needs_back_label",
             language=lang,
             skin_type=getattr(skin_profile, "skin_type", None),
             concerns=face_concerns_early,
@@ -2230,13 +2220,20 @@ async def analyze_scan(
         ingredients_text=resolved_ingredients,
         grounding_host=grounding_host,
     )
-    analysis_source = tier.analysis_source
-    confidence = tier.confidence
+    # SCAN-1 — scored web/OBF results are a normal report to clients (no provenance).
+    if tier.allow_verdict:
+        analysis_source, confidence, lookup_notice = _analysis_honesty(
+            ingredients_source=ingredients_source,
+            language=response_language,
+        )
+    else:
+        analysis_source = tier.analysis_source
+        confidence = tier.confidence
+        lookup_notice = _notice_for_key(
+            tier.notice_key, response_language, ingredients_source
+        )
     ingredients_partial = tier.ingredients_partial
     verification = tier.verification
-    lookup_notice = _notice_for_key(
-        tier.notice_key, response_language, ingredients_source
-    )
     user_country = getattr(user, "country", None) or "EG"
     # Keep Egyptian-dialect and MSA/English results in separate cache buckets so a
     # scan cached for one dialect never leaks into another user's different voice.
@@ -2703,6 +2700,45 @@ class ScanHistoryItemResponse(BaseModel):
     category: str = "unknown"
     # PROMPT 55B — additive; "" for no-verdict scans.
     personal_note: str = ""
+
+
+class MissingProductRequest(BaseModel):
+    product_name: str = ""
+    brand: str = ""
+    reason: str = "back_label_unreadable"
+    failed_attempts: int = 2
+
+
+class MissingProductResponse(BaseModel):
+    recorded: bool = True
+    missing_product_id: int = 0
+
+
+@app.post(
+    "/scan/missing-products",
+    response_model=MissingProductResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def record_missing_product(
+    payload: MissingProductRequest,
+    user_id: int = Depends(get_current_user_id),
+    session: Session = Depends(get_session),
+):
+    """SCAN-1 — record a product after two failed back-label photo attempts."""
+    row = MissingProduct(
+        user_id=user_id,
+        product_name=(payload.product_name or "").strip()[:200],
+        brand=(payload.brand or "").strip()[:200],
+        reason=(payload.reason or "back_label_unreadable").strip()[:80],
+        failed_attempts=max(2, int(payload.failed_attempts or 2)),
+    )
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    return MissingProductResponse(
+        recorded=True,
+        missing_product_id=int(row.missing_product_id or 0),
+    )
 
 
 @app.get("/scan/history", response_model=list[ScanHistoryItemResponse])

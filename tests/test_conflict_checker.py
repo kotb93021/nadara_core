@@ -254,13 +254,19 @@ def test_scan_history_reopen_keeps_conflicts(client, session: Session, monkeypat
     )
     session.commit()
 
-    analyze = client.post(
-        "/scan/analyze",
-        headers=headers,
-        data={
-            "ingredients_text": "PRODUCT: New VitC\nl-ascorbic acid, water",
-            "language": "ar",
-        },
+    from tests.helpers import post_scan_analyze
+
+    analyze = post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language="ar",
+        ingredients_text=(
+            "Aqua, l-ascorbic acid, Glycerin, Dimethicone, Sodium Hyaluronate, "
+            "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, "
+            "Cetyl Alcohol, Stearic Acid"
+        ),
+        product_name="New VitC",
     )
     assert analyze.status_code in {200, 201}, analyze.text
     body = analyze.json()
@@ -321,13 +327,19 @@ def test_free_scan_returns_basic_not_full(client, session: Session, monkeypatch)
     )
     session.commit()
 
-    analyze = client.post(
-        "/scan/analyze",
-        headers=headers,
-        data={
-            "ingredients_text": "PRODUCT: New VitC\nl-ascorbic acid, water",
-            "language": "ar",
-        },
+    from tests.helpers import post_scan_analyze
+
+    analyze = post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language="ar",
+        ingredients_text=(
+            "Aqua, l-ascorbic acid, Glycerin, Dimethicone, Sodium Hyaluronate, "
+            "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, "
+            "Cetyl Alcohol, Stearic Acid"
+        ),
+        product_name="New VitC",
     )
     assert analyze.status_code in {200, 201}, analyze.text
     body = analyze.json()
@@ -522,13 +534,19 @@ def test_scan_compares_saved_routine_with_slots(
     session.commit()
 
     # Scan a retinol — should conflict with saved Morning VitC (AM).
-    analyze = client.post(
-        "/scan/analyze",
-        headers=headers,
-        data={
-            "ingredients_text": "PRODUCT: Night Ret\nretinol, water",
-            "language": "ar",
-        },
+    from tests.helpers import post_scan_analyze
+
+    analyze = post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language="ar",
+        ingredients_text=(
+            "Aqua, retinol, Glycerin, Dimethicone, Sodium Hyaluronate, "
+            "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, "
+            "Cetyl Alcohol, Stearic Acid"
+        ),
+        product_name="Night Ret",
     )
     assert analyze.status_code in {200, 201}, analyze.text
     conflicts = analyze.json().get("ingredient_conflicts") or []
@@ -622,13 +640,19 @@ def test_already_separated_when_candidate_in_routine(
     session.commit()
 
     # Re-scan Night Ret — both products have AM/PM slots → already_separated.
-    analyze = client.post(
-        "/scan/analyze",
-        headers=headers,
-        data={
-            "ingredients_text": "PRODUCT: Night Ret\nretinol, water",
-            "language": "ar",
-        },
+    from tests.helpers import post_scan_analyze
+
+    analyze = post_scan_analyze(
+        client,
+        token,
+        monkeypatch,
+        language="ar",
+        ingredients_text=(
+            "Aqua, retinol, Glycerin, Dimethicone, Sodium Hyaluronate, "
+            "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, "
+            "Cetyl Alcohol, Stearic Acid"
+        ),
+        product_name="Night Ret",
     )
     assert analyze.status_code in {200, 201}, analyze.text
     conflicts = analyze.json().get("ingredient_conflicts") or []

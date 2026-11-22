@@ -62,6 +62,7 @@ def test_web_search_without_grounding_host_is_unverified(client, monkeypatch):
     assert r.status_code in {200, 201}, r.text
     body = r.json()
     assert body.get("verification") == "unverified"
-    assert body.get("grounding_host") in {"", None}
+    assert "grounding_host" not in body
+    assert "ingredients_source" not in body
     assert isinstance(body.get("safety_score"), int)
     assert isinstance(body.get("compatibility_score"), (int, float))

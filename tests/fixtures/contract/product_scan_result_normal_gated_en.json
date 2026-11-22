@@ -23,7 +23,6 @@
     "Xanthan Gum"
   ],
   "from_cache": false,
-  "grounding_host": "",
   "guidance": {
     "category": "moisturizers_barrier",
     "disclaimer": "This is general educational guidance — not a medical diagnosis or a product recommendation.",
@@ -60,9 +59,6 @@
   "ingredient_conflicts": [],
   "ingredient_conflicts_basic": [],
   "ingredients_partial": false,
-  "ingredients_source": "label",
-  "ingredients_source_label": "",
-  "lookup_notice": "",
   "medical_verdict": "Looks like a match for your skin.",
   "natural_tip": "Patch test new actives.",
   "personal_note": "Checked with extra care for easily irritated skin. This one passed the check. Try it on a small area first and watch how your skin feels for a few days.",

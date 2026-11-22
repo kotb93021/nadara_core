@@ -67,14 +67,20 @@ def test_normal_scan_guidance_non_empty(client: TestClient, session: Session, mo
     token = login_user(client, email=email)
     create_profile(client, token)
 
+    from tests.helpers import post_scan_analyze
+
     for lang in ("en", "ar"):
-        r = client.post(
-            "/scan/analyze",
-            headers=auth_header(token),
-            data={
-                "ingredients_text": "PRODUCT: Soft Cream\nAqua, Glycerin, Ceramide NP",
-                "language": lang,
-            },
+        r = post_scan_analyze(
+            client,
+            token,
+            monkeypatch,
+            language=lang,
+            ingredients_text=(
+                "Aqua, Glycerin, Ceramide NP, Dimethicone, Sodium Hyaluronate, "
+                "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Niacinamide, "
+                "Cetyl Alcohol, Stearic Acid, Xanthan Gum"
+            ),
+            product_name="Soft Cream",
         )
         assert r.status_code in {200, 201}, r.text
         body = r.json()

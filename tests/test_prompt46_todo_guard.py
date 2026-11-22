@@ -26,7 +26,9 @@ def _assert_no_todo(payload) -> None:
     assert _NEEDLE not in blob.casefold(), blob[:500]
 
 
-def test_guard_care_course_and_scan_guidance_ar_en(client: TestClient, session: Session):
+def test_guard_care_course_and_scan_guidance_ar_en(
+    client: TestClient, session: Session, monkeypatch
+):
     email = "p46.todo.guard@example.com"
     register_user(client, email=email)
     set_tier(session, email=email, tier="standard")
@@ -84,13 +86,19 @@ def test_guard_care_course_and_scan_guidance_ar_en(client: TestClient, session: 
         assert current.status_code == 200
         _assert_no_todo(current.json())
 
-        scan = client.post(
-            "/scan/analyze",
-            headers=auth_header(token),
-            data={
-                "ingredients_text": "PRODUCT: Guard Moist\nAqua, Glycerin, Niacinamide",
-                "language": lang,
-            },
+        from tests.helpers import post_scan_analyze
+
+        scan = post_scan_analyze(
+            client,
+            token,
+            monkeypatch,
+            language=lang,
+            ingredients_text=(
+                "Aqua, Glycerin, Niacinamide, Dimethicone, Sodium Hyaluronate, "
+                "Phenoxyethanol, Carbomer, Tocopherol, Panthenol, Cetyl Alcohol, "
+                "Stearic Acid, Xanthan Gum"
+            ),
+            product_name="Guard Moist",
         )
         assert scan.status_code in {200, 201}, scan.text
         _assert_no_todo(scan.json())
