@@ -4,21 +4,25 @@ from typing import Generator
 
 from sqlmodel import Session, SQLModel, create_engine, select
 
-from models import (
+from models import (  # noqa: F401 — imported so SQLModel metadata registers tables
     ChatMessage,
     CoinTransaction,
     FaceScan,
     FeatureUsage,
     MenstrualCycle,
+    MissingProduct,
     PaymentOrder,
     PointsBalance,
     PointsLedger,
     PointsRule,
     Product,
+    ProductCatalogEntry,
     PromoRedemption,
     Reward,
     RewardRedemption,
     RoutineDailyCompletion,
+    ScanConflict,
+    ScanEvent,
     ScanHistory,
     SkinProfile,
     User,
@@ -197,6 +201,11 @@ def lightweight_migration_statements(*, sqlite: bool) -> list[str]:
         # Grandfather existing accounts so the verify banner only targets new signups.
         "UPDATE \"user\" SET email_verified = TRUE WHERE email_verified IS DISTINCT FROM TRUE "
         "AND verification_token IS NULL",
+        # SCAN-1 MAIN — additive columns on missing_products (new tables via create_all).
+        "ALTER TABLE missingproduct ADD COLUMN IF NOT EXISTS variant VARCHAR DEFAULT ''",
+        "ALTER TABLE missingproduct ADD COLUMN IF NOT EXISTS country VARCHAR DEFAULT ''",
+        "ALTER TABLE missingproduct ADD COLUMN IF NOT EXISTS barcode VARCHAR",
+        "ALTER TABLE missingproduct ADD COLUMN IF NOT EXISTS count INTEGER DEFAULT 1",
     ]
     if sqlite:
         statements = [
@@ -243,6 +252,10 @@ def lightweight_migration_statements(*, sqlite: bool) -> list[str]:
             "WHERE lower(ifnull(sensitivity_level, '')) IN ('medium', 'moderate') "
             "AND sensitivity_mode = 'none'",
             "UPDATE user SET email_verified = 1 WHERE email_verified = 0 AND verification_token IS NULL",
+            "ALTER TABLE missingproduct ADD COLUMN variant VARCHAR DEFAULT ''",
+            "ALTER TABLE missingproduct ADD COLUMN country VARCHAR DEFAULT ''",
+            "ALTER TABLE missingproduct ADD COLUMN barcode VARCHAR",
+            "ALTER TABLE missingproduct ADD COLUMN count INTEGER DEFAULT 1",
         ]
     return statements
 

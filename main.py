@@ -1048,6 +1048,10 @@ class ScanAnalyzeResponse(BaseModel):
     personal_trigger_matches: list[PersonalTriggerMatch] = []
     # PROMPT 55B — short personal note (additive; "" for no-verdict scans).
     personal_note: str = ""
+    # SCAN-1 MAIN Part 5 — additive; old clients ignore.
+    needs_single_product: bool = False
+    retake_hint: str | None = None
+    category_resolved: bool = False
 
 
 # Wall-clock bound for a single /scan/analyze (OCR + lookup + Gemini).
@@ -1634,39 +1638,23 @@ def _lookup_notice_for_language(language: str) -> str:
 
 
 def _identity_only_notice(language: str) -> str:
+    # SCAN-1 MAIN Decision 3: neutral legacy text (no back-label photo request).
     if (language or "").strip().lower().startswith("ar"):
-        return (
-            "تعرّفنا على المنتج، لكن مقدرناش نجيب قائمة المكونات. "
-            "صوّري قائمة المكونات (INCI) على العبوة لنتيجة كاملة."
-        )
-    return (
-        "We identified the product, but could not find its ingredient list. "
-        "Photograph the on-pack ingredient list (INCI) for a full result."
-    )
+        return "مش قادرين نفحص المنتج ده دلوقتي. سجّلناه عشان نضيفه."
+    return "We can't check this product right now. We've noted it so we can add it."
 
 
 def _partial_list_notice(language: str) -> str:
+    # Partial sets still get a normal report for clients; notice unused for scored paths.
     if (language or "").strip().lower().startswith("ar"):
-        return (
-            "قائمة المكونات تبدو غير كاملة، فمفيش تقييم نهائي. "
-            "عرضنا اللي اتلاقا، وصوّري قائمة المكونات كاملة لنتيجة أدق."
-        )
-    return (
-        "The ingredient list looks incomplete, so there is no final score. "
-        "We show what was found — scan the full ingredient list for an exact result."
-    )
+        return "مش قادرين نفحص المنتج ده دلوقتي. سجّلناه عشان نضيفه."
+    return "We can't check this product right now. We've noted it so we can add it."
 
 
 def _unverified_list_notice(language: str) -> str:
     if (language or "").strip().lower().startswith("ar"):
-        return (
-            "دي مكونات محتملة وغير مؤكدة. مفيش تقييم نهائي. "
-            "صوّري ظهر العبوة (قائمة المكونات) للفحص الكامل."
-        )
-    return (
-        "These are possible ingredients (unverified). There is no final score. "
-        "Photograph the back of the pack for a full check."
-    )
+        return "مش قادرين نفحص المنتج ده دلوقتي. سجّلناه عشان نضيفه."
+    return "We can't check this product right now. We've noted it so we can add it."
 
 
 def _notice_for_key(key: str, language: str, ingredients_source: str = "") -> str:
@@ -2030,8 +2018,8 @@ async def analyze_scan(
                 "image_unclear": bool(getattr(ocr, "image_unclear", False)),
             }
 
-        # Front-of-pack (or unreadable INCI): resolve ingredients from the
-        # product identity via OBF / web search / model knowledge.
+        # Front-of-pack (or unreadable INCI): SCAN-1 ladder
+        # catalog → OBF → web_search → photo list → printed info → none.
         has_identity = any(
             part and part.lower() != "unknown"
             for part in (detected_product_name, detected_brand)
@@ -2045,14 +2033,55 @@ async def analyze_scan(
                     and detected_product_name.lower() != "unknown"
                 ),
             )
-            # Do not pass the SQLAlchemy Session across threads.
-            def _do_lookup():
-                return resolve_ingredients_by_product_identity(
-                    detected_product_name,
-                    detected_brand,
-                    debug_steps=lookup_debug_steps,
-                    user_id=user_id,
+            from lib.services.product_identity import (
+                ProductIdentity,
+                is_unreadable,
+                needs_single_product,
+                resolve_category_chain,
+            )
+
+            ident = ProductIdentity(
+                brand_name=detected_brand
+                if detected_brand.lower() != "unknown"
+                else "",
+                product_name=detected_product_name
+                if detected_product_name.lower() != "unknown"
+                else "",
+                extracted_inci_text="",
+                image_quality="blurry" if getattr(ocr, "image_unclear", False) else "ok",
+                distinct_product_count=int(
+                    getattr(ocr, "distinct_product_count", 1) or 1
+                ),
+            )
+            cat, cat_src = resolve_category_chain(ident)
+            ident.product_category = cat
+            ident.category_source = cat_src
+
+            if needs_single_product(ident) or is_unreadable(ident):
+                lang = _scan_error_language(language, user)
+                _raise_scan_error(
+                    status.HTTP_400_BAD_REQUEST,
+                    "needs_back_label",
+                    language=lang,
+                    skin_type=getattr(skin_profile, "skin_type", None),
+                    concerns=_latest_face_concerns(session, user_id),
+                    sensitivity_level=getattr(skin_profile, "sensitivity_level", None),
                 )
+
+            def _do_lookup():
+                from sqlmodel import Session as _SyncSession
+
+                from database import engine as _engine
+
+                with _SyncSession(_engine) as ladder_session:
+                    return resolve_ingredients_by_product_identity(
+                        detected_product_name,
+                        detected_brand,
+                        session=ladder_session,
+                        debug_steps=lookup_debug_steps,
+                        user_id=user_id,
+                        identity=ident,
+                    )
 
             try:
                 _t_lookup = time.perf_counter()
@@ -2086,8 +2115,15 @@ async def analyze_scan(
                 if ingredients_source == "web_search" and not getattr(
                     lookup, "grounding_host", ""
                 ):
-                    # Never let a redirect/model URL stand in for a real chunk host.
                     grounding_host = ""
+                # Map ladder layer aliases for policy.
+                if ingredients_source in {"printed_info", "photo_list", "label"}:
+                    ingredients_source = "label"
+                elif ingredients_source == "obf":
+                    ingredients_source = "open_beauty_facts"
+                elif ingredients_source in {"web_existing"}:
+                    ingredients_source = "web_search"
+                    grounding_host = grounding_host or "web"
                 logger.info(
                     "scan_lookup ok source=%s",
                     ingredients_source,

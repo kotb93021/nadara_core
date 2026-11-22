@@ -109,15 +109,13 @@ def test_statement_lists_unchanged():
     digest = lambda xs: hashlib.sha256("\n".join(xs).encode()).hexdigest()[:16]
     # Digests of the current statement lists (PROMPT 55A added sensitivity columns
     # + NULL-only backfill; PROMPT 55C medium data fix; see docs/TEST_CHANGES.md).
-    assert (len(pg), digest(pg)) == (38, "ba7c9db2916538f2")
-    assert (len(lite), digest(lite)) == (37, "212c67a62284c994")
-    assert pg[-1] == (
-        'UPDATE "user" SET email_verified = TRUE WHERE email_verified IS DISTINCT FROM TRUE '
-        "AND verification_token IS NULL"
+    assert (len(pg), digest(pg)) == (42, "6b6fc3d8b4279ef6")
+    assert (len(lite), digest(lite)) == (41, "d34d69fec606d7d9")
+    assert pg[-1].startswith(
+        "ALTER TABLE missingproduct ADD COLUMN IF NOT EXISTS count"
     )
-    assert lite[-1] == (
-        "UPDATE user SET email_verified = 1 WHERE email_verified = 0 "
-        "AND verification_token IS NULL"
+    assert lite[-1].startswith(
+        "ALTER TABLE missingproduct ADD COLUMN count"
     )
 
 

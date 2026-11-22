@@ -1,0 +1,425 @@
+"""SCAN-1 MAIN Part 3 — resolve_ingredients ladder (no back-label requests)."""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from sqlmodel import Session, select
+
+from lib.services import web_lookup_budget
+from lib.services.barcode_ean import is_valid_ean13
+from lib.services.ingredient_lookup_service import (
+    IngredientLookupResult,
+    lookup_open_beauty_facts,
+    lookup_via_web_search,
+)
+from lib.services.product_catalog import (
+    catalog_keys_match,
+    inci_set_hash,
+    jaccard_inci,
+    normalize_product_key,
+    rank_status,
+)
+from lib.services.product_identity import ProductClaim, ProductIdentity
+from lib.services.scan_list_validators import (
+    normalize_inci_items,
+    validate_ingredient_list,
+)
+from lib.services.sensitivity_triggers import (
+    TRIGGER_CODE_TO_NAMES,
+    normalize_inci_token,
+)
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_BUDGET_SECONDS = 6.0
+
+
+@dataclass
+class ResolutionResult:
+    ingredients_text: str = ""
+    ingredient_basis: str = "none"  # full | partial | none
+    layer: str = "none"  # catalog|obf|photo_list|printed_info|web_existing|none
+    source: str = ""
+    catalog_id: int | None = None
+    calls: list[dict[str, Any]] = field(default_factory=list)
+    traces: list[dict[str, str]] = field(default_factory=list)
+
+
+def _budget_seconds() -> float:
+    raw = (os.environ.get("SCAN_RESOLUTION_BUDGET_SECONDS") or "").strip()
+    try:
+        return max(1.0, float(raw)) if raw else DEFAULT_BUDGET_SECONDS
+    except ValueError:
+        return DEFAULT_BUDGET_SECONDS
+
+
+def _dict_map_printed(text: str) -> str | None:
+    tok = normalize_inci_token(text)
+    if not tok:
+        return None
+    # Direct dictionary hits via trigger names + simple oils
+    known = {
+        "niacinamide": "Niacinamide",
+        "salicylic acid": "Salicylic Acid",
+        "salicylic": "Salicylic Acid",
+        "glycolic acid": "Glycolic Acid",
+        "lactic acid": "Lactic Acid",
+        "hyaluronic acid": "Hyaluronic Acid",
+        "sodium hyaluronate": "Sodium Hyaluronate",
+        "panthenol": "Panthenol",
+        "allantoin": "Allantoin",
+        "glycerin": "Glycerin",
+        "coconut oil": "Cocos Nucifera Oil",
+        "cocos nucifera oil": "Cocos Nucifera Oil",
+        "cyperus": "Cyperus Esculentus Oil",
+        "keratin": "Keratin",
+    }
+    for needle, canon in known.items():
+        if needle in tok or needle in (text or "").lower():
+            return canon
+    for names in TRIGGER_CODE_TO_NAMES.values():
+        for n in names:
+            if normalize_inci_token(n) == tok:
+                return n
+    return None
+
+
+def _lookup_catalog(
+    session: Session | None,
+    identity: ProductIdentity,
+) -> ResolutionResult | None:
+    if session is None:
+        return None
+    from models import ProductCatalogEntry
+
+    barcode = (identity.barcode_digits or "").strip()
+    if barcode and is_valid_ean13(barcode):
+        row = session.exec(
+            select(ProductCatalogEntry).where(ProductCatalogEntry.barcode == barcode)
+        ).first()
+        if row and row.inci_list:
+            text = ", ".join(row.inci_list)
+            return ResolutionResult(
+                ingredients_text=text,
+                ingredient_basis="full",
+                layer="catalog",
+                source="local_catalog",
+                catalog_id=row.id,
+                traces=[{"item": x, "via": "catalog"} for x in row.inci_list],
+            )
+
+    key = normalize_product_key(
+        identity.brand_name, identity.product_name, identity.variant
+    )
+    if not key.brand_norm and not key.product_norm:
+        return None
+    candidates = list(
+        session.exec(
+            select(ProductCatalogEntry).where(
+                ProductCatalogEntry.brand_norm == key.brand_norm
+            )
+        ).all()
+    ) if key.brand_norm else []
+    # Name-only when brand missing: stricter — exact product_norm only
+    if not key.brand_norm and key.product_norm:
+        candidates = list(
+            session.exec(
+                select(ProductCatalogEntry).where(
+                    ProductCatalogEntry.product_norm == key.product_norm
+                )
+            ).all()
+        )
+    scored: list[tuple[int, Any]] = []
+    for row in candidates:
+        other = normalize_product_key(row.brand_norm, row.product_norm, row.variant_norm)
+        # Keys already normalized — rebuild with display for conflict tokens
+        other = normalize_product_key(
+            row.display_brand or row.brand_norm,
+            row.display_name or row.product_norm,
+            row.variant_norm,
+        )
+        probe = normalize_product_key(
+            identity.brand_name or row.display_brand,
+            identity.product_name,
+            identity.variant,
+        )
+        if key.brand_norm and not catalog_keys_match(probe, other):
+            continue
+        if not key.brand_norm and probe.product_norm != row.product_norm:
+            continue
+        if row.category and identity.product_category:
+            # compatible when equal or either unknown
+            if (
+                row.category != identity.product_category
+                and identity.product_category not in {"other", None}
+            ):
+                continue
+        scored.append((rank_status(row.status), row))
+    if not scored:
+        return None
+    scored.sort(key=lambda t: t[0], reverse=True)
+    row = scored[0][1]
+    if not row.inci_list:
+        return None
+    text = ", ".join(row.inci_list)
+    return ResolutionResult(
+        ingredients_text=text,
+        ingredient_basis="full",
+        layer="catalog",
+        source="local_catalog",
+        catalog_id=row.id,
+        traces=[{"item": x, "via": "catalog"} for x in row.inci_list],
+    )
+
+
+def _printed_info(identity: ProductIdentity) -> ResolutionResult | None:
+    items: list[str] = []
+    traces: list[dict[str, str]] = []
+    for claim in identity.claims or []:
+        kind = (claim.kind or "").lower()
+        text = (claim.text or "").strip()
+        if not text:
+            continue
+        if kind == "free_from":
+            continue  # never become ingredients
+        if kind in {"active", "percentage", "other"}:
+            mapped = _dict_map_printed(text)
+            if mapped:
+                items.append(mapped)
+                traces.append({"item": mapped, "via": "printed_text"})
+            else:
+                logger.info("printed_info dropped unknown term")
+    # Single-ingredient oil named on pack (product name)
+    name = (identity.product_name or "").strip()
+    if name and ("oil" in name.lower() or "زيت" in name):
+        mapped = _dict_map_printed(name)
+        if mapped and mapped not in items:
+            items.append(mapped)
+            traces.append({"item": mapped, "via": "printed_text"})
+    items = normalize_inci_items(items)
+    if not items:
+        return None
+    return ResolutionResult(
+        ingredients_text=", ".join(items),
+        ingredient_basis="partial",
+        layer="printed_info",
+        source="printed_info",
+        traces=traces,
+    )
+
+
+def store_pack_validated(
+    session: Session | None,
+    identity: ProductIdentity,
+    items: list[str],
+) -> int | None:
+    """Store a full photo list (never partial). Returns catalog id."""
+    if session is None or not items:
+        return None
+    from datetime import datetime
+
+    from models import ProductCatalogEntry, ScanConflict
+
+    key = normalize_product_key(
+        identity.brand_name, identity.product_name, identity.variant
+    )
+    if not key.brand_norm or not key.product_norm:
+        return None
+    new_hash = inci_set_hash(items)
+    existing = list(
+        session.exec(
+            select(ProductCatalogEntry).where(
+                ProductCatalogEntry.brand_norm == key.brand_norm
+            )
+        ).all()
+    )
+    for row in existing:
+        other = normalize_product_key(
+            row.display_brand or row.brand_norm,
+            row.display_name or row.product_norm,
+            row.variant_norm,
+        )
+        if not catalog_keys_match(
+            normalize_product_key(
+                identity.brand_name, identity.product_name, identity.variant
+            ),
+            other,
+        ):
+            continue
+        jac = jaccard_inci(items, row.inci_list or [])
+        if jac >= 0.95:
+            row.confirmations = int(row.confirmations or 0) + 1
+            if row.confirmations >= 2:
+                row.status = "verified"
+            row.last_confirmed_at = datetime.utcnow()
+            row.updated_at = datetime.utcnow()
+            if identity.barcode_digits and is_valid_ean13(identity.barcode_digits):
+                row.barcode = identity.barcode_digits
+            session.add(row)
+            session.commit()
+            session.refresh(row)
+            return row.id
+        if jac < 0.70:
+            row.status = "conflict"
+            session.add(row)
+            session.add(
+                ScanConflict(
+                    catalog_id=row.id,
+                    brand_norm=key.brand_norm,
+                    product_norm=key.product_norm,
+                    jaccard=jac,
+                    note="pack_vs_existing",
+                )
+            )
+            session.commit()
+            return row.id
+    row = ProductCatalogEntry(
+        brand_norm=key.brand_norm,
+        product_norm=key.product_norm,
+        variant_norm=key.variant_norm,
+        display_brand=identity.brand_name,
+        display_name=identity.product_name,
+        category=identity.product_category,
+        category_source=identity.category_source,
+        barcode=identity.barcode_digits
+        if identity.barcode_digits and is_valid_ean13(identity.barcode_digits)
+        else None,
+        inci_list=list(items),
+        inci_set_hash=new_hash,
+        source_type="photo_list",
+        status="pack_validated",
+        confirmations=1,
+        last_confirmed_at=datetime.utcnow(),
+    )
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    return row.id
+
+
+def resolve_ingredients(
+    identity: ProductIdentity,
+    *,
+    session: Session | None = None,
+    country: str = "",
+    language: str = "ar",
+    user_id: int | None = None,
+    allow_model_knowledge: bool = False,
+) -> ResolutionResult:
+    """catalog → OBF → web_search → photo list → printed info → none.
+
+    ``allow_model_knowledge`` is ignored here (Decision 1: never on user ladder).
+    """
+    _ = (country, language, allow_model_knowledge)
+    deadline = time.monotonic() + _budget_seconds()
+    calls: list[dict[str, Any]] = []
+
+    # 1) catalog
+    hit = _lookup_catalog(session, identity)
+    if hit:
+        hit.calls = calls
+        return hit
+
+    # 2) OBF (within budget)
+    if time.monotonic() < deadline:
+        t0 = time.perf_counter()
+        obf = lookup_open_beauty_facts(
+            identity.product_name, identity.brand_name
+        )
+        calls.append(
+            {
+                "provider": "obf",
+                "purpose": "ingredient_list",
+                "model": "",
+                "tokens_in": 0,
+                "tokens_out": 0,
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+            }
+        )
+        if obf and obf.ingredients_text:
+            items = normalize_inci_items(obf.ingredients_text)
+            ok, _reason = validate_ingredient_list(
+                items, source="obf", identity=identity
+            )
+            if ok:
+                return ResolutionResult(
+                    ingredients_text=", ".join(items),
+                    ingredient_basis="full",
+                    layer="obf",
+                    source="open_beauty_facts",
+                    calls=calls,
+                    traces=[{"item": x, "via": "obf"} for x in items],
+                )
+
+    # 3) web_search slot
+    if time.monotonic() < deadline and web_lookup_budget.web_lookup_enabled():
+        if web_lookup_budget.try_consume(user_id):
+            t0 = time.perf_counter()
+            web = lookup_via_web_search(
+                identity.product_name, identity.brand_name
+            )
+            calls.append(
+                {
+                    "provider": "gemini",
+                    "purpose": "web_search",
+                    "model": "gemini-3.1-flash-lite",
+                    "tokens_in": 0,
+                    "tokens_out": 0,
+                    "latency_ms": int((time.perf_counter() - t0) * 1000),
+                }
+            )
+            if web and web.ingredients_text:
+                items = normalize_inci_items(web.ingredients_text)
+                ok, _reason = validate_ingredient_list(
+                    items, source="web_search", identity=identity
+                )
+                if ok:
+                    # Never write web results to catalog (Decision 2).
+                    return ResolutionResult(
+                        ingredients_text=", ".join(items),
+                        ingredient_basis="full",
+                        layer="web_existing",
+                        source="web_search",
+                        calls=calls,
+                        traces=[{"item": x, "via": "web_search"} for x in items],
+                    )
+
+    # 4) photo list
+    if identity.is_back_label_with_ingredients or (
+        identity.extracted_inci_text or ""
+    ).strip():
+        items = normalize_inci_items(identity.extracted_inci_text)
+        ok, _reason = validate_ingredient_list(
+            items, source="photo_list", identity=identity
+        )
+        if ok:
+            cat_id = store_pack_validated(session, identity, items)
+            return ResolutionResult(
+                ingredients_text=", ".join(items),
+                ingredient_basis="full",
+                layer="photo_list",
+                source="label",
+                catalog_id=cat_id,
+                calls=calls,
+                traces=[{"item": x, "via": "photo_list"} for x in items],
+            )
+
+    # 5) printed info (partial — never catalog)
+    printed = _printed_info(identity)
+    if printed:
+        printed.calls = calls
+        return printed
+
+    # 6) none
+    return ResolutionResult(
+        ingredients_text="",
+        ingredient_basis="none",
+        layer="none",
+        source="none",
+        calls=calls,
+    )

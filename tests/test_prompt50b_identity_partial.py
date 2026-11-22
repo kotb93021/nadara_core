@@ -111,9 +111,9 @@ def test_identity_only_when_lookup_misses(client, monkeypatch):
     assert body.get("detected_brand")
     assert body.get("detected_product_name")
     assert body.get("guidance") is not None
-    # SCAN-1 — identity notice lives in medical_verdict; no provenance fields.
+    # SCAN-1 MAIN — neutral final copy in medical_verdict; no provenance fields.
     notice = (body.get("medical_verdict") or "").lower()
-    assert "ingredient" in notice
+    assert "ingredient" in notice or "can't check" in notice or "noted" in notice
     assert "safe" not in notice
     assert "lookup_notice" not in body
     assert body.get("code") is None
@@ -162,7 +162,7 @@ def test_partial_below_threshold_no_score(client, monkeypatch):
     assert body.get("safety_score") == 0
     assert len(body.get("found_ingredients") or []) == MIN_INGREDIENTS_FOR_VERDICT - 1
     notice = (body.get("medical_verdict") or "").lower()
-    assert "incomplete" in notice
+    assert "incomplete" in notice or "can't check" in notice or "noted" in notice
     assert "safe" not in notice
     assert "lookup_notice" not in body
     assert "ingredients_source" not in body

@@ -689,8 +689,13 @@ def resolve_ingredients_by_product_identity(
     debug_steps: list[dict[str, Any]] | None = None,
     user_id: int | None = None,
     allow_model_knowledge: bool = False,
+    identity: Any | None = None,
 ) -> IngredientLookupResult | None:
     """Hybrid resolver: catalog → OBF → web_search slot → (eval-only) model_knowledge.
+
+    When ``identity`` is a ProductIdentity, delegates to the SCAN-1 ladder
+    (photo list / printed info included). Otherwise keeps the classic
+    name/brand path for older call sites and tests.
 
     Production never calls model_knowledge unless SCAN_MODEL_KNOWLEDGE_ENABLED
     is on. Offline eval may pass allow_model_knowledge=True.
@@ -698,6 +703,36 @@ def resolve_ingredients_by_product_identity(
     debug_steps: when provided (dev/eval only), append step hit/miss dicts.
     Never includes image bytes or user PII beyond the product label already used.
     """
+    if identity is not None:
+        from lib.services.scan_resolution import resolve_ingredients as ladder_resolve
+
+        result = ladder_resolve(
+            identity,
+            session=session,
+            user_id=user_id,
+            allow_model_knowledge=allow_model_knowledge,
+        )
+        if debug_steps is not None:
+            debug_steps.append(
+                {
+                    "step": "ladder",
+                    "layer": result.layer,
+                    "basis": result.ingredient_basis,
+                    "result": "hit" if result.ingredients_text else "miss",
+                }
+            )
+        if not (result.ingredients_text or "").strip():
+            return None
+        return IngredientLookupResult(
+            ingredients_text=result.ingredients_text,
+            product_name=getattr(identity, "product_name", "") or product_name,
+            brand=getattr(identity, "brand_name", "") or brand,
+            source=result.source or result.layer,
+            source_label=result.layer,
+            grounding_host="web"
+            if result.layer in {"web_existing", "web_search"}
+            else "",
+        )
 
     def _note(step: str, result: str, **extra: Any) -> None:
         if debug_steps is None:

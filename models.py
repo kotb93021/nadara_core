@@ -194,15 +194,77 @@ class ScanHistory(SQLModel, table=True):
 # SCAN-1 — products we could not read after exhausted back-label attempts
 # ==========================================
 class MissingProduct(SQLModel, table=True):
-    """Internal queue of products with unreadable back labels (no client verdict)."""
+    """Internal queue of products we could not check (no client verdict)."""
 
     missing_product_id: Optional[int] = Field(default=None, primary_key=True)
     user_id: Optional[int] = Field(default=None, foreign_key="user.user_id", index=True)
     product_name: str = Field(default="")
     brand: str = Field(default="")
+    variant: str = Field(default="")
+    country: str = Field(default="")
+    barcode: Optional[str] = Field(default=None, index=True)
     reason: str = Field(default="back_label_unreadable")
     failed_attempts: int = Field(default=2)
+    count: int = Field(default=1)
     created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+# ==========================================
+# SCAN-1 MAIN — shared ingredient catalog (full lists only)
+# ==========================================
+class ProductCatalogEntry(SQLModel, table=True):
+    __tablename__ = "product_catalog_entry"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    brand_norm: str = Field(default="", index=True)
+    product_norm: str = Field(default="", index=True)
+    variant_norm: str = Field(default="")
+    display_brand: str = Field(default="")
+    display_name: str = Field(default="")
+    aliases: list = Field(default_factory=list, sa_column=Column(JSON))
+    category: Optional[str] = Field(default=None)
+    category_source: Optional[str] = Field(default=None)
+    barcode: Optional[str] = Field(default=None, index=True)
+    inci_list: list = Field(default_factory=list, sa_column=Column(JSON))
+    inci_set_hash: str = Field(default="", index=True)
+    source_type: str = Field(default="")  # obf | photo_list
+    source_url: Optional[str] = Field(default=None)
+    status: str = Field(default="obf_validated", index=True)
+    confirmations: int = Field(default=1)
+    country_hint: Optional[str] = Field(default=None)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    last_confirmed_at: Optional[datetime] = Field(default=None)
+
+
+class ScanConflict(SQLModel, table=True):
+    __tablename__ = "scan_conflicts"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    catalog_id: Optional[int] = Field(default=None, index=True)
+    brand_norm: str = Field(default="")
+    product_norm: str = Field(default="")
+    jaccard: float = Field(default=0.0)
+    note: str = Field(default="")
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class ScanEvent(SQLModel, table=True):
+    """Internal cost / outcome meter (180-day retention). Never expose to clients."""
+
+    __tablename__ = "scan_events"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    user_hash: str = Field(default="", index=True)
+    country: str = Field(default="")
+    outcome: str = Field(default="")  # verdict|needs_single_product|unreadable|none
+    layer: str = Field(default="")  # catalog|obf|photo_list|printed_info|web_existing|none
+    ingredient_basis: str = Field(default="none")  # full|partial|none
+    calls: list = Field(default_factory=list, sa_column=Column(JSON))
+    latency_ms: int = Field(default=0)
+    est_cost_usd: float = Field(default=0.0)
+    product_id: Optional[int] = Field(default=None, index=True)
 
 
 # ==========================================

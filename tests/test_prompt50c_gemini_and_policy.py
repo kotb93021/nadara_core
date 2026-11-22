@@ -279,7 +279,13 @@ def test_model_knowledge_unverified_no_score_no_quota(client, monkeypatch, sessi
     assert body.get("safety_score") == 0
     assert body.get("ingredients_partial") is False
     notice = (body.get("medical_verdict") or "").lower()
-    assert "unverified" in notice or "photograph" in notice
+    # SCAN-1 MAIN: neutral final copy (no back-label request).
+    assert (
+        "unverified" in notice
+        or "photograph" in notice
+        or "can't check" in notice
+        or "noted" in notice
+    )
     assert "lookup_notice" not in body
     session.expire_all()
     after = _product_scan_monthly_count(session, user.user_id)
