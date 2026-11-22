@@ -64,8 +64,12 @@ def test_claims_glycolic_lactic():
         "ingredients_visible": "",
     }
     ocr = parse_package_ocr_payload(json.dumps(raw))
-    kinds = {c.kind for c in ocr.claims}
-    texts = " ".join(c.text for c in ocr.claims).lower()
+    kinds = {
+        (c.kind if hasattr(c, "kind") else c.get("kind")) for c in ocr.claims
+    }
+    texts = " ".join(
+        (c.text if hasattr(c, "text") else c.get("text") or "") for c in ocr.claims
+    ).lower()
     assert "percentage" in kinds or "active" in kinds
     assert "glycolic" in texts and "lactic" in texts
     assert "10" in (ocr.variant or texts)

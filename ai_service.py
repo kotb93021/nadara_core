@@ -766,7 +766,20 @@ def _expand_compact_analysis(compact: CompactIngredientAnalysis) -> dict[str, An
 class PackageOcrResult:
     """Structured OCR of a cosmetic package photo (label only — no guessing)."""
 
-    __slots__ = ("product_name", "brand", "ingredients_text", "image_unclear")
+    __slots__ = (
+        "product_name",
+        "brand",
+        "ingredients_text",
+        "image_unclear",
+        "variant",
+        "category",
+        "brand_confidence",
+        "claims",
+        "barcode_digits",
+        "distinct_product_count",
+        "ocr_format",
+        "is_back_label_with_ingredients",
+    )
 
     def __init__(
         self,
@@ -774,72 +787,96 @@ class PackageOcrResult:
         brand: str = "",
         ingredients_text: str = "",
         image_unclear: bool = False,
+        variant: str = "",
+        category: str = "unknown",
+        brand_confidence: str = "none",
+        claims: list | None = None,
+        barcode_digits: str = "",
+        distinct_product_count: int = 1,
+        ocr_format: str = "json",
+        is_back_label_with_ingredients: bool = False,
     ) -> None:
         self.product_name = product_name
         self.brand = brand
         self.ingredients_text = ingredients_text
         self.image_unclear = image_unclear
+        self.variant = variant
+        self.category = category or "unknown"
+        self.brand_confidence = brand_confidence or "none"
+        self.claims = list(claims or [])
+        self.barcode_digits = barcode_digits or ""
+        self.distinct_product_count = int(distinct_product_count or 0) or (
+            0 if image_unclear else 1
+        )
+        self.ocr_format = ocr_format
+        self.is_back_label_with_ingredients = bool(
+            is_back_label_with_ingredients or (ingredients_text or "").strip()
+        )
+
+    def to_identity(self):
+        from lib.services.product_identity import ProductClaim, ProductIdentity
+
+        claim_objs = []
+        for c in self.claims:
+            if isinstance(c, ProductClaim):
+                claim_objs.append(c)
+            elif isinstance(c, dict):
+                kind = str(c.get("kind") or "other")
+                if kind not in {"active", "free_from", "percentage", "other"}:
+                    kind = "other"
+                claim_objs.append(
+                    ProductClaim(kind=kind, text=str(c.get("text") or ""))  # type: ignore[arg-type]
+                )
+        return ProductIdentity(
+            brand_name=(self.brand or "").strip(),
+            brand_confidence=self.brand_confidence  # type: ignore[arg-type]
+            if self.brand_confidence in {"none", "low", "medium", "high"}
+            else "none",
+            product_name=(self.product_name or "").strip(),
+            variant=(self.variant or "").strip(),
+            product_category=self.category
+            if self.category not in {"", "unknown"}
+            else None,
+            claims=claim_objs,
+            barcode_digits=(self.barcode_digits or None),
+            distinct_product_count=int(self.distinct_product_count or 1),
+            is_back_label_with_ingredients=self.is_back_label_with_ingredients,
+            extracted_inci_text=(self.ingredients_text or "").strip(),
+            image_quality="blurry" if self.image_unclear else "ok",
+        )
 
 
-def extract_package_from_image(
-    image_bytes: bytes,
-    mime_type: str,
-    *,
-    operation: str = "scan_ocr",
-) -> PackageOcrResult:
-    """
-    استخراج اسم المنتج/البراند وقائمة INCI المقروءة فعلياً من صورة العبوة.
+_STRUCTURED_OCR_PROMPT = """You are analyzing a photo of a cosmetic/skincare product package.
+Return ONLY valid JSON (no markdown) with this schema:
+{
+  "brand": "<brand printed ON the product pack itself, or empty>",
+  "brand_confidence": "none|low|medium|high",
+  "product_name": "<product name on pack, or empty>",
+  "variant": "<size / SPF / % actives / Foaming / Hydrating / etc, or empty>",
+  "category": "cleanser|toner|serum|moisturizer|sunscreen|mask|exfoliant|eye_care|lip_care|treatment|hair_care|body_care|oil|soap|other|unknown",
+  "claims": [{"kind":"active|free_from|percentage|other","text":"<exact printed text>"}],
+  "barcode": "<digits only if clearly legible, else empty>",
+  "distinct_product_count": <int: DIFFERENT products in the photo; identical copies count as 1>,
+  "image_unclear": <true only if NEITHER brand NOR product name is readable>,
+  "ingredients_visible": "<comma-separated INCI ONLY if a full list is literally printed and legible in the image, else empty>"
+}
 
-    Hallucination guardrail: ممنوع تخمين أو اختراع أي مكون غير مقروء في
-    الصورة. لو الواجهة فقط ظاهرة بدون قائمة مكونات، ترجع INGREDIENTS فاضية
-    مع اسم المنتج إن أمكن — والطبقة الأعلى تقدر تعمل lookup خارجي بعدين.
+STRICT RULES:
+1) brand is the brand printed ON the pack. IGNORE shop signs, shelf labels, banners, wall logos, hands, backgrounds
+   (e.g. Tersus bottles in front of an ERA shop sign → brand "Tersus", never "ERA").
+2) Tilted, hand-held, outdoor, dim, or partly cropped photos are NORMAL — do not set image_unclear for that alone.
+3) NEVER invent ingredients. ingredients_visible empty unless the list is character-legible in the photo.
+4) claims[] copy ONLY text printed on the pack. free-from claims are kind free_from, not ingredients.
+5) distinct_product_count >= 2 when different products appear; identical bottles of one SKU = 1.
+"""
 
-    Image bytes are forwarded to Gemini as-is (no client/server resize).
-    """
-    prompt = (
-        "You are analyzing a photo of a cosmetic/skincare product package.\n"
-        "The user may photograph EITHER the FRONT (product name, brand, claims) "
-        "or the BACK (INCI ingredients list).\n\n"
-        "STRICT RULES — read carefully:\n"
-        "1) Identify what is visible (front, back, or both).\n"
-        "2) Return an ingredient ONLY if it is ACTUALLY LEGIBLE in the photo, "
-        "character by character. NEVER invent, guess, assume, or complete an "
-        "ingredient list based on the product category, brand reputation, or "
-        "typical formulas — even partially. This is a strict safety rule.\n"
-        "3) If the INCI list is blurry, cropped, glared, too small, or otherwise "
-        "not confidently readable, you MUST leave INGREDIENTS empty. Do not try "
-        "to be helpful by guessing — an empty answer is the correct answer.\n"
-        "4) If only the front of the package is visible (no ingredients list "
-        "shown at all), leave INGREDIENTS empty even if you recognize the brand. "
-        "Still fill PRODUCT and BRAND from visible label text when legible.\n"
-        "5) Set IMAGE_UNCLEAR to true only if the photo is so bad that neither "
-        "the product name nor any ingredients text can be read; otherwise false.\n\n"
-        "Return ONLY plain text in this exact format (no markdown):\n"
-        "PRODUCT: <name or unknown>\n"
-        "BRAND: <brand or unknown>\n"
-        "IMAGE_UNCLEAR: <true or false>\n"
-        "INGREDIENTS: <comma-separated INCI list actually read from the image, "
-        "or empty if not confidently legible>\n"
-    )
 
-    response = _generate_content_logged(
-        operation=operation,
-        model=MODEL_NAME,
-        contents=[
-            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
-            prompt,
-        ],
-    )
-
-    raw = (response.text or "").strip()
-    if not raw:
-        return PackageOcrResult(image_unclear=True)
-
+def _parse_flat_package_ocr(raw: str) -> PackageOcrResult:
     product_name = ""
     brand = ""
     ingredients_line = ""
     image_unclear = False
-    for line in raw.splitlines():
+    for line in (raw or "").splitlines():
         upper = line.upper()
         if upper.startswith("PRODUCT:"):
             product_name = line.split(":", 1)[1].strip()
@@ -849,21 +886,123 @@ def extract_package_from_image(
             ingredients_line = line.split(":", 1)[1].strip()
         elif upper.startswith("IMAGE_UNCLEAR:"):
             image_unclear = "true" in line.split(":", 1)[1].strip().lower()
+    if brand.lower() == "unknown":
+        brand = ""
+    if product_name.lower() == "unknown":
+        product_name = ""
+    return PackageOcrResult(
+        product_name=product_name,
+        brand=brand,
+        ingredients_text="" if image_unclear else ingredients_line,
+        image_unclear=image_unclear or not (brand or product_name or ingredients_line),
+        ocr_format="flat_fallback",
+    )
 
+
+def parse_package_ocr_payload(raw: str) -> PackageOcrResult:
+    """Parse Vision OCR text: prefer strict JSON, else flat PRODUCT/BRAND fallback."""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return PackageOcrResult(image_unclear=True, ocr_format="json", distinct_product_count=0)
+
+    data = None
+    try:
+        blob = cleaned
+        if blob.startswith("```"):
+            blob = re.sub(r"^```(?:json)?\s*", "", blob)
+            blob = re.sub(r"\s*```$", "", blob)
+        start, end = blob.find("{"), blob.rfind("}")
+        if start >= 0 and end > start:
+            data = json.loads(blob[start : end + 1])
+    except Exception:
+        data = None
+
+    if not isinstance(data, dict):
+        return _parse_flat_package_ocr(cleaned)
+
+    brand = str(data.get("brand") or "").strip()
+    if brand.lower() == "unknown":
+        brand = ""
+    product_name = str(data.get("product_name") or "").strip()
+    if product_name.lower() == "unknown":
+        product_name = ""
+    variant = str(data.get("variant") or "").strip()
+    category = str(data.get("category") or "unknown").strip().lower() or "unknown"
+    brand_confidence = str(data.get("brand_confidence") or "none").strip().lower()
+    if brand_confidence not in {"none", "low", "medium", "high"}:
+        brand_confidence = "none"
+    claims_raw = data.get("claims") or []
+    claims: list[dict] = []
+    if isinstance(claims_raw, list):
+        for item in claims_raw:
+            if not isinstance(item, dict):
+                continue
+            text = str(item.get("text") or "").strip()
+            if not text:
+                continue
+            kind = str(item.get("kind") or "other").strip().lower()
+            if kind not in {"active", "free_from", "percentage", "other"}:
+                kind = "other"
+            claims.append({"kind": kind, "text": text})
+    barcode = re.sub(r"\D", "", str(data.get("barcode") or ""))
+    try:
+        distinct = int(data.get("distinct_product_count") or 1)
+    except (TypeError, ValueError):
+        distinct = 1
+    image_unclear = bool(data.get("image_unclear"))
+    ingredients = str(
+        data.get("ingredients_visible") or data.get("ingredients") or ""
+    ).strip()
     if image_unclear:
-        return PackageOcrResult(
-            product_name=product_name,
-            brand=brand,
-            ingredients_text="",
-            image_unclear=True,
-        )
+        ingredients = ""
+    if not (brand or product_name) and not ingredients:
+        image_unclear = True
+        distinct = 0
 
     return PackageOcrResult(
         product_name=product_name,
         brand=brand,
-        ingredients_text=ingredients_line,
-        image_unclear=False,
+        ingredients_text=ingredients,
+        image_unclear=image_unclear,
+        variant=variant,
+        category=category,
+        brand_confidence=brand_confidence,
+        claims=claims,
+        barcode_digits=barcode,
+        distinct_product_count=distinct,
+        ocr_format="json",
+        is_back_label_with_ingredients=bool(ingredients),
     )
+
+
+def extract_package_from_image(
+    image_bytes: bytes,
+    mime_type: str,
+    *,
+    operation: str = "scan_ocr",
+) -> PackageOcrResult:
+    """Structured Vision JSON OCR (SCAN-1 FINISH A). One model call; flat fallback parse only.
+
+    Hallucination guardrail unchanged: never invent INCI not legible in the photo.
+    Image bytes are forwarded to Gemini as-is (no client/server resize).
+    """
+    response = _generate_content_logged(
+        operation=operation,
+        model=MODEL_NAME,
+        contents=[
+            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+            _STRUCTURED_OCR_PROMPT,
+        ],
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+        ),
+    )
+
+    raw = (response.text or "").strip()
+    if not raw:
+        return PackageOcrResult(image_unclear=True, distinct_product_count=0)
+
+    return parse_package_ocr_payload(raw)
 
 
 def extract_ingredients_from_image(image_bytes: bytes, mime_type: str) -> str:
