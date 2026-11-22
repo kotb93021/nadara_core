@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -178,8 +179,21 @@ def _lookup_catalog(
 
 
 def _printed_info(identity: ProductIdentity) -> ResolutionResult | None:
+    """Build a partial set from claims + variant tokens + single-ingredient pack name.
+
+    Never invent; unknown terms dropped. Partial sets are never catalogued.
+    """
     items: list[str] = []
     traces: list[dict[str, str]] = []
+
+    def _add_from_text(text: str, *, via: str) -> None:
+        mapped = _dict_map_printed(text)
+        if mapped and mapped not in items:
+            items.append(mapped)
+            traces.append({"item": mapped, "via": via})
+        elif not mapped and (text or "").strip():
+            logger.info("printed_info dropped unknown term")
+
     for claim in identity.claims or []:
         kind = (claim.kind or "").lower()
         text = (claim.text or "").strip()
@@ -188,19 +202,21 @@ def _printed_info(identity: ProductIdentity) -> ResolutionResult | None:
         if kind == "free_from":
             continue  # never become ingredients
         if kind in {"active", "percentage", "other"}:
-            mapped = _dict_map_printed(text)
-            if mapped:
-                items.append(mapped)
-                traces.append({"item": mapped, "via": "printed_text"})
-            else:
-                logger.info("printed_info dropped unknown term")
+            _add_from_text(text, via="printed_text")
+
+    # Variant tokens (e.g. "10% glycolic acid + 5% lactic acid")
+    variant = (identity.variant or "").strip()
+    if variant:
+        for part in re.split(r"[+,;/]| and ", variant):
+            part = part.strip()
+            if part:
+                _add_from_text(part, via="printed_variant")
+
     # Single-ingredient oil named on pack (product name)
     name = (identity.product_name or "").strip()
     if name and ("oil" in name.lower() or "زيت" in name):
-        mapped = _dict_map_printed(name)
-        if mapped and mapped not in items:
-            items.append(mapped)
-            traces.append({"item": mapped, "via": "printed_text"})
+        _add_from_text(name, via="printed_text")
+
     items = normalize_inci_items(items)
     if not items:
         return None
