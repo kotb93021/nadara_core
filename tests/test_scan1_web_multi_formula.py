@@ -54,7 +54,10 @@ def test_variant_tokens_decide_keeps_matching_list():
     assert reason == ""
 
 
-def test_validate_web_search_integrates_multi_formula():
+def test_validate_web_search_multi_formula_warns_not_rejects():
+    # FIX-3: multi-formula grounded text keeps the list; flags variant_uncertain.
+    from lib.services.scan_list_validators import ingredient_list_warnings
+
     grounded = """
     Version A Ingredients: Aqua, Glycerin, Niacinamide, Panthenol, Tocopherol,
     Phenoxyethanol, Xanthan Gum, Citric Acid, Allantoin.
@@ -84,5 +87,8 @@ def test_validate_web_search_integrates_multi_formula():
         identity=ident,
         grounded_text=grounded,
     )
-    assert ok is False
-    assert "multi_formula" in reason
+    assert ok is True, reason
+    warns = ingredient_list_warnings(
+        items, source="web_search", identity=ident, grounded_text=grounded
+    )
+    assert "variant_uncertain" in warns

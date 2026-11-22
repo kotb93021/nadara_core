@@ -2156,18 +2156,54 @@ async def analyze_scan(
                 ),
             )
 
-            ident = ProductIdentity(
-                brand_name=detected_brand
-                if detected_brand.lower() != "unknown"
-                else "",
-                product_name=detected_product_name
-                if detected_product_name.lower() != "unknown"
-                else "",
-                extracted_inci_text="",
-                image_quality="blurry" if getattr(ocr, "image_unclear", False) else "ok",
-                distinct_product_count=int(
-                    getattr(ocr, "distinct_product_count", 1) or 1
-                ),
+            # FIX-3: keep OCR claims/variant/category for printed-info + estimate.
+            if hasattr(ocr, "to_identity"):
+                ident = ocr.to_identity()
+            else:
+                from lib.services.product_identity import ProductClaim
+
+                claim_objs = []
+                for c in getattr(ocr, "claims", None) or []:
+                    if isinstance(c, ProductClaim):
+                        claim_objs.append(c)
+                    elif isinstance(c, dict):
+                        kind = str(c.get("kind") or "other")
+                        if kind not in {
+                            "active",
+                            "free_from",
+                            "percentage",
+                            "other",
+                        }:
+                            kind = "other"
+                        claim_objs.append(
+                            ProductClaim(
+                                kind=kind,  # type: ignore[arg-type]
+                                text=str(c.get("text") or ""),
+                            )
+                        )
+                ident = ProductIdentity(
+                    brand_name="",
+                    product_name="",
+                    variant=str(getattr(ocr, "variant", "") or ""),
+                    claims=claim_objs,
+                    image_quality="ok",
+                    distinct_product_count=1,
+                )
+            if detected_brand and detected_brand.lower() == "unknown":
+                ident.brand_name = ""
+            elif detected_brand:
+                ident.brand_name = detected_brand
+            if detected_product_name and detected_product_name.lower() == "unknown":
+                ident.product_name = ""
+            elif detected_product_name:
+                ident.product_name = detected_product_name
+            # Front-of-pack lookup: usable INCI already handled above.
+            ident.extracted_inci_text = ""
+            ident.image_quality = (
+                "blurry" if getattr(ocr, "image_unclear", False) else "ok"
+            )
+            ident.distinct_product_count = int(
+                getattr(ocr, "distinct_product_count", 1) or 1
             )
             cat, cat_src = resolve_category_chain(ident)
             ident.product_category = cat
@@ -2211,8 +2247,13 @@ async def analyze_scan(
                     ),
                 )
             grounding_host = ""
-            if lookup is not None and lookup.ingredients_text.strip():
-                resolved_ingredients = lookup.ingredients_text.strip()
+            lookup_hit = lookup is not None and (
+                (lookup.ingredients_text or "").strip()
+                or (getattr(lookup, "source", "") or "")
+                in {"estimate", "estimate_low", "estimated_low"}
+            )
+            if lookup_hit:
+                resolved_ingredients = (lookup.ingredients_text or "").strip()
                 ingredients_source = lookup.source or "web_search"
                 ingredients_source_label = lookup.source_label or lookup.source
                 grounding_host = (
@@ -2224,6 +2265,23 @@ async def analyze_scan(
                 ):
                     grounding_host = ""
                 raw_src = (ingredients_source or "").strip().lower()
+                result_basis = ""
+                for step in lookup_debug_steps:
+                    if step.get("step") == "ladder" and step.get("basis"):
+                        result_basis = str(step.get("basis") or "")
+                    if step.get("step") == "ladder" and step.get("warnings"):
+                        for w in step.get("warnings") or []:
+                            _scan_event_calls.append(
+                                {
+                                    "provider": "validator",
+                                    "purpose": "warning",
+                                    "model": "",
+                                    "tokens_in": 0,
+                                    "tokens_out": 0,
+                                    "latency_ms": 0,
+                                    "note": str(w),
+                                }
+                            )
                 if raw_src in {"printed_info"}:
                     _scan_event_layer = "printed_info"
                     _scan_event_basis = "partial"
@@ -2239,9 +2297,15 @@ async def analyze_scan(
                 elif raw_src in {"photo_list", "label"}:
                     _scan_event_layer = "photo_list"
                     _scan_event_basis = "full"
+                elif raw_src in {"estimate"}:
+                    _scan_event_layer = "estimate"
+                    _scan_event_basis = result_basis or "estimated"
+                elif raw_src in {"estimate_low", "estimated_low"}:
+                    _scan_event_layer = "estimate"
+                    _scan_event_basis = "estimated_low"
                 else:
                     _scan_event_layer = raw_src or "none"
-                    _scan_event_basis = "full"
+                    _scan_event_basis = result_basis or "full"
                 # Map ladder layer aliases for policy.
                 if ingredients_source in {"printed_info", "photo_list", "label"}:
                     ingredients_source = "label"
@@ -2250,6 +2314,10 @@ async def analyze_scan(
                 elif ingredients_source in {"web_existing"}:
                     ingredients_source = "web_search"
                     grounding_host = grounding_host or "web"
+                elif ingredients_source in {"estimate"}:
+                    ingredients_source = "estimate"
+                elif ingredients_source in {"estimate_low", "estimated_low"}:
+                    ingredients_source = "estimate_low"
                 logger.info(
                     "scan_lookup ok source=%s",
                     ingredients_source,
@@ -2446,7 +2514,7 @@ async def analyze_scan(
         response_language == "ar"
         and tier.allow_verdict
         and (ingredients_source or "").strip().lower()
-        not in {"web_search", "model_knowledge"}
+        not in {"web_search", "model_knowledge", "estimate", "estimate_low"}
     ):
         cached_scan = _find_cached_scan(session, ingredients_hash, skin_type)
     # Cache no longer requires stored alternatives (PROMPT 26 removed them).

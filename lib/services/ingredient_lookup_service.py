@@ -74,13 +74,15 @@ class IngredientLookupResult:
     ingredients_text: str
     product_name: str = ""
     brand: str = ""
-    source: str = ""  # open_beauty_facts | web_search | model_knowledge | local_catalog
+    source: str = ""  # open_beauty_facts | web_search | estimate | model_knowledge | local_catalog
     source_label: str = ""
     source_url: str = ""
     # PROMPT 50D — real site host from a grounding chunk (web_search only).
     grounding_host: str = ""
     # SCAN-1 FINISH F — raw grounded text for multi-formula checks (web only).
     grounded_text: str = ""
+    # FIX-3 estimate rung — high|medium|low (internal only).
+    estimate_confidence: str = ""
 
 
 def _normalize(text: str) -> str:
@@ -96,12 +98,14 @@ def _token_overlap_score(query: str, candidate: str) -> float:
 
 
 def _clean_ingredients(raw: str) -> str:
+    from lib.services.scan_list_validators import split_inci_list
+
     text = (raw or "").strip()
     if not text:
         return ""
     text = re.sub(r"<[^>]+>", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
-    parts = [p.strip() for p in text.split(",") if p.strip()]
+    parts = split_inci_list(text)
     if len(parts) >= 2:
         return ", ".join(parts)
     lower = text.lower()
@@ -125,10 +129,12 @@ def usable_inci_from_photo(raw: str) -> str:
 
 
 def _ingredients_quality(ingredients: str) -> float:
+    from lib.services.scan_list_validators import split_inci_list
+
     text = (ingredients or "").strip()
     if not text:
         return 0.0
-    parts = [p.strip() for p in text.split(",") if p.strip()]
+    parts = split_inci_list(text)
     first = (parts[0].lower() if parts else text[:40].lower())
     score = min(len(parts), 40) / 40.0
     if first.startswith(("aqua", "water", "eau")):
@@ -400,10 +406,11 @@ def _norm_token(text: str) -> str:
 
 def _keep_tokens_present_in(ingredients: str, source_text: str) -> str:
     """Drop any ingredient not literally present in the grounded source text."""
+    from lib.services.scan_list_validators import split_inci_list
+
     src = _norm_token(source_text)
     kept = []
-    for part in ingredients.split(","):
-        token = part.strip()
+    for token in split_inci_list(ingredients):
         if not token:
             continue
         key = _norm_token(token)
@@ -574,15 +581,122 @@ Return ONLY valid JSON:
 
 
 def model_knowledge_enabled() -> bool:
-    """SCAN-1 MAIN — Decision 1: OFF unless SCAN_MODEL_KNOWLEDGE_ENABLED is truthy.
-
-    Absent / empty / false → OFF. Never required for deploy. Production ladder
-    must not call ``lookup_via_model_knowledge`` when this returns False.
-    Eval harness may pass ``allow_model_knowledge=True`` to bypass for offline
-    measurement only.
-    """
+    """Eval-only flag. User path uses estimate_enabled() instead (FIX-3)."""
     raw = (os.environ.get("SCAN_MODEL_KNOWLEDGE_ENABLED") or "").strip().lower()
     return raw in {"1", "true", "yes", "on"}
+
+
+def estimate_enabled() -> bool:
+    """FIX-3 estimate rung kill switch. Absent = ON."""
+    raw = (os.environ.get("SCAN_ESTIMATE_ENABLED") or "").strip().lower()
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return True
+
+
+def lookup_via_estimate(
+    product_name: str,
+    brand: str = "",
+    *,
+    variant: str = "",
+    category: str = "",
+    claims: list[str] | None = None,
+    debug_out: dict[str, Any] | None = None,
+) -> IngredientLookupResult | None:
+    """FIX-3 last-rung estimate: one Gemini call, no tools.
+
+    Returns a guessed INCI with confidence high|medium|low. Never write to
+    catalog. User-facing presentation is decided by the ladder (high → use
+    list; medium/low → pack claims / product-type path).
+    """
+    from lib.services.scan_list_validators import split_inci_list
+
+    label = _product_label(product_name, brand)
+    if not label:
+        if debug_out is not None:
+            debug_out["attempted"] = False
+            debug_out["why"] = "empty_label"
+        return None
+
+    name = (product_name or "").strip()
+    brand_clean = (brand or "").strip()
+    variant_clean = (variant or "").strip()
+    category_clean = (category or "").strip()
+    claim_bits = [c for c in (claims or []) if (c or "").strip()]
+    if debug_out is not None:
+        debug_out["attempted"] = True
+
+    prompt = f"""You are helping a skincare app estimate the published INCI list
+for one commercial product identified from its front label.
+
+Product:
+- Brand: {brand_clean or "unknown"}
+- Product name: {name or "unknown"}
+- Variant tokens: {variant_clean or "none"}
+- Category: {category_clean or "unknown"}
+- Pack claims: {"; ".join(claim_bits) if claim_bits else "none"}
+
+TASK:
+Give the most likely published INCI ingredients list for this exact product.
+Do not pad. Prefer English INCI names.
+
+RULES:
+1) If you know the published list for this exact product, return it and set confidence=high.
+2) If you are only moderately sure, return your best list and set confidence=medium.
+3) If the product is unknown to you, set confidence=low (ingredients may be empty).
+4) Do NOT invent a generic category formula when unsure — answer low.
+5) Do not add ingredients that are not part of the likely published list.
+
+Return ONLY valid JSON:
+{{
+  "ingredients": ["INCI", "..."],
+  "confidence": "high" or "medium" or "low"
+}}
+"""
+
+    response = _generate_with_retries(
+        contents=prompt,
+        config=types.GenerateContentConfig(),
+        attempts=2,
+    )
+    if response is None:
+        if debug_out is not None:
+            debug_out["refusal_or_parse"] = "generate_failed"
+        return None
+
+    raw_text = getattr(response, "text", None) or ""
+    data = _parse_json_object(raw_text)
+    if not data:
+        if debug_out is not None:
+            snippet = (raw_text or "").strip().replace("\n", " ")[:150]
+            debug_out["refusal_or_parse"] = snippet or "unparseable"
+        return None
+
+    confidence = str(data.get("confidence") or "").strip().lower()
+    if confidence not in {"high", "medium", "low"}:
+        confidence = "low"
+
+    raw_ings = data.get("ingredients")
+    if isinstance(raw_ings, list):
+        ingredients = _clean_ingredients(", ".join(str(x) for x in raw_ings))
+    else:
+        ingredients = _clean_ingredients(str(raw_ings or ""))
+    parts = split_inci_list(ingredients) if ingredients else []
+
+    if debug_out is not None:
+        debug_out["ingredient_count"] = len(parts)
+        debug_out["confidence"] = confidence
+        debug_out["refusal_or_parse"] = None
+
+    return IngredientLookupResult(
+        ingredients_text=", ".join(parts) if parts else "",
+        product_name=name,
+        brand=brand_clean,
+        source="estimate",
+        source_label="estimate",
+        source_url="",
+        estimate_confidence=confidence,
+    )
 
 
 def lookup_via_model_knowledge(
@@ -591,13 +705,9 @@ def lookup_via_model_knowledge(
     *,
     debug_out: dict[str, Any] | None = None,
 ) -> IngredientLookupResult | None:
-    """Ask Gemini for a known published INCI of a commercial SKU (eval-only).
+    """Eval-only offline compare (SCAN_MODEL_KNOWLEDGE_ENABLED). Not on user ladder."""
+    from lib.services.scan_list_validators import split_inci_list
 
-    SCAN-1 MAIN Decision 1: keep the function, but the production ladder must
-    not call it unless SCAN_MODEL_KNOWLEDGE_ENABLED is on (default OFF) or the
-    offline eval harness passes allow_model_knowledge=True. Never invent a
-    typical category formula for unknown products.
-    """
     label = _product_label(product_name, brand)
     if not label:
         if debug_out is not None:
@@ -661,7 +771,7 @@ Return ONLY valid JSON:
         if debug_out is not None:
             debug_out["refusal_or_parse"] = "empty_ingredients"
         return None
-    parts = [p for p in ingredients.split(",") if p.strip()]
+    parts = split_inci_list(ingredients)
     # Require a reasonably complete list; reject tiny/low-confidence guesses.
     if len(parts) < 4:
         if debug_out is not None:
@@ -685,6 +795,7 @@ Return ONLY valid JSON:
         source="model_knowledge",
         source_label="Ciloria product database",
         source_url="",
+        estimate_confidence=confidence,
     )
 
 
@@ -720,18 +831,28 @@ def resolve_ingredients_by_product_identity(
             allow_model_knowledge=allow_model_knowledge,
         )
         if debug_steps is not None:
-            debug_steps.append(
-                {
-                    "step": "ladder",
-                    "layer": result.layer,
-                    "basis": result.ingredient_basis,
-                    "result": "hit" if result.ingredients_text else "miss",
-                }
-            )
+            step = {
+                "step": "ladder",
+                "layer": result.layer,
+                "basis": result.ingredient_basis,
+                "result": "hit"
+                if (result.ingredients_text or "").strip()
+                or result.ingredient_basis
+                in {"estimated", "estimated_low"}
+                else "miss",
+            }
+            if result.warnings:
+                step["warnings"] = list(result.warnings)
+            if result.estimate_confidence:
+                step["estimate_confidence"] = result.estimate_confidence
+            debug_steps.append(step)
+        # FIX-3: estimated_low may have an empty list but still counts as a hit
+        # so main can build a product-type report (never identity_only).
         if not (result.ingredients_text or "").strip():
-            return None
+            if result.ingredient_basis not in {"estimated", "estimated_low"}:
+                return None
         return IngredientLookupResult(
-            ingredients_text=result.ingredients_text,
+            ingredients_text=result.ingredients_text or "",
             product_name=getattr(identity, "product_name", "") or product_name,
             brand=getattr(identity, "brand_name", "") or brand,
             source=result.source or result.layer,
@@ -739,6 +860,7 @@ def resolve_ingredients_by_product_identity(
             grounding_host="web"
             if result.layer in {"web_existing", "web_search"}
             else "",
+            estimate_confidence=result.estimate_confidence or "",
         )
 
     def _note(step: str, result: str, **extra: Any) -> None:

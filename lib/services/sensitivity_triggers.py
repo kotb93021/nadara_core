@@ -166,10 +166,14 @@ def split_ingredients(ingredients_text: str) -> list[str]:
     """Split a raw INCI blob into candidate ingredient phrases."""
     if not ingredients_text:
         return []
-    # Common separators in scraped / OCR lists.
-    parts = re.split(r"[,;\n•|/]+", ingredients_text)
+    # FIX-3: locant-safe CSV split; bullets/pipes are separators too.
+    from lib.services.scan_list_validators import split_inci_list
+
+    normalized = (
+        ingredients_text.replace("•", ",").replace("|", ",").replace("\n", ",")
+    )
     out: list[str] = []
-    for part in parts:
+    for part in split_inci_list(normalized):
         cleaned = part.strip()
         if cleaned:
             out.append(cleaned)

@@ -22,7 +22,7 @@ def test_normalize_splits_and_dedupes():
     items = normalize_inci_items("Aqua / Water / Eau, Glycerin*, Glycerin, Niacinamide.")
     assert items[0].lower().startswith("aqua") or items[0].lower() == "water"
     assert items.count("Glycerin") + items.count("glycerin") <= 1 or "Glycerin" in items
-    assert all(len(i) <= 60 for i in items)
+    assert all(len(i) <= 80 for i in items)
 
 
 def test_photo_single_ingredient_accepted_obf_short_ok():
@@ -56,8 +56,10 @@ def test_reject_truncated_and_marketing():
     assert ok2 is False
 
 
-def test_claim_consistency_rejects_obf_allows_photo():
-    # fragrance-free claim but list has Parfum
+def test_claim_consistency_warns_not_rejects():
+    # FIX-3: fragrance-free claim vs Parfum → warning only, list still used.
+    from lib.services.scan_list_validators import ingredient_list_warnings
+
     items = [
         "Aqua",
         "Glycerin",
@@ -70,15 +72,20 @@ def test_claim_consistency_rejects_obf_allows_photo():
     ]
     ident = _ident(("free_from", "sans parfum / non-perfumed"))
     ok_obf, _ = validate_ingredient_list(items, source="obf", identity=ident)
-    assert ok_obf is False
+    assert ok_obf is True
+    warns = ingredient_list_warnings(items, source="obf", identity=ident)
+    assert any(w.startswith("claim_consistency") for w in warns)
     ok_photo, _ = validate_ingredient_list(
         items, source="photo_list", identity=ident
     )
-    assert ok_photo is True  # girl's pack is truth; violation logged only
+    assert ok_photo is True
 
 
-def test_dictionary_coverage_threshold():
-    # Mostly unknown junk → reject
+def test_dictionary_coverage_warns_not_rejects():
+    # FIX-3: low dictionary coverage is a warning, not a hard reject.
+    from lib.services.scan_list_validators import ingredient_list_warnings
+
     junk = [f"Unknownium{i}" for i in range(8)]
     ok, _ = validate_ingredient_list(junk, source="obf", identity=_ident())
-    assert ok is False
+    assert ok is True
+    assert "dictionary_coverage" in ingredient_list_warnings(junk, source="obf")

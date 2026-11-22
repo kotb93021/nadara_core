@@ -101,19 +101,34 @@ def test_resolve_allow_model_knowledge_explicit_for_eval(monkeypatch):
 
 
 def test_scan_analyze_never_reaches_model_knowledge(client, monkeypatch, session):
-    """Request handler path: even if only memory could answer, no model call."""
-    seen = {"model": 0}
+    """Request handler path: model_knowledge stays off; FIX-3 uses estimate/printed."""
+    seen = {"model": 0, "estimate": 0}
 
     class _FrontOcr:
-        product_name = "Niacinamide Serum"
-        brand = "Good Molecules"
+        product_name = "Mystery Fluid SPF"
+        brand = "BrandZ"
         ingredients_text = ""
         image_unclear = False
+        claims = []
+        variant = ""
+        distinct_product_count = 1
 
     monkeypatch.setattr("main.extract_package_from_image", lambda *_a, **_k: _FrontOcr())
     monkeypatch.setattr(ils, "lookup_local_catalog", lambda *_a, **_k: None)
     monkeypatch.setattr(ils, "lookup_open_beauty_facts", lambda *_a, **_k: None)
     monkeypatch.setattr(ils, "lookup_via_web_search", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        "lib.services.scan_resolution.lookup_open_beauty_facts",
+        lambda *_a, **_k: None,
+    )
+    monkeypatch.setattr(
+        "lib.services.scan_resolution.lookup_via_web_search",
+        lambda *_a, **_k: None,
+    )
+    monkeypatch.setattr(
+        "lib.services.scan_resolution.web_lookup_budget.web_lookup_enabled",
+        lambda: False,
+    )
 
     def fake_model(*_a, **_k):
         seen["model"] += 1
@@ -122,8 +137,19 @@ def test_scan_analyze_never_reaches_model_knowledge(client, monkeypatch, session
             source="model_knowledge",
         )
 
+    def fake_estimate(*_a, **_k):
+        seen["estimate"] += 1
+        return ils.IngredientLookupResult(
+            ingredients_text="Aqua, Glycerin, Niacinamide, Panthenol, Tocopherol",
+            source="estimate",
+            estimate_confidence="high",
+        )
+
     monkeypatch.setattr(ils, "lookup_via_model_knowledge", fake_model)
-    # Ensure resolve used by main is the real one (or re-export path).
+    monkeypatch.setattr(ils, "lookup_via_estimate", fake_estimate)
+    monkeypatch.setattr(
+        "lib.services.scan_resolution.lookup_via_estimate", fake_estimate
+    )
     monkeypatch.setattr(
         "main.resolve_ingredients_by_product_identity",
         ils.resolve_ingredients_by_product_identity,
@@ -139,11 +165,13 @@ def test_scan_analyze_never_reaches_model_knowledge(client, monkeypatch, session
         data={"language": "en"},
     )
     assert seen["model"] == 0
-    # No full list from memory → no-verdict / needs_back_label legacy shape
-    assert r.status_code >= 400 or (
-        r.status_code < 400 and not (r.json().get("safety_score") or 0)
-    )
+    assert seen["estimate"] >= 1
+    assert r.status_code < 400
     body = r.json() if r.content else {}
-    # Never claim a full memory-sourced report
+    # Never claim a model_knowledge-sourced report on the user path
     assert body.get("ingredients_source") != "model_knowledge"
     assert "model_knowledge" not in str(body.get("analysis_source") or "")
+    # No estimate/basis/provenance field on the API response
+    assert "estimate" not in body
+    assert "ingredient_basis" not in body
+    assert "estimate_confidence" not in body

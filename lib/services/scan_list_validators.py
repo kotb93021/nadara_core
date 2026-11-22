@@ -86,6 +86,14 @@ _KNOWN = _known_dictionary()
 
 _TRUNC_MARKERS = ("…", "...", "more", "and more", "etc")
 _SENTENCE_PUNCT = re.compile(r"[.!?].*\s+\w+")
+# Chemical locants: 1,2-Hexanediol / 1,2,3-Propanetriol — never split those commas.
+_LOCANT_RUN = re.compile(r"\d+(?:,\d+)+-(?=[A-Za-z])")
+_MARKETING_WORDS = re.compile(
+    r"(?i)\b("
+    r"luxurious|radiant|glowing|nourishes|deeply moisturis|for your skin|"
+    r"key ingredients?|clinically proven|dermatologist"
+    r")\b"
+)
 _SILICONE_NEEDLES = (
     "dimethicone",
     "cyclopentasiloxane",
@@ -96,11 +104,34 @@ _SILICONE_NEEDLES = (
 _PARABEN_RE = re.compile(r"paraben", re.I)
 _FRAGRANCE_NEEDLES = ("parfum", "fragrance", "aroma")
 
+# FIX-3: hard reject only for not-INCI shape; length gate raised to 80.
+_MAX_INCI_TOKEN_LEN = 80
+
+
+def split_inci_list(text: str) -> list[str]:
+    """Split an INCI CSV without breaking chemical locant commas (1,2-...)."""
+    raw = (text or "").replace("\u00b7", ",").replace("·", ",")
+    if not raw.strip():
+        return []
+
+    def _protect(m: re.Match[str]) -> str:
+        return m.group(0).replace(",", "\0")
+
+    protected = _LOCANT_RUN.sub(_protect, raw)
+    # Prefer semicolon / newline as hard breaks; commas are item separators
+    # except where protected above.
+    chunks: list[str] = []
+    for segment in re.split(r"[;\n]+", protected):
+        for part in segment.split(","):
+            item = part.replace("\0", ",").strip()
+            if item:
+                chunks.append(item)
+    return chunks
+
 
 def normalize_inci_items(raw: str | Iterable[str]) -> list[str]:
     if isinstance(raw, str):
-        text = raw.replace("\u00b7", ",").replace("·", ",")
-        parts = re.split(r"[,;\n]+", text)
+        parts = split_inci_list(raw)
     else:
         parts = list(raw)
     out: list[str] = []
@@ -113,7 +144,7 @@ def normalize_inci_items(raw: str | Iterable[str]) -> list[str]:
         if low in {"aqua", "water", "eau", "aqua/water/eau", "aqua / water / eau"}:
             item = "Aqua"
             low = "aqua"
-        if not item or len(item) > 60:
+        if not item or len(item) > _MAX_INCI_TOKEN_LEN:
             continue
         if _SENTENCE_PUNCT.search(item):
             continue
@@ -131,11 +162,21 @@ def _is_truncated(items: list[str]) -> bool:
 
 
 def _is_marketing_blob(items: list[str]) -> bool:
+    if not items:
+        return False
     if len(items) == 1:
         low = items[0].lower()
-        if "key ingredient" in low or "ingredients:" in low and len(low) > 40:
+        if "key ingredient" in low or ("ingredients:" in low and len(low) > 40):
             return True
         if _SENTENCE_PUNCT.search(items[0]):
+            return True
+        if _MARKETING_WORDS.search(items[0]) and len(items[0]) > 40:
+            return True
+    # Sentence-like tokens anywhere → not INCI-shaped.
+    for item in items:
+        if len(item) > _MAX_INCI_TOKEN_LEN:
+            return True
+        if _SENTENCE_PUNCT.search(item) and len(item) > 40:
             return True
     return False
 
@@ -146,7 +187,9 @@ def _dictionary_coverage(items: list[str]) -> float:
     known = 0
     for item in items:
         tok = normalize_inci_token(item)
-        if tok in _KNOWN or any(tok.startswith(k) or k in tok for k in _KNOWN if len(k) > 4):
+        if tok in _KNOWN or any(
+            tok.startswith(k) or k in tok for k in _KNOWN if len(k) > 4
+        ):
             known += 1
     return known / len(items)
 
@@ -261,6 +304,33 @@ def reject_multi_formula_web_list(
     return True, "multi_formula"
 
 
+def ingredient_list_warnings(
+    items: list[str] | str,
+    *,
+    source: str = "",
+    identity: ProductIdentity | None = None,
+    grounded_text: str | None = None,
+) -> list[str]:
+    """Non-blocking quality flags for scan_events (never shown to clients)."""
+    normalized = normalize_inci_items(items)
+    warnings: list[str] = []
+    if normalized and _dictionary_coverage(normalized) < 0.75:
+        warnings.append("dictionary_coverage")
+    violations = _claim_violations(normalized, identity)
+    if violations:
+        warnings.append("claim_consistency:" + ",".join(violations))
+    src = (source or "").strip().lower()
+    if src == "web_search" and grounded_text:
+        reject, reason = reject_multi_formula_web_list(
+            grounded_text,
+            variant_tokens=_variant_tokens_from_identity(identity),
+        )
+        if reject and reason:
+            # Owner: multi-formula → internal variant_uncertain, never blocking.
+            warnings.append("variant_uncertain")
+    return warnings
+
+
 def validate_ingredient_list(
     items: list[str] | str,
     *,
@@ -268,11 +338,13 @@ def validate_ingredient_list(
     identity: ProductIdentity | None = None,
     grounded_text: str | None = None,
 ) -> tuple[bool, str]:
-    """Return (ok, reason). source: photo_list | obf | web_search | catalog."""
+    """Return (ok, reason). FIX-3 hard rejects only: not INCI-shaped, truncated,
+    web tokens missing from grounded text (enforced upstream), OBF title mismatch
+    (enforced upstream). dictionary_coverage / claim / multi-formula are warnings.
+    """
+    _ = grounded_text  # grounded presence checked by web lookup; kept for API.
     raw_list = (
-        list(items)
-        if not isinstance(items, str)
-        else re.split(r"[,;\n]+", items)
+        list(items) if not isinstance(items, str) else split_inci_list(items)
     )
     raw_blob = " ".join(str(x) for x in raw_list)
     if _is_truncated([raw_blob] + [str(x) for x in raw_list]):
@@ -303,25 +375,10 @@ def validate_ingredient_list(
     if len(normalized) > 100:
         return False, "too_many"
 
-    if _dictionary_coverage(normalized) < 0.75:
-        return False, "dictionary_coverage"
-
-    if src == "web_search" and grounded_text:
-        reject, reason = reject_multi_formula_web_list(
-            grounded_text,
-            variant_tokens=_variant_tokens_from_identity(identity),
-        )
-        if reject:
-            return False, reason
-
-    violations = _claim_violations(normalized, identity)
-    if violations:
-        if src in {"obf", "web_search", "catalog"}:
-            return False, "claim_consistency:" + ",".join(violations)
-        # Photo list: girl's pack is truth — log and accept.
-        logger.info(
-            "scan_list_validator photo claim_violation ignored violations=%s",
-            ",".join(violations),
-        )
+    # FIX-3: dictionary / claim / multi-formula → warnings only (scan_events).
+    for w in ingredient_list_warnings(
+        normalized, source=src, identity=identity, grounded_text=grounded_text
+    ):
+        logger.info("scan_list_validator warning=%s source=%s", w, src)
 
     return True, ""

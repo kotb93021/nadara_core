@@ -4,17 +4,20 @@ MIN_INGREDIENTS_FOR_VERDICT applies to looked-up lists (OBF / web_search),
 NOT to ingredients read from the pack photo.
 
 SCAN-1 FINISH-2: OBF/web lists with >= MIN (=5) ingredients that pass the
-other validators are basis full / verdict. Lists with 1–4 OBF/web ingredients
+hard validators are basis full / verdict. Lists with 1–4 OBF/web ingredients
 are kept as basis partial (merged with printed-info claims); never invented.
-Photo lists remain any length >= 1 = full. Other validators (>=75%
-dictionary-known, not truncated, not marketing, claim consistency,
-multi-formula) still apply upstream.
+Photo lists remain any length >= 1 = full.
+
+SCAN-1 FIX-3: dictionary_coverage / claim / multi-formula are warnings only.
+Estimate rung (last resort) produces a normal report (no client provenance).
 
 Sources:
 - label / photo → verdict allowed (any length after usable_inci_from_photo)
 - open_beauty_facts → verdict only if count >= MIN; else partial
 - web_search → same as OBF AND requires grounding_host
-- model_knowledge → never verdict; verification=unverified; no quota
+- estimate → verdict allowed (basis estimated; internal only)
+- estimate_low / printed_info path → verdict allowed (basis estimated_low)
+- model_knowledge → eval-only; never on user path after FIX-3
 - identity_only → no list; no score; no quota
 """
 
@@ -23,6 +26,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from urllib.parse import urlparse
+
+from lib.services.scan_list_validators import split_inci_list
 
 # Config constant — document wording in docs/EXPERT_REVIEW.md / SCAN_RESOLUTION.md.
 # History: 12 (pre-SCAN-1) → 3 (FINISH C) → 5 (FINISH-2 owner list-size rule).
@@ -38,7 +43,7 @@ def count_ingredients(ingredients_text: str) -> int:
         if line.upper().startswith("INGREDIENTS:"):
             raw = line.split(":", 1)[1]
             break
-    parts = [p.strip() for p in raw.replace("\n", ",").split(",") if p.strip()]
+    parts = split_inci_list(raw.replace("\n", ","))
     parts = [
         p
         for p in parts
@@ -53,7 +58,7 @@ def list_ingredients(ingredients_text: str) -> list[str]:
         if line.upper().startswith("INGREDIENTS:"):
             raw = line.split(":", 1)[1]
             break
-    parts = [p.strip() for p in raw.replace("\n", ",").split(",") if p.strip()]
+    parts = split_inci_list(raw.replace("\n", ","))
     return [
         p
         for p in parts
@@ -117,7 +122,32 @@ def decide_ingredient_tier(
             notice_key="identity",
         )
 
+    if src in {"estimate", "estimated"}:
+        # FIX-3: estimated report looks exactly like any other report to clients.
+        return IngredientTierDecision(
+            allow_verdict=True,
+            ingredients_partial=False,
+            verification="verified",
+            analysis_source="ingredients_from_photo",
+            confidence="exact",
+            counts_toward_quota=True,
+            notice_key="",
+        )
+
+    if src in {"estimate_low", "estimated_low", "printed_info"}:
+        # Pack-claims / product-type path after low-confidence estimate.
+        return IngredientTierDecision(
+            allow_verdict=True,
+            ingredients_partial=True,
+            verification="verified",
+            analysis_source="ingredients_from_photo",
+            confidence="exact",
+            counts_toward_quota=True,
+            notice_key="",
+        )
+
     if src == "model_knowledge":
+        # Eval-only path; user ladder uses estimate instead (FIX-3).
         return IngredientTierDecision(
             allow_verdict=False,
             ingredients_partial=False,

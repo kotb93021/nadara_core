@@ -15,7 +15,9 @@ from lib.services import web_lookup_budget
 from lib.services.barcode_ean import is_valid_ean13
 from lib.services.ingredient_lookup_service import (
     IngredientLookupResult,
+    estimate_enabled,
     lookup_open_beauty_facts,
+    lookup_via_estimate,
     lookup_via_web_search,
 )
 from lib.services.product_catalog import (
@@ -28,6 +30,7 @@ from lib.services.product_catalog import (
 from lib.services.product_identity import ProductClaim, ProductIdentity
 from lib.services.scan_ingredient_policy import MIN_INGREDIENTS_FOR_VERDICT
 from lib.services.scan_list_validators import (
+    ingredient_list_warnings,
     normalize_inci_items,
     validate_ingredient_list,
 )
@@ -44,12 +47,14 @@ DEFAULT_BUDGET_SECONDS = 6.0
 @dataclass
 class ResolutionResult:
     ingredients_text: str = ""
-    ingredient_basis: str = "none"  # full | partial | none
-    layer: str = "none"  # catalog|obf|photo_list|printed_info|web_existing|none
+    ingredient_basis: str = "none"  # full | partial | none | estimated | estimated_low
+    layer: str = "none"  # catalog|obf|photo_list|printed_info|web_existing|estimate|none
     source: str = ""
     catalog_id: int | None = None
     calls: list[dict[str, Any]] = field(default_factory=list)
     traces: list[dict[str, str]] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    estimate_confidence: str = ""
 
 
 def _budget_seconds() -> float:
@@ -61,28 +66,44 @@ def _budget_seconds() -> float:
 
 
 def _dict_map_printed(text: str) -> str | None:
-    tok = normalize_inci_token(text)
-    if not tok:
+    raw = (text or "").strip()
+    if not raw:
         return None
-    # Direct dictionary hits via trigger names + simple oils
+    low = raw.lower()
+    tok = normalize_inci_token(raw)
+    if not tok and not low:
+        return None
+    # Abbreviation used on packs: "2% SA" / "SA"
+    if re.search(r"(?i)(?<![a-z])sa(?![a-z])", raw) or "salicylic" in low:
+        return "Salicylic Acid"
+    # Direct dictionary hits via trigger names + simple oils / actives
     known = {
         "niacinamide": "Niacinamide",
         "salicylic acid": "Salicylic Acid",
         "salicylic": "Salicylic Acid",
         "glycolic acid": "Glycolic Acid",
+        "glycolic": "Glycolic Acid",
         "lactic acid": "Lactic Acid",
+        "lactic": "Lactic Acid",
         "hyaluronic acid": "Hyaluronic Acid",
+        "hyaluronic": "Hyaluronic Acid",
         "sodium hyaluronate": "Sodium Hyaluronate",
         "panthenol": "Panthenol",
+        "pro-vitamin b5": "Panthenol",
+        "provitamin b5": "Panthenol",
+        "vitamin b5": "Panthenol",
         "allantoin": "Allantoin",
+        "allantion": "Allantoin",  # common pack typo
         "glycerin": "Glycerin",
         "coconut oil": "Cocos Nucifera Oil",
         "cocos nucifera oil": "Cocos Nucifera Oil",
         "cyperus": "Cyperus Esculentus Oil",
         "keratin": "Keratin",
+        "aloe vera": "Aloe Barbadensis Leaf Juice",
+        "aloe": "Aloe Barbadensis Leaf Juice",
     }
     for needle, canon in known.items():
-        if needle in tok or needle in (text or "").lower():
+        if needle in tok or needle in low:
             return canon
     for names in TRIGGER_CODE_TO_NAMES.values():
         for n in names:
@@ -204,19 +225,28 @@ def _printed_info(identity: ProductIdentity) -> ResolutionResult | None:
             continue  # never become ingredients
         if kind in {"active", "percentage", "other"}:
             _add_from_text(text, via="printed_text")
+            for part in re.split(r"[+,;/]| with | and ", text, flags=re.I):
+                part = part.strip()
+                if part and part.lower() != text.lower():
+                    _add_from_text(part, via="printed_text")
 
     # Variant tokens (e.g. "10% glycolic acid + 5% lactic acid")
     variant = (identity.variant or "").strip()
     if variant:
-        for part in re.split(r"[+,;/]| and ", variant):
+        for part in re.split(r"[+,;/]| and ", variant, flags=re.I):
             part = part.strip()
             if part:
                 _add_from_text(part, via="printed_variant")
 
-    # Single-ingredient oil named on pack (product name)
+    # FIX-3: actives named on the pack product name (not only oils).
     name = (identity.product_name or "").strip()
-    if name and ("oil" in name.lower() or "زيت" in name):
-        _add_from_text(name, via="printed_text")
+    if name:
+        _add_from_text(name, via="printed_name")
+        # Also split multi-active names: "Salicylic Acid cleanser with Niacinamide"
+        for part in re.split(r"[+,;/]| with | and ", name, flags=re.I):
+            part = part.strip()
+            if part and part.lower() != name.lower():
+                _add_from_text(part, via="printed_name")
 
     items = normalize_inci_items(items)
     if not items:
@@ -349,6 +379,18 @@ def store_pack_validated(
     return row.id
 
 
+def _warn_for(
+    items: list[str],
+    *,
+    source: str,
+    identity: ProductIdentity | None,
+    grounded_text: str | None = None,
+) -> list[str]:
+    return ingredient_list_warnings(
+        items, source=source, identity=identity, grounded_text=grounded_text
+    )
+
+
 def resolve_ingredients(
     identity: ProductIdentity,
     *,
@@ -358,9 +400,9 @@ def resolve_ingredients(
     user_id: int | None = None,
     allow_model_knowledge: bool = False,
 ) -> ResolutionResult:
-    """catalog → OBF → web_search → photo list → printed info → none.
+    """catalog → OBF → web → photo list → printed info → estimate.
 
-    ``allow_model_knowledge`` is ignored here (Decision 1: never on user ladder).
+    ``allow_model_knowledge`` is ignored on the user ladder (FIX-3: estimate instead).
     """
     _ = (country, language, allow_model_knowledge)
     deadline = time.monotonic() + _budget_seconds()
@@ -390,40 +432,30 @@ def resolve_ingredients(
         )
         if obf and obf.ingredients_text:
             items = normalize_inci_items(obf.ingredients_text)
-            # Quality validators first (no claim check); claims apply on full or
-            # after printed-info merge for short lists (FINISH-2).
             ok, _reason = validate_ingredient_list(
                 items, source="obf", identity=None
             )
             if ok:
+                warns = _warn_for(items, source="obf", identity=identity)
                 if len(items) >= MIN_INGREDIENTS_FOR_VERDICT:
-                    ok_full, _ = validate_ingredient_list(
-                        items, source="obf", identity=identity
-                    )
-                    if ok_full:
-                        return ResolutionResult(
-                            ingredients_text=", ".join(items),
-                            ingredient_basis="full",
-                            layer="obf",
-                            source="open_beauty_facts",
-                            calls=calls,
-                            traces=[{"item": x, "via": "obf"} for x in items],
-                        )
-                else:
-                    merged = _merge_lookup_with_printed(
-                        items,
-                        identity,
+                    return ResolutionResult(
+                        ingredients_text=", ".join(items),
+                        ingredient_basis="full",
                         layer="obf",
                         source="open_beauty_facts",
                         calls=calls,
+                        traces=[{"item": x, "via": "obf"} for x in items],
+                        warnings=warns,
                     )
-                    ok_m, _ = validate_ingredient_list(
-                        normalize_inci_items(merged.ingredients_text),
-                        source="obf",
-                        identity=identity,
-                    )
-                    if ok_m:
-                        return merged
+                merged = _merge_lookup_with_printed(
+                    items,
+                    identity,
+                    layer="obf",
+                    source="open_beauty_facts",
+                    calls=calls,
+                )
+                merged.warnings = warns
+                return merged
 
     # 3) web_search slot
     if time.monotonic() < deadline and web_lookup_budget.web_lookup_enabled():
@@ -452,42 +484,34 @@ def resolve_ingredients(
                     grounded_text=grounded,
                 )
                 if ok:
+                    warns = _warn_for(
+                        items,
+                        source="web_search",
+                        identity=identity,
+                        grounded_text=grounded,
+                    )
                     # Never write web results to catalog (Decision 2).
                     if len(items) >= MIN_INGREDIENTS_FOR_VERDICT:
-                        ok_full, _ = validate_ingredient_list(
-                            items,
-                            source="web_search",
-                            identity=identity,
-                            grounded_text=grounded,
-                        )
-                        if ok_full:
-                            return ResolutionResult(
-                                ingredients_text=", ".join(items),
-                                ingredient_basis="full",
-                                layer="web_existing",
-                                source="web_search",
-                                calls=calls,
-                                traces=[
-                                    {"item": x, "via": "web_search"}
-                                    for x in items
-                                ],
-                            )
-                    else:
-                        merged = _merge_lookup_with_printed(
-                            items,
-                            identity,
+                        return ResolutionResult(
+                            ingredients_text=", ".join(items),
+                            ingredient_basis="full",
                             layer="web_existing",
                             source="web_search",
                             calls=calls,
+                            traces=[
+                                {"item": x, "via": "web_search"} for x in items
+                            ],
+                            warnings=warns,
                         )
-                        ok_m, _ = validate_ingredient_list(
-                            normalize_inci_items(merged.ingredients_text),
-                            source="web_search",
-                            identity=identity,
-                            grounded_text=grounded,
-                        )
-                        if ok_m:
-                            return merged
+                    merged = _merge_lookup_with_printed(
+                        items,
+                        identity,
+                        layer="web_existing",
+                        source="web_search",
+                        calls=calls,
+                    )
+                    merged.warnings = warns
+                    return merged
 
     # 4) photo list
     if identity.is_back_label_with_ingredients or (
@@ -515,7 +539,66 @@ def resolve_ingredients(
         printed.calls = calls
         return printed
 
-    # 6) none
+    # 6) FIX-3 estimate rung (last resort; never catalog; kill switch ON by default)
+    if estimate_enabled() and time.monotonic() < deadline:
+        t0 = time.perf_counter()
+        claim_texts = [
+            (c.text or "").strip()
+            for c in (identity.claims or [])
+            if (getattr(c, "text", None) or "").strip()
+        ]
+        est = lookup_via_estimate(
+            identity.product_name,
+            identity.brand_name,
+            variant=identity.variant or "",
+            category=identity.product_category or "",
+            claims=claim_texts,
+        )
+        calls.append(
+            {
+                "provider": "gemini",
+                "purpose": "estimate",
+                "model": "gemini-3.1-flash-lite",
+                "tokens_in": 0,
+                "tokens_out": 0,
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+            }
+        )
+        conf = (getattr(est, "estimate_confidence", None) or "low").lower() if est else "low"
+        if est and conf == "high" and (est.ingredients_text or "").strip():
+            items = normalize_inci_items(est.ingredients_text)
+            ok, _ = validate_ingredient_list(items, source="obf", identity=None)
+            if ok and items:
+                return ResolutionResult(
+                    ingredients_text=", ".join(items),
+                    ingredient_basis="estimated",
+                    layer="estimate",
+                    source="estimate",
+                    calls=calls,
+                    traces=[{"item": x, "via": "estimate"} for x in items],
+                    estimate_confidence="high",
+                )
+        # medium/low (or empty high): pack claims + product-type path — never
+        # use the guessed list. Re-run printed_info; if still empty, return
+        # estimated_low with empty list so main can still build a report.
+        printed2 = _printed_info(identity)
+        if printed2 and printed2.ingredients_text:
+            printed2.calls = calls
+            printed2.ingredient_basis = "estimated_low"
+            printed2.layer = "estimate"
+            printed2.source = "estimate_low"
+            printed2.estimate_confidence = conf if est else "low"
+            return printed2
+        return ResolutionResult(
+            ingredients_text="",
+            ingredient_basis="estimated_low",
+            layer="estimate",
+            source="estimate_low",
+            calls=calls,
+            estimate_confidence=conf if est else "low",
+        )
+
+    # 7) none — only when estimate disabled / out of budget
     return ResolutionResult(
         ingredients_text="",
         ingredient_basis="none",

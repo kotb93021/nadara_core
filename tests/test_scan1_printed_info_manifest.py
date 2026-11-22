@@ -74,8 +74,18 @@ def test_oils_single_ingredient_partial():
         assert len([x for x in r.ingredients_text.split(",") if x.strip()]) >= 1
 
 
-def test_manifest_basis_expectations():
+def test_manifest_basis_expectations(monkeypatch):
     """Canned expected basis for representative manifest products (no live OCR)."""
+    # Keep estimate off so this fixture stays about printed-info mapping.
+    monkeypatch.setenv("SCAN_ESTIMATE_ENABLED", "false")
+    monkeypatch.setattr(
+        "lib.services.scan_resolution.lookup_open_beauty_facts",
+        lambda *_a, **_k: None,
+    )
+    monkeypatch.setattr(
+        "lib.services.scan_resolution.web_lookup_budget.web_lookup_enabled",
+        lambda: False,
+    )
     cases = [
         (
             _id(
@@ -104,7 +114,7 @@ def test_manifest_basis_expectations():
                 claims=[ProductClaim(kind="free_from", text="sans parfum")],
                 variant="SPF 50+",
             ),
-            # free-from alone is not an ingredient → none unless other claims map
+            # free-from alone is not an ingredient → none when estimate off
             "none",
         ),
     ]

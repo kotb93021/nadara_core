@@ -26,16 +26,19 @@ def test_list_and_count_ingredients_preserve_locants():
 
 
 def test_clean_ingredients_preserves_locants():
+    from lib.services.scan_list_validators import split_inci_list
+
     cleaned = _clean_ingredients("Water, 1,2-Hexanediol, Glycerin")
     assert "1,2-Hexanediol" in cleaned
-    parts = [p.strip() for p in cleaned.split(",") if p.strip()]
-    # After the fix, locant commas are not separators — count stays 3.
+    parts = split_inci_list(cleaned)
     assert len(parts) == 3
     assert "1" not in parts
 
 
 def test_keep_tokens_present_preserves_locants():
+    from lib.services.scan_list_validators import split_inci_list
+
     grounded = "The formula contains Water, 1,2-Hexanediol and Glycerin."
     kept = _keep_tokens_present_in("Water, 1,2-Hexanediol, Glycerin", grounded)
     assert "1,2-Hexanediol" in kept
-    assert "1" not in [p.strip() for p in kept.split(",")]
+    assert "1" not in split_inci_list(kept)
