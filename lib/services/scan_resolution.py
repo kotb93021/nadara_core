@@ -26,6 +26,7 @@ from lib.services.product_catalog import (
     rank_status,
 )
 from lib.services.product_identity import ProductClaim, ProductIdentity
+from lib.services.scan_ingredient_policy import MIN_INGREDIENTS_FOR_VERDICT
 from lib.services.scan_list_validators import (
     normalize_inci_items,
     validate_ingredient_list,
@@ -229,6 +230,36 @@ def _printed_info(identity: ProductIdentity) -> ResolutionResult | None:
     )
 
 
+def _merge_lookup_with_printed(
+    items: list[str],
+    identity: ProductIdentity,
+    *,
+    layer: str,
+    source: str,
+    calls: list[dict[str, Any]],
+) -> ResolutionResult:
+    """Partial OBF/web list (1–4) merged with printed-info claims; never invent."""
+    merged = list(items)
+    traces: list[dict[str, str]] = [{"item": x, "via": layer} for x in items]
+    printed = _printed_info(identity)
+    if printed and printed.ingredients_text:
+        for part in normalize_inci_items(printed.ingredients_text):
+            key = normalize_inci_token(part)
+            existing = {normalize_inci_token(x) for x in merged}
+            if key and key not in existing:
+                merged.append(part)
+                traces.append({"item": part, "via": "printed_merge"})
+    merged = normalize_inci_items(merged)
+    return ResolutionResult(
+        ingredients_text=", ".join(merged),
+        ingredient_basis="partial",
+        layer=layer,
+        source=source,
+        calls=calls,
+        traces=traces,
+    )
+
+
 def store_pack_validated(
     session: Session | None,
     identity: ProductIdentity,
@@ -359,18 +390,40 @@ def resolve_ingredients(
         )
         if obf and obf.ingredients_text:
             items = normalize_inci_items(obf.ingredients_text)
+            # Quality validators first (no claim check); claims apply on full or
+            # after printed-info merge for short lists (FINISH-2).
             ok, _reason = validate_ingredient_list(
-                items, source="obf", identity=identity
+                items, source="obf", identity=None
             )
             if ok:
-                return ResolutionResult(
-                    ingredients_text=", ".join(items),
-                    ingredient_basis="full",
-                    layer="obf",
-                    source="open_beauty_facts",
-                    calls=calls,
-                    traces=[{"item": x, "via": "obf"} for x in items],
-                )
+                if len(items) >= MIN_INGREDIENTS_FOR_VERDICT:
+                    ok_full, _ = validate_ingredient_list(
+                        items, source="obf", identity=identity
+                    )
+                    if ok_full:
+                        return ResolutionResult(
+                            ingredients_text=", ".join(items),
+                            ingredient_basis="full",
+                            layer="obf",
+                            source="open_beauty_facts",
+                            calls=calls,
+                            traces=[{"item": x, "via": "obf"} for x in items],
+                        )
+                else:
+                    merged = _merge_lookup_with_printed(
+                        items,
+                        identity,
+                        layer="obf",
+                        source="open_beauty_facts",
+                        calls=calls,
+                    )
+                    ok_m, _ = validate_ingredient_list(
+                        normalize_inci_items(merged.ingredients_text),
+                        source="obf",
+                        identity=identity,
+                    )
+                    if ok_m:
+                        return merged
 
     # 3) web_search slot
     if time.monotonic() < deadline and web_lookup_budget.web_lookup_enabled():
@@ -391,22 +444,50 @@ def resolve_ingredients(
             )
             if web and web.ingredients_text:
                 items = normalize_inci_items(web.ingredients_text)
+                grounded = getattr(web, "grounded_text", None) or None
                 ok, _reason = validate_ingredient_list(
                     items,
                     source="web_search",
-                    identity=identity,
-                    grounded_text=getattr(web, "grounded_text", None) or None,
+                    identity=None,
+                    grounded_text=grounded,
                 )
                 if ok:
                     # Never write web results to catalog (Decision 2).
-                    return ResolutionResult(
-                        ingredients_text=", ".join(items),
-                        ingredient_basis="full",
-                        layer="web_existing",
-                        source="web_search",
-                        calls=calls,
-                        traces=[{"item": x, "via": "web_search"} for x in items],
-                    )
+                    if len(items) >= MIN_INGREDIENTS_FOR_VERDICT:
+                        ok_full, _ = validate_ingredient_list(
+                            items,
+                            source="web_search",
+                            identity=identity,
+                            grounded_text=grounded,
+                        )
+                        if ok_full:
+                            return ResolutionResult(
+                                ingredients_text=", ".join(items),
+                                ingredient_basis="full",
+                                layer="web_existing",
+                                source="web_search",
+                                calls=calls,
+                                traces=[
+                                    {"item": x, "via": "web_search"}
+                                    for x in items
+                                ],
+                            )
+                    else:
+                        merged = _merge_lookup_with_printed(
+                            items,
+                            identity,
+                            layer="web_existing",
+                            source="web_search",
+                            calls=calls,
+                        )
+                        ok_m, _ = validate_ingredient_list(
+                            normalize_inci_items(merged.ingredients_text),
+                            source="web_search",
+                            identity=identity,
+                            grounded_text=grounded,
+                        )
+                        if ok_m:
+                            return merged
 
     # 4) photo list
     if identity.is_back_label_with_ingredients or (

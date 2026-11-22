@@ -2136,9 +2136,10 @@ async def analyze_scan(
         if is_unreadable(ident_preview) and not resolved_ingredients:
             lang = _scan_error_language(language, user)
             _emit_scan_event("unreadable", layer="none", ingredient_basis="none")
+            # FINISH-2 old-wire: origin/main used needs_better_photo here.
             _raise_scan_error(
                 status.HTTP_400_BAD_REQUEST,
-                "needs_back_label",
+                "needs_better_photo",
                 language=lang,
                 skin_type=getattr(skin_profile, "skin_type", None),
                 concerns=_latest_face_concerns(session, user_id),
@@ -2391,9 +2392,11 @@ async def analyze_scan(
 
         lang = _scan_error_language(language, user)
         _emit_scan_event("unreadable", layer="none", ingredient_basis="none")
+        # FINISH-2 old-wire: empty OCR / no identity → needs_better_photo
+        # (same code origin/main emitted for this fixture path).
         _raise_scan_error(
             status.HTTP_400_BAD_REQUEST,
-            "needs_back_label",
+            "needs_better_photo",
             language=lang,
             skin_type=getattr(skin_profile, "skin_type", None),
             concerns=face_concerns_early,

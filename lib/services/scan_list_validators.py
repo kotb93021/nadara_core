@@ -290,8 +290,14 @@ def validate_ingredient_list(
     if not normalized:
         return False, "empty"
 
-    if src in {"obf", "web_search", "catalog"} and len(normalized) < 3:
-        return False, "too_few_for_obf_or_web"
+    # FINISH-2: OBF/web accept >=1 (1–4 become partial upstream; >=MIN = full).
+    # Catalog rows are curated full lists — require MIN_INGREDIENTS_FOR_VERDICT.
+    from lib.services.scan_ingredient_policy import MIN_INGREDIENTS_FOR_VERDICT
+
+    if src in {"obf", "web_search"} and len(normalized) < 1:
+        return False, "empty"
+    if src == "catalog" and len(normalized) < MIN_INGREDIENTS_FOR_VERDICT:
+        return False, "too_few_for_catalog"
     if src == "photo_list" and len(normalized) < 1:
         return False, "empty_photo_list"
     if len(normalized) > 100:

@@ -1,4 +1,4 @@
-"""SCAN-1 FINISH C — OBF/web verdict threshold aligns with Part 4 (>=3)."""
+"""SCAN-1 FINISH-2 — OBF/web full verdict at MIN (>=5)."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from lib.services.scan_ingredient_policy import (
 )
 
 
-def test_min_ingredients_for_verdict_is_three():
-    assert MIN_INGREDIENTS_FOR_VERDICT == 3
+def test_min_ingredients_for_verdict_is_five():
+    assert MIN_INGREDIENTS_FOR_VERDICT == 5
 
 
 def test_nine_ingredient_web_list_allows_verdict():

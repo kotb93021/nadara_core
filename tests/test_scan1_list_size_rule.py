@@ -94,11 +94,12 @@ def test_three_token_marketing_text_rejected():
 def test_short_web_list_merges_printed_claims(monkeypatch):
     """1–4 web ingredients merge (dedupe) with printed-info claims → partial."""
     from lib.services import ingredient_lookup_service as ils
+    from lib.services import scan_resolution as sr
     from lib.services import web_lookup_budget as budget
 
     monkeypatch.setenv("SCAN_WEB_SEARCH_ENABLED", "true")
     budget.reset_for_tests()
-    monkeypatch.setattr(ils, "lookup_open_beauty_facts", lambda *_a, **_k: None)
+    monkeypatch.setattr(sr, "lookup_open_beauty_facts", lambda *_a, **_k: None)
 
     def fake_web(name, brand="", **_k):
         return ils.IngredientLookupResult(
@@ -112,7 +113,7 @@ def test_short_web_list_merges_printed_claims(monkeypatch):
             ),
         )
 
-    monkeypatch.setattr(ils, "lookup_via_web_search", fake_web)
+    monkeypatch.setattr(sr, "lookup_via_web_search", fake_web)
 
     ident = ProductIdentity(
         brand_name="Tersus",

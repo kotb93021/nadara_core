@@ -25,20 +25,20 @@ def test_normalize_splits_and_dedupes():
     assert all(len(i) <= 60 for i in items)
 
 
-def test_photo_single_ingredient_accepted_obf_min_3():
+def test_photo_single_ingredient_accepted_obf_short_ok():
     ok_photo, _ = validate_ingredient_list(
         ["Cocos Nucifera Oil"],
         source="photo_list",
         identity=_ident(),
     )
     assert ok_photo is True
+    # FINISH-2: short OBF lists are accepted (partial upstream), not rejected.
     ok_obf, reason = validate_ingredient_list(
         ["Aqua", "Glycerin"],
         source="obf",
         identity=_ident(),
     )
-    assert ok_obf is False
-    assert reason
+    assert ok_obf is True, reason
 
 
 def test_reject_truncated_and_marketing():

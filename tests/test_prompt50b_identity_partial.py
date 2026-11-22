@@ -65,7 +65,7 @@ class _FrontOcr:
 
 
 def test_min_ingredients_threshold_constant():
-    assert MIN_INGREDIENTS_FOR_VERDICT == 3  # SCAN-1 FINISH C (was 12)
+    assert MIN_INGREDIENTS_FOR_VERDICT == 5  # SCAN-1 FINISH-2 (was 3, then 12)
     # Photo lists are never partial by count (PROMPT 50C).
     assert is_partial_ingredient_list(_long_inci(2), ingredients_source="label") is False
     assert (

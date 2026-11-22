@@ -3,10 +3,12 @@
 MIN_INGREDIENTS_FOR_VERDICT applies to looked-up lists (OBF / web_search),
 NOT to ingredients read from the pack photo.
 
-SCAN-1 FINISH C: aligned with Part 4 validators — OBF/web >= 3 (was 12);
-photo lists remain any length >= 1 after usable_inci_from_photo. Other
-validators (>=75% dictionary-known, not truncated, not marketing, claim
-consistency) still apply upstream.
+SCAN-1 FINISH-2: OBF/web lists with >= MIN (=5) ingredients that pass the
+other validators are basis full / verdict. Lists with 1–4 OBF/web ingredients
+are kept as basis partial (merged with printed-info claims); never invented.
+Photo lists remain any length >= 1 = full. Other validators (>=75%
+dictionary-known, not truncated, not marketing, claim consistency,
+multi-formula) still apply upstream.
 
 Sources:
 - label / photo → verdict allowed (any length after usable_inci_from_photo)
@@ -23,8 +25,8 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 # Config constant — document wording in docs/EXPERT_REVIEW.md / SCAN_RESOLUTION.md.
-# Old value (pre-SCAN-1 FINISH): 12. New value (Part 4 align): 3.
-MIN_INGREDIENTS_FOR_VERDICT = 3
+# History: 12 (pre-SCAN-1) → 3 (FINISH C) → 5 (FINISH-2 owner list-size rule).
+MIN_INGREDIENTS_FOR_VERDICT = 5
 
 OBF_ATTRIBUTION = "Product data: Open Beauty Facts (ODbL)"
 

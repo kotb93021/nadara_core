@@ -543,11 +543,12 @@ Return ONLY valid JSON:
         return None
 
     parts = [p for p in ingredients.split(",") if p.strip()]
-    if len(parts) < 4:
-        logger.info("Web-search lookup discarded: weak list for %s", label)
+    # FINISH-2: keep short lists (1–4) for partial merge; empty only here.
+    if len(parts) < 1:
+        logger.info("Web-search lookup discarded: empty list for %s", label)
         if debug_out is not None:
             debug_out["rejected"] = "weak_list"
-            debug_out["ingredient_count"] = len(parts)
+            debug_out["ingredient_count"] = 0
         return None
 
     source_url, grounding_host = sources[0]

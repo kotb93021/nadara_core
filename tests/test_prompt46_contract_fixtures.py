@@ -168,7 +168,7 @@ def build_all_fixtures(
         )
         assert r.status_code >= 400, r.text
         body = r.json()
-        assert body.get("code") == "needs_back_label", body
+        assert body.get("code") == "needs_better_photo", body
         assert isinstance(body.get("guidance"), dict), body
         assert body["guidance"].get("look_for"), body
         out[f"product_scan_result_needs_better_photo_{lang}.json"] = body
